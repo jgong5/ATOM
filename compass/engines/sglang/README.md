@@ -108,24 +108,28 @@ measure with the environment the run stands for, and SGLang's own variables as i
 `scripts/compass/acceptance/mvp_sglang/` holds the readings `mvp.sh sglang` serves with, of
 Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
 `compass/engines/vllm/README.md` describes. Its `tp1_mi455-b0.json` is for a run file on the machine of
-`tests/compass/machines/mi455-b0.json`, where no engine has started: MI308X's readings, `assumed`.
+`tests/compass/machines/mi455-b0.json`, where no engine has started: MI308X's readings, `assumed`,
+for `--attention-backend triton`, whose prefills are refused there for want of an fp32 rate.
 
 ## The simulated serve
 
-A run refuses, by name, a variable of SGLang or AITER that is not as SGLang's ROCm image
-has it, `SGLANG_USE_AITER=0` for example, where `IDLE_ENV` of `memory.py` does not list it.
+A run refuses, by name, a variable of SGLang, AITER, HIP or HSA that is not as SGLang's
+ROCm image has it, `SGLANG_USE_AITER=0` or `HIP_LAUNCH_BLOCKING=1` for example: only the
+names of SGLang's registry and those `FAMILIES` of `memory.py` covers are checked, but for
+those its `IDLE_ENV` lists.
 A run serves TP and DP over one pipeline stage with no drafter: it refuses
 `--tokenizer-worker-num`, `--detokenizer-worker-num`, `--nnodes`, `--dcp-size`,
 `--attn-cp-size`, `--scheduler-recv-interval` or `--pp-size` above 1, `--enable-layernorm-sp`,
 `--moe-dense-tp-size` past one TP rank, `--cuda-graph-backend-prefill` `breakable` or `full`
 except on a P/D decode server, `--disaggregation-decode-polling-interval` other than 1, DP
 attention, speculative decoding, `SGLANG_RUST_SERVER`, `--grpc-port` or `SGLANG_GRPC_PORT`,
-`--enable-two-batch-overlap`, a KV cache off the device (`--enable-hierarchical-cache`,
+`--enable-two-batch-overlap`, LoRA, a KV cache off the device (`--enable-hierarchical-cache`,
 `--enable-lmcache`, `--enable-flexkv`, `--enable-hisparse`,
 `--enable-unified-cache-external-linker`, `--disaggregation-decode-enable-offload-kvcache`
 or `--disaggregation-decode-retraction-backup host_pool`), the attention backend
 `fa3`, whose package SGLang's ROCm image lacks, and prefills of Sarvam's MLA models on the
-attention backend `aiter`, which has no kernel for them, and runs only with the run file's
+attention backend `aiter`, which has no kernel for them, and any but
+an MLA model on a gfx1250 with `aiter`, the default, and runs only with the run file's
 `on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
@@ -146,15 +150,38 @@ rank 0 step on the input rank 0 broadcasts, so they hold no clock and charge
 nothing: rank 0 charges the step once. Every sampled token is the first of the
 vocabulary that has text, as a client takes an empty reply for a failed one: only the
 output's length, which the scheduler and the client set, is simulated.
+A tied model's LM head is its embedding, priced as the head it is and once more as the lookup.
 LongRoPE's rotary embedding costs a launch floor a kernel, two or three if torch-compiled.
-A plain attention's KV write is a launch too, but part of a Qwen3 decode's plain RoPE kernel.
+A plain attention's KV write is a launch too, but a Qwen3 decode with a plain RoPE or an M-RoPE norms, rotates and writes in one,
+and a plain RoPE's prefill norms and rotates in one, or in three under `--no-enable-fused-qk-norm-rope` or `--enable-deterministic-inference`.
+Under `--rl-on-policy-target` a Qwen3 fuses none of these: each operator of its norms, rotary embedding and activation is a launch.
+On Triton an fp8 one costs two more, with KV scales four or, on a prefill, six; one if compiled.
+An addition a decoder layer runs outside its modules is a launch, as the two of OLMo2, Granite and
+Granite 4.0 are, and so is a scaling, as the two of Granite and Granite 4.0, but for one Inductor
+fuses into the addition it feeds.
+So is what these attentions launch around their rotary embedding, by the table `AROUND` of `walk.py`:
+
+- EXAONE-4.0, SDAR, MOSS-VL, Muse Glimmer, also in its layers without a rotary embedding, and a Qwen3
+  step that no kernel fuses copy Q and K ahead of their norms, where a step has more than one token.
+  A compiled decode keeps the copies. A Muse Glimmer whose `use_qk_norm` is false makes none.
+- OLMo2 norms Q and K in eight launches each, and copies both first, where a step has more than one
+  token: at one TP rank inside the norm, so for a launch and no bytes. Past one rank each is copied for
+  the all-gather, and the gathered whole again inside the norm. A compiled decode runs one launch a norm,
+  with the copy inside it.
+- MiniCPM casts Q and K to fp32, rotates them in it, and casts them back.
+- Ministral-3 scales Q by its positions, in eight launches. A `llama_4_scaling_beta` of 0.0, as
+  Devstral-2-123B's, runs them for nothing: SGLang could skip them, so they are not priced (below).
+- MiniCPM3 copies its latents in and out. Past one token, a compiled decode keeps two of the five copies.
+
+An M-RoPE of one position a token, a text model's, rotates in 21 launches, a compiled decode's in two.
+What a `forward` of any other class launches between its modules is not priced.
 
 Simulated MLA decodes and prefills on Triton are far too fast. For MiniCPM3-4B at TP1
-on one MI308X, 32 decodes at 8k context take 0.0096 s where SGLang takes 0.1104 s, and
-an 8k prefill 0.715 s where it takes 2.697 s. Most of the gap is SGLang's attention
+on one MI308X, 32 decodes at 8k context take 0.0110 s where SGLang takes 0.1104 s, and
+an 8k prefill 0.725 s where it takes 2.697 s. Most of the gap is SGLang's attention
 kernels, which run far below the roofline's rates.
 
-On aiter SGLang also runs MLA work that it could skip:
+SGLang also runs work that it could skip, the first two for an MLA model on aiter:
 
 - On a gfx95 card it prefills at the next head count in its own table, which lacks
   some that aiter takes: 12 heads run as 16. Priced.
@@ -162,6 +189,9 @@ On aiter SGLang also runs MLA work that it could skip:
   first result, up to 131072 context tokens a batch. Not priced: for DeepSeek-V3 cut to
   4 dense layers on MI355X, 2k tokens over 6k cached would take 0.00017 s more than
   their 0.008452 s.
+- It scales Devstral-2-123B's Q by 1, in eight launches a layer, for a `llama_4_scaling_beta` of
+  0.0 (#6668). Not priced: at TP1 on one MI308X, a prefill of 8192 tokens would take 8.99 ms more
+  (0.19%), and 32 decodes at 8192 tokens, not compiled, 1.27 ms more (2.52%).
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
@@ -213,7 +243,8 @@ prompts, each a 221 ms prefill:
   charges part of it: the run file's hops and, by the `host` entry's `tokenizer` term,
   the detokenizer's decodes. No encode is in it, since the prompts were token ids.
 
-The laws below price the scheduler's part. Neither prices the other processes'. With
+The laws below price the scheduler's part, and the `host` entry's `http_intake` the API
+server's part of a chat or completion request. Nothing prices the rest. With
 `--sleep-on-idle` a real idle server also wakes about 15 us later than one that spins, by a
 [ZMQ loopback probe](https://github.com/jgong5/ATOM/pull/6040#issuecomment-8091871559).
 
@@ -242,28 +273,32 @@ carry SGLang's msgpack frames, whatever `SGLANG_USE_PICKLE_IPC` says.
 
     step_linear: {..., sglang_key: {...}, node: {host: ..., cards: [...]}}
     host: {key: {...}, node: {...}, laws: {graph_decode: {E: [...], W_launch: [...], W_post: [...]},
-           eager_decode: {...}, prefill: {...}, idle: {E: [...]}}}
+           eager_decode: {...}, prefill: {...}, idle: {E: [...]}},
+           http_intake: {fixed_s: 0.0010, per_byte_s: 1.0e-8, idle_s: 0.0014, bytes: [1900, 28000]}}
     sglang_image: sha256:...
 
 With both laws a run of one server on one card takes no step roofline, and its scheduler's
 own time is charged. Three commands make them, in the image they are for:
 
     python -m compass.engines.sglang.operators --gpu G --host H --image DIGEST --model MODEL \
-        --build WORK --out FILE
+        --out FILE SERVER_ARGS
     python -m compass.engines.sglang.record --gpu G --host H --image DIGEST --out DIR -- SERVER_ARGS
     python -m compass.engines.sglang.fit DIR ... --operators FILE --out LAWS
 
-`operators` times a layer's matrix products at each row count and the costs of the two
-attention kernels' work groups. `record` serves on the card and times each step on the
-device and the host until it is stopped; the traffic is yours to send. `fit` writes
-`LAWS/step_linear.json` and `LAWS/host.json`, the run file's `step_linear` and `host`.
+`operators` times a layer's matrix products at each row count, which the step law reads. It
+takes the serve's own flags, `--context-length` among them. `record` serves on the card and
+times each step on the device and the host until it is stopped; the traffic is yours to send.
+`fit` writes `LAWS/step_linear.json` and `LAWS/host.json`, the run file's `step_linear` and `host`.
 `record` also reads the host's CPUs, and `fit` leaves a free step that met a burst of them
 out of the host law. It fits every free step of a recording without those readings, and says so.
 
-`step_linear` gives a step's device seconds `D`: its products and attention as `operators`
-states them, and a line in its rows, fitted, for the rest. A decode that replays a graph is
-priced at the graph's rows, a larger one at its own, and the decodes in a prompt's batch as
-requests of one token. A step priced outside the recorded range logs
+`step_linear` gives a step's device seconds `D`: its products as `operators` states them,
+and a fitted price of its rows. It has a vector for a decode and one for a step with a
+prompt, over [vLLM's columns](../vllm/README.md#step-law-and-host-law) of the same names,
+a prompt step's rows as scheduled. A decode that replays a graph is priced at the graph's
+rows, its padding ones last at one token of context, a larger one at its own. `fit` picks
+`slot`'s `k` from two recordings or more, and takes 1 with one, as `slots` in the law says.
+A law fitted before these columns is refused: fit it again. A step priced outside the recorded range logs
 `compass step extrapolated:` and the price's source.
 
 `host.laws` gives the scheduler's seconds, each a coefficient on the step, its tokens and
@@ -279,6 +314,36 @@ schedule puts it: the step before's under the overlap schedule, the step's own w
 A pass that launches nothing takes one `E` of `idle`: one that only reads, before the read,
 and one that holds a prefill (`--enable-prefill-delayer`) with nothing else to run. A server
 with nothing to do waits on its clock and is charged nothing.
+
+`host.http_intake` gives the API server's seconds to take in a chat or completion request, from
+the call of its app to its send to the scheduler: `idle_s` and `per_byte_s` a byte of its body, or
+`fixed_s` in place of `idle_s` behind another request. The server takes requests in one after
+another, so a run starts the first of a burst alone on an idle server. A real one started two in
+3 of 24 passes (#6046), which no term states. `record` stamps each request, and `fit` states the
+term where `DIR` holds enough of two kinds, else prints why not:
+
+- Lone requests with bodies of several sizes, each sent once the one before has ended.
+- Bursts of requests sent at once, to a server with nothing running.
+
+The term is the CPU time of the server's event loop. It leaves out a chat template's render, which
+SGLang runs in a pool job, the wait for that job, and every encode, which `tokenizer` prices. A
+request whose text prompt the loop encodes, that sends nothing (`/tokenize`'s, or one refused) or
+sends more than once is not fitted on, nor is a request or burst it ran beside. A body outside `bytes`
+is charged by the same line, with a warning. `/generate` requests are not stamped, and are charged as
+the others. Requests over gRPC are not stamped either, and a run refuses their server.
+
+Nothing charges the render. It grows with the messages, more than with the tokens. One thread of a
+Xeon Platinum 8480C renders Qwen3-8B's template in these ms, each the median of 50:
+
+| Prompt tokens | 1 message | 13 | 29 | 99 |
+|---|---|---|---|---|
+| 1,000 | 0.08 | 0.31 | 0.60 | 1.89 |
+| 10,000 | 0.11 | 0.35 | 0.66 | 1.92 |
+
+The conversation `mvp.sh` sends is at 17 messages and 85,000 tokens in its tenth request, the last a
+recorded 60 s run has completed, and that render takes 0.6 to 0.7 ms. The job's copies of its messages,
+which nothing charges either, add 0.2 ms. By 30 messages and 114,000 tokens the render takes 1.08 ms.
+SGLang renders the template once as it starts, so no request pays the 19 ms of its compile.
 
 `sglang_image` is the digest of the image the simulated serve runs in. The server compares
 it, and the rest of the start, with each law's key (`laws.key`, `laws.host_key`), and
@@ -296,10 +361,7 @@ By these laws a run is still off by the following, of Qwen3-8B on one MI308X:
 | A decode graph that starts on an idle card ends later than its launch and `D` ([#6428](https://github.com/jgong5/ATOM/issues/6428)) | About 1 ms early: some 7% of the graph decodes under the overlap schedule, every one without it |
 | An idle server's prompt step | 1.6 to 2.7 ms early |
 | Scattered KV pages ([#6228](https://github.com/jgong5/ATOM/issues/6228)) | Cheap: 46 ms of a 10,137-token prompt's 1,276 |
-| Some prompt launches ([#6334](https://github.com/jgong5/ATOM/issues/6334)), cause open | 11 to 28% of their attention, a small part of the step |
-| Two prompt groups on one unit of the card take one pair of speeds, read on groups of 128 rows (#6334) | One-row groups run faster, so a batch full of them is dear, by up to 7.15% of the step |
-| Prompt steps whose requests all have one new token run another kernel ([#6364](https://github.com/jgong5/ATOM/issues/6364)) | Dear: a group of one token behind 8,000 cached takes 577 to 581 us and is priced 717 |
-| Decodes of 3 or 4 short rows ([#6275](https://github.com/jgong5/ATOM/issues/6275)) | Up to 3.2% cheap |
+| The step law's columns say how uneven a batch is, not which kernel ran, [read on three serves of decodes and one of prompts](https://github.com/jgong5/ATOM/issues/6481) | Decode steps 3.1% at p90, prompt steps 41.4% at p90 held out, the slowest tenth of them 7.5% and those whose requests all have one new token 48.6% |
 | Another card of the same model ([#6171](https://github.com/jgong5/ATOM/issues/6171)) | Decode attention timed alone differed by 3 to 5% between two cards |
 | The recording's own slow launches, over 1.3 times their kind's median | They stay in the fit. In one recording they were 8.1% of the graph decodes, 3.2% of the eager and 4.8% of the prompt steps, against 9.9, 2.7 and 3.3% with no step held |
 | A recording whose prefix tree is deep | `W_post` of a step that ends a request grows with SGLang's prefix tree, [about 0.05 ms a node](https://github.com/jgong5/ATOM/issues/6203#issuecomment-8141210628), so a law fitted on one reads dear on a serve with a shallow tree |

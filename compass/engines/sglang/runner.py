@@ -47,6 +47,7 @@ from sglang.srt.model_executor.model_runner_components.layer_setup import (
     ModelLayerInfo,
 )
 from sglang.srt.model_executor.model_runner_components.load_model_utils import (
+    load_kv_cache_scales,
     reserve_rope_cache_for_long_sequences,
     resolve_sliding_window_size,
 )
@@ -59,6 +60,7 @@ from sglang.srt.runtime_context import (
     attention_backends,
     get_disagg,
     get_exec,
+    get_model,
     get_parallel,
     get_schedule,
 )
@@ -318,6 +320,8 @@ class Runner(model_runner.ModelRunner):
             (prefill, decode),
             *(a in self.machine.value("device.arch") for a in ("gfx95", "gfx1250")),
             get_exec().kernel.enable_lean_attention,
+            get_exec().kernel.fp8_gemm_runner_backend,
+            get_exec().kernel.enable_fused_qk_norm_rope,
         )
         # A P/D decode server prefills nothing.
         aiter = prefill == "aiter" and get_disagg().disaggregation_mode != "decode"
@@ -346,9 +350,9 @@ class Runner(model_runner.ModelRunner):
         self.attn_backend = None
 
     def _backend(self, modules):
-        # As eager, compiled or not, so that each module costs the kernels it counts.
+        # `fuses` stays off, compiled or not: the walk counts what a compiled step fuses.
         hidden = self.model_config.hidden_size
-        d = Deployment(machine=self.machine, modules=modules, hidden=hidden, eager=True)
+        d = Deployment(machine=self.machine, modules=modules, hidden=hidden)
         return build_backend(self.run, d)
 
     def load_model(self):
@@ -362,10 +366,15 @@ class Runner(model_runner.ModelRunner):
         # On an AMD GPU SGLang keeps the rotary table FP32; with no GPU to see, this
         # switch does, so the meta build holds the buffers the rank does.
         rope = envs.SGLANG_ROPE_CACHE_FP32.override(True)
-        with rope, set_default_torch_dtype(config.dtype), torch.device("meta"):
+        # Under `--rl-on-policy-target` it moves the frequencies there from the CPU.
+        cuda = mock.patch.object(torch.Tensor, "cuda", lambda t: t.to("meta"))
+        with rope, cuda, set_default_torch_dtype(config.dtype), torch.device("meta"):
             self.model = _initialize_model(config, LoadConfig(), quant)
             # As SGLang's own load ends: the table grown past the context.
             reserve_rope_cache_for_long_sequences(self.model, config)
+        # `--quantization-param-path`'s, which an fp8 KV write is priced with.
+        kv = get_model().kv_cache_dtype
+        load_kv_cache_scales(model=self.model, kv_cache_dtype=kv, device="meta")
         self.loader = None
         self.sliding_window_size = resolve_sliding_window_size(self.model, config)
         self.dtype = config.dtype

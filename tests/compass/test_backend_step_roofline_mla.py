@@ -77,7 +77,7 @@ def test_an_absorbed_decode_step_by_hand(spec):
 @BOUND
 def test_a_prefill_step_up_projects_each_context_by_hand(spec):
     attn = Module("attn", "mla_attention", MLA, "fp8")
-    up = Module("up", "mla_up", (2, 6, 5, 8), "fp8", act="fp8")
+    up = Module("up", "mla_up", (2, 6, 5, 8), "fp8", act="fp8", rope=4)
     rows = [(4, 4, False), (3, 9, False)]
     # Two heads, QK at 6 + 4 and PV at 5, in bf16: Q and O of 7 tokens, K and
     # V of the 4 + 9 context tokens, cached ones included.
@@ -88,13 +88,37 @@ def test_a_prefill_step_up_projects_each_context_by_hand(spec):
 
     assert pairs == 34
     assert by_name["roofline.mla_attention"] == pytest.approx(_module(kernel, spec))
-    # A zero rope pad is sliced off: QK at 6.
+    # One gather of the 13 rows: beside the product, each row's rope of 4 read
+    # at a byte and written in bf16 to both heads' K.
+    product = gemm(13, 22, 8, "fp8", "fp8")
+    rope = Work({}, 13 * 4 * (1 + 2 * 2))
+    assert by_name["roofline.mla_up"] == pytest.approx(_module(product + rope, spec))
+    # A zero rope pad is sliced off: QK at 6, and no rope gathered.
     kernel = Work({"bf16": pairs * 2 * (2 * 6 + 2 * 5)}, (7 + 13) * 2 * (6 + 5) * 2)
-    padded = _price([dataclasses.replace(attn, zero_rope=True)], view(*rows), spec)
+    padded = [dataclasses.replace(m, zero_rope=True) for m in (attn, up)]
+    padded = _price(padded, view(*rows), spec)
     assert padded["roofline.mla_attention"] == pytest.approx(_module(kernel, spec))
-    assert by_name["roofline.mla_up"] == pytest.approx(
-        _module(gemm(13, 22, 8, "fp8", "fp8"), spec)
-    )
+    assert padded["roofline.mla_up"] == pytest.approx(_module(product, spec))
+
+
+@BOUND
+@pytest.mark.parametrize(
+    "held,fields,joined",
+    [(3, {}, 7), (9, {"chunk": 4}, 7), (9, {}, 0), (3, {"zero_rope": True}, 0)],
+    ids=["uncached", "chunked", "one-pass", "zero-rope"],
+)
+def test_a_bf16_prefill_reads_a_joined_rope_once_a_token_by_hand(
+    spec, held, fields, joined
+):
+    attn = Module("attn", "mla_attention", MLA, "fp8", **fields)
+    rows, qk = [(4, 4, False), (3, held, False)], 6 if "zero_rope" in fields else 10
+    # Each head reads its own no-rope K; the rope K of 4 is one for both heads
+    # until the module joins them, but where a gather has written the join.
+    moved = (7 + 4 + held) * 2 * (qk + 5) * 2 - joined * 4 * 2
+    kernel = Work({"bf16": _causal_pairs(rows) * 2 * (2 * qk + 2 * 5)}, moved)
+    priced = _price([attn], view(*rows), spec)["roofline.mla_attention"]
+
+    assert priced == pytest.approx(_module(kernel, spec))
 
 
 @BOUND
@@ -194,15 +218,12 @@ print(json.dumps(walked))
 """
 
 
-def _build(mode: str, config: dict) -> tuple:
-    """`config`'s model walked in a process of its own at `mode`: `tp<N>`,
-    `tp8ep8` with expert parallelism, and with an all-to-all's expert layout
-    `tp8ep8a2a`, or DP attention over 8 ranks, `dpa` or, with expert
-    parallelism, `ep8`."""
+def _printed(script: str, mode: str, config: dict) -> str:
+    """The last line `script`, a form of `BUILD`, prints in a process of its own
+    for `config` at `mode`."""
     with tempfile.TemporaryDirectory() as root:
         (pathlib.Path(root) / "model").mkdir()
         (pathlib.Path(root) / "model" / "config.json").write_text(json.dumps(config))
-        script = BUILD.replace("m.write]", "m.write, m.backends]")
         done = subprocess.run(
             [sys.executable, "-c", script, mode, root],
             capture_output=True,
@@ -213,9 +234,25 @@ def _build(mode: str, config: dict) -> tuple:
             env={**os.environ, "PYTHONPATH": str(TREE)},
         )
     assert done.returncode == 0, done.stderr[-4000:]
+    return done.stdout.splitlines()[-1]
+
+
+def _build(mode: str, config: dict) -> tuple:
+    """`config`'s model walked in a process of its own at `mode`: `tp<N>`,
+    `tp8ep8` with expert parallelism, and with an all-to-all's expert layout
+    `tp8ep8a2a`, or DP attention over 8 ranks, `dpa` or, with expert
+    parallelism, `ep8`."""
+    script = BUILD.replace("m.write]", "m.write, m.backends, m.rope]")
     return tuple(
-        Module(n, k, tuple(d), f, r, x, a, layer, write=tuple(w), backends=tuple(b))
-        for n, k, d, f, a, r, x, layer, w, b in json.loads(done.stdout.splitlines()[-1])
+        Module(
+            *(n, k, tuple(d), f, r, x, a, layer),
+            write=tuple(w),
+            backends=tuple(b),
+            rope=rope,
+        )
+        for n, k, d, f, a, r, x, layer, w, b, rope in json.loads(
+            _printed(script, mode, config)
+        )
     )
 
 
@@ -243,6 +280,8 @@ def test_the_v3_build_classifies_every_module(mode):
     attn = ("mla_attention", (heads, heads, 512, 64, 128, 128), "fp8", "bf16", 1)
     assert found[attn] == 61
     assert found[("mla_up", (heads, 128, 128, 512), "fp8", "fp8", 1)] == 61
+    # Its gather copies the rope the attention reads.
+    assert {m.rope for m in _v3(mode) if m.kind == "mla_up"} == {64}
     assert not [m for m in found if m[0] == "gemm" and m[1][1] == 512]
     # The fp8 experts read fp8 activations, the shared expert fused beside the
     # 256 routed ones, an eighth of each expert's 2048 on a rank: its fp8
@@ -339,27 +378,29 @@ def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
         ({**DCP, "mailbox": 8}, (1, 64, True, 8), (3, 2)),
         ({**DCP, "mailbox": 8}, (1, 64, True, 9), (4, 2)),
         ({**DCP, "mailbox": 8, "passes": 1}, (1, 64, True), (4, 2)),
-        ({}, (32, 32, False), (3, 1)),
-        ({"act": "fp8"}, (32, 32, False), (3, 1)),  # 640 elements quantized
-        ({"act": "fp8"}, (512, 512, False), (4, 1)),
+        # The linear quantizes its own input, but at a bf16 weight.
+        ({}, (32, 32, False), (3, 2)),
+        ({"weight": "bf16"}, (32, 32, False), (3, 1)),
+        ({"act": "fp8"}, (32, 32, False), (3, 2)),  # 640 elements quantized
+        ({"act": "fp8"}, (512, 512, False), (4, 2)),
         ({}, (32, 96, False), (2, 1)),
         ({"act": "fp8"}, (32, 1032, False), (4, 1)),
-        ({"act": "fp8", "chunk": 160, "kv_out": "fp8"}, (32, 432, False), (9, 4)),
-        ({"act": "fp8", "chunk": 40, "kv_out": "bf16"}, (32, 132, False), (15, 4)),
-        (DCP, (32, 32, False), (3, 1)),
-        ({"chunk": 40}, (32, 132, False), (9, 4)),
-        ({"zero_rope": True}, (32, 32, False), (2, 1)),
-        ({"zero_rope": True, "chunk": 40}, (32, 132, False), (8, 4)),
-        ({**DCP, "chunk": 64}, (32, 96, False), (6, 2)),
+        ({"act": "fp8", "chunk": 160, "kv_out": "fp8"}, (32, 432, False), (9, 5)),
+        ({"act": "fp8", "chunk": 40, "kv_out": "bf16"}, (32, 132, False), (15, 5)),
+        (DCP, (32, 32, False), (3, 2)),
+        ({"chunk": 40}, (32, 132, False), (9, 5)),
+        ({"zero_rope": True}, (32, 32, False), (2, 2)),
+        ({"zero_rope": True, "chunk": 40}, (32, 132, False), (8, 5)),
+        ({**DCP, "chunk": 64}, (32, 96, False), (6, 3)),
         # Runs of 32 // 8 * 8 = 32 and 8 cached tokens on each of the two ranks.
-        ({**DCP, "chunk": 64, "block": 8}, (32, 232, False), (15, 5)),
-        ({**DCP, "chunk": 8, "block": 8}, (32, 96, False), (15, 5)),
+        ({**DCP, "chunk": 64, "block": 8}, (32, 232, False), (15, 6)),
+        ({**DCP, "chunk": 8, "block": 8}, (32, 96, False), (15, 6)),
         # Over 32, 32, 32, 200 and 0 cached, a chunk is 128 // (4 * 2) = 16 a rank of
         # each request, and the longest holds 13 blocks of 8 a rank: 7 chunks.
         (
             {**DCP, "chunk": 128, "block": 8},
             (32, (64, 64, 64, 232, 32), False),
-            (24, 8),
+            (24, 9),
         ),
         ({"sparse": (64,)}, (32, 96, False), (2, 2)),
         ({"sparse": (64,), "fmt": "bf16"}, (32, 96, False), (1, 2)),
@@ -383,9 +424,10 @@ def test_each_kernel_atom_launches_is_charged_one_floor(fields, row, kernels):
     machine = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
     floor, dcp = machine.value("device.kernel_floor_s"), fields.get("ranks", 1)
     fields = {"fmt": "fp8", "dims": MLA, **fields}
+    weight = fields.pop("weight", "fp8")
     shared = ("chunk", "block", "kv_out", "sparse")
     shared = {k: fields[k] for k in shared if k in fields}
-    up = Module("up", "mla_up", (2, 6, 5, 8, dcp), "fp8", act="fp8", **shared)
+    up = Module("up", "mla_up", (2, 6, 5, 8, dcp), weight, act=weight, **shared)
     (new, held, decode), (graph_rows, *_) = row[:3], (*row[3:], None)
     held = held if isinstance(held, tuple) else (held,)
     step = BatchView(
@@ -401,16 +443,22 @@ def test_each_kernel_atom_launches_is_charged_one_floor(fields, row, kernels):
 
 @pytest.mark.parametrize("drafter,passes", [({"passes": 3}, 2), ({"draft": 4}, 1)])
 @pytest.mark.parametrize(
-    "row,graph,replayed",
-    [((1, 64, True), None, 0), ((1, 64, True), 1, 1), ((64, 64, False), None, 1)],
+    "row,stated,replayed",
+    [
+        ((1, 64, True), {}, 1),  # the target runs eagerly
+        ((1, 64, True), {"graph_rows": 1}, 1),
+        ((64, 64, False), {}, 1),
+        ((1, 64, True), {"target_bs": 9, "draft_bs": 9}, 0),  # past the mailbox
+    ],
 )
 def test_a_drafter_merges_in_one_kernel_on_a_replayed_pass_alone(
-    drafter, passes, row, graph, replayed
+    drafter, passes, row, stated, replayed
 ):
     # A serial drafter's first pass is never captured; its two later ones, and a
-    # block drafter's one, are after a captured decode or a prefill.
+    # block drafter's one, are wherever their own padded batch was captured, on an
+    # eager decode too.
     machine = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
-    step = BatchView((RequestShape(*row),), graph_rows=graph, produces_output=True)
+    step = BatchView((RequestShape(*row),), produces_output=True, **stated)
 
     def price(mailbox):
         fields = {"fmt": "fp8", "mailbox": mailbox, **DCP, **drafter}

@@ -168,7 +168,10 @@ class TestPerRequestSums:
         forks and the state moves; and `skips_attention`, a forward that runs
         no attention, `graph_tokens`, the tokens of a prefill's graph, and
         `lm_head_unpadded`, a graph that does not hold the LM head, and
-        `logprobs`, what the sampler computes on every row once one asks.
+        `logprobs`, what the sampler computes on every row once one asks, and
+        `checkpoint_offsets`, where in it the forward saves a request's state, and
+        `replayssm`, the records a decode reads back and the states it stores, and
+        `samples`, whether any row draws at a temperature or asks for logprobs.
         """
         assert [f.name for f in fields(BatchView)] == [
             "requests",
@@ -192,12 +195,16 @@ class TestPerRequestSums:
             "group_rows",
             "group_needs_eager",
             "group_tail",
+            "group_decodes",
             "prefill_duty",
             "recurrent_state",
             "skips_attention",
             "graph_tokens",
             "lm_head_unpadded",
             "logprobs",
+            "checkpoint_offsets",
+            "replayssm",
+            "samples",
         ]
         assert [f.name for f in fields(RequestShape)] == [
             "query_tokens",

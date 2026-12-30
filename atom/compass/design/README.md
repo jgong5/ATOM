@@ -2,7 +2,7 @@
 
 **Status: reviewed and approved, 2026-09-20. Design only — no code has been written
 against it yet.** Every document carries a matching header.
-**Decisions D0–D120, D122–D140 and D154–D183, and their sub-decisions** are indexed at the
+**Decisions D0–D120, D122–D140 and D154–D185, and their sub-decisions** are indexed at the
 end of this file; D121 is held for the open design PR
 [#3955](https://github.com/jgong5/ATOM/pull/3955), and D141–D153 for the open design PR
 [#5017](https://github.com/jgong5/ATOM/pull/5017). The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
@@ -256,7 +256,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | — | How it gets built: tasks, waves, gates, GPU queue | [`16_execution_plan.md`](16_execution_plan.md) | — |
 | all | The engine-neutral package: its layers and contracts, the move from `atom/compass`, the backend registry, feature providers, lifecycle observers, clock hooks, the engine adapter interface, the vendor-neutral device schema, the split of the tool modules that run ATOM, the vLLM/SGLang MVP with its prefill-decode, and the upstream RFC | [`20_engine_neutral_refactor.md`](20_engine_neutral_refactor.md) | D124–D138, D182 |
 | L3/L5 | Empirical op-level pricing on DeepSeek-V4.1-Flash's Cell A v2 D configuration and its 1P1D: the graded tree and each grading round's store, gathered-row keys, the indexer's bands, a record real's replay and its limit, A3's terms read off the reals' own records, the full-length run, each side of the pair from its own price list, the pair's KV link and Store fitted on its own nodes, each acceptance item mapped to its issues, and a DP group's step meeting at each exchange | [`22_op_level_dsv41_cell_a.md`](22_op_level_dsv41_cell_a.md) | D154–D160, D174–D175, D183 |
-| L5 | What-if runs that tune ATOM with no GPU: which runs are what-ifs and how the graders refuse them, the host-skip, KV and device-time switches, what-ifs on a bundle, the what-if skill's route, a Mesh routing policy search and a bottleneck analysis L1 reads, and what L1 needs from a simulated run; the search's arm A over atomesh's gRPC Session: the simulated servers' Session, its carriers, the router LP and its queue on the gRPC path, the gRPC host terms and the record that fits them, ATOM's hook points | [`23_what_if_runs.md`](23_what_if_runs.md) | D161–D173, D176–D181 |
+| L5 | What-if runs that tune ATOM with no GPU: which runs are what-ifs and how the graders refuse them, the host-skip, KV and device-time switches, what-ifs on a bundle, the what-if skill's route, a Mesh routing policy search and a bottleneck analysis L1 reads, and what L1 needs from a simulated run; the search's arm A over atomesh's gRPC Session: the simulated servers' Session, its carriers, the router LP and its queue on the gRPC path, the gRPC host terms and the record that fits them, ATOM's hook points; the report that says what limits a simulated P/D run | [`23_what_if_runs.md`](23_what_if_runs.md) | D161–D173, D176–D181, D184–D185 |
 
 ### B. A simulated step, end to end
 
@@ -522,7 +522,7 @@ The documents use these precisely; a reader will bounce off without them.
 | **opaque leaf** | an operator the tracer records as one node whose internal kernels are invisible, because ATOM deliberately registers a whole subsystem as a single dispatcher op. ~20 of them hold 60–75% of step time. |
 | **logical process (LP)** | the unit the Clock Authority coordinates. *Not* an OS process — a TP group is one LP, a DP group is one LP, because both already have a hardware barrier. |
 | **structure** | a distinct operator list, independent of shape: the discrete part of a graph's applicability key (`04` D19). Prefill has two (chunked, unchunked). Graphs are captured per shape, one per decode width and prefill (T, B) (`04` D18). |
-| **treatment** | a factor that moves cost and is invisible to every feature in the model. Uniform MoE routing under DP is one. Decode **row order** is one to the op-level IR. The step linear law prices it with `rowmod(k)` (`09` D61); the step grid's residual reads it (`17` D100). |
+| **treatment** | a factor that moves cost and is invisible to every feature in the model. Uniform MoE routing under DP is one. Decode **row order** is one to the op-level IR. The step linear law prices it with `slot(k)` (`09` D61); the step grid's residual reads it (`17` D100). |
 | **refusal** | a declined answer with a named reason. Refusals are results, not errors, and are preferred to guesses everywhere. A **refused step** is one with some term still unanswered after method fallback, its reasons listed per term: each unanswered term costs 0 s, and a step the cost backend refuses charges no device time, its answered terms included; the run continues, and any refusal makes the run a coverage report (`08` D50.1). A source that declines while a later one answers is a fall-through, and an answer of any method, unvalidated included, is reported by its method; neither is a refusal. |
 | **step grid** | the step-level backend of `17`, run-file key `step_grid`: a grid of step measurements looked up per batch, plus a residual, fitted on real-run step times, bench replays or both, for what the grid's coordinates cannot see (row order, raggedness). |
 | **complete cell** | a cell of the step grid whose every corner was measured. The step grid interpolates only inside one; it extrapolates a decode cell past the KV pool, and anywhere else declines to the step roofline (`17` D99, D102). |
@@ -653,7 +653,7 @@ The documents use these precisely; a reader will bounce off without them.
 | D108 – D117, D122, D123, D139, D140 (+ D140.1, D140.2) | `19` Adoption |
 | D124 – D138, D182 | `20` An Engine-Neutral Core, its Engine Adapters and the Upstream RFC |
 | D154 – D160, D174 – D175, D183 | `22` Empirical Op-Level Pricing on DeepSeek-V4.1-Flash's Cell A v2 D Configuration and Its 1P1D |
-| D161 – D173, D176 – D181 | `23` What-If Runs That Tune ATOM With No GPU |
+| D161 – D173, D176 – D181, D184 – D185 | `23` What-If Runs That Tune ATOM With No GPU |
 
 ### Headline decisions
 

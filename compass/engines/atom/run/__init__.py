@@ -3530,12 +3530,15 @@ def runner(model_runner, tree) -> None:
     run = spec()
     if run is None:
         return
+    import dataclasses
+
     from compass.cost.artifacts import machine_platform
     from compass.cost.cost import IDLE_GROUP_PERIOD
     from compass.cost.memory import ModelTerms, device_readings
     from compass.cost.memory.check import record
     from compass.cost.registry import priced_key
     from compass.engines.atom.features import architecture, provider, stated
+    from compass.engines.atom.run.mono_plan import under_pool
     from compass.engines.atom.runner.overrides import (
         ADMISSION_IN_E,
         HostDeviceRecurrence,
@@ -3623,9 +3626,15 @@ def runner(model_runner, tree) -> None:
         )
     ep = ep_width(tree) if OP_GRAPH in run else 1
     routed = provider(architecture(config)).routed(plan)
-    backend = build_backend(
-        run, deployment(run, config, machine, tree, ep, lazy, features=routed)
-    )
+    made = deployment(run, config, machine, tree, ep, lazy, features=routed)
+
+    def priced(modules):
+        backend = build_backend(run, dataclasses.replace(made, modules=modules))
+        if lazy is not None:
+            _timed(getattr(backend, "first", backend), lazy)
+        return backend
+
+    backend = priced(made.modules)
     measured = memory.load(
         run.get("store"), config, machine, model_runner.rank, carried
     )
@@ -3634,8 +3643,6 @@ def runner(model_runner, tree) -> None:
     # reading warmed up with are the ones this deployment's warmup runs.
     warmup = measured.values["warmup_tokens"]
     model = ModelTerms.from_tree(tree, activations=measured.activations())
-    if lazy is not None:
-        _timed(getattr(backend, "first", backend), lazy)
     if pp > 1 and tp > 1 and not hasattr(backend, "all_gather_s"):
         from atom.utils import envs
 
@@ -3646,6 +3653,14 @@ def runner(model_runner, tree) -> None:
                 "set ATOM_PP_SEND_ALLGATHER=0"
             )
     install_cost_backend(model_runner, backend)
+    if any(m.mono for m in made.modules):
+
+        def pooled(blocks):  # the pool is sized after the model is built
+            modules = under_pool(config, made.modules, blocks)
+            fits = modules is made.modules
+            install_cost_backend(model_runner, backend if fits else priced(modules))
+
+        model_runner.compass_pooled = pooled
     if NOW_ENV in os.environ:
         now = Path(os.environ[NOW_ENV])
         model_runner.compass_raised_file = _raised_file(now, model_runner.rank)
@@ -3790,9 +3805,12 @@ def deployment(
         fields["stack_layers"] = end - start
     if roofline:
         from compass.engines.atom.run.modules import drafter, walk
+        from compass.engines.atom.runner.overrides import simulated_arch
 
-        # A stage's walk holds only its own layers; it states their share.
-        fields["modules"] = walk(tree, drafter(config))
+        # A stage's walk holds only its own layers; it states their share. It asks
+        # the modules what the build asked, of the same device.
+        with simulated_arch():
+            fields["modules"] = walk(tree, drafter(config))
         hf = config.hf_config
         fields["hidden"] = getattr(hf, "text_config", hf).hidden_size
     if roofline or DEVICE_TIME_FACTOR in run:
@@ -3897,7 +3915,8 @@ def _op_graphs(root: str, config, arch: str, atom_args=None, lazy=None, env=None
     A graph is looked up under the torch this process traces under, one whose
     files each read here as they did in its trace (`capture.lookup`), so one
     traced under another torch, or that ran a file since edited, is a miss
-    like any other. One the store holds, at a shape or holding G, is
+    like any other; graphs of two cards that differ refuse. One the store
+    holds, at a shape or holding G, is
     loaded under this process's `graph_readings` (`load_graph`)."""
     from atom.utils import envs
     from compass.cost.artifacts import ArtifactStore, Topology
@@ -4955,9 +4974,10 @@ def atom_source(digest: str | None = None) -> Reading:
 def traced_source():
     """ATOM's source here as `capture` reads it (`capture.Source`):
     `atom_source`, and its files as `atom_text` reads them."""
+    from compass.engines.atom.capture.driverless import properties
     from compass.pricing.op.capture import Source
 
-    return Source(atom_source(), atom_text)
+    return Source(atom_source(), atom_text, properties)
 
 
 def atom_digest(root: Path | None = None) -> str:

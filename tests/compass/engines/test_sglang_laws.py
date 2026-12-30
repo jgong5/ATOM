@@ -22,13 +22,14 @@ from test_sglang_pd import (  # noqa: F401  # two fixtures among them
 
 from compass.cost.artifacts import Kind, keyed_platform, machine_platform
 from compass.cost.deployment import Deployment
+from compass.cost.records import INTAKE_RECORD
 from compass.cost.registry import build_backend
 from compass.cost.shape import BatchView, RequestShape
 from compass.engines.sglang import fit, laws
 from compass.pricing.step import serve_laws, serve_record
 from compass.pricing.step.serve_record import KINDS
 from compass.pricing.step.step_linear import Operators
-from tests.compass.test_step_linear_sglang import DECODE, OPERATORS, PREFILL
+from tests.compass.test_step_linear_sglang import OPERATORS, PREFILL, _seconds
 
 #: Written out, so that a name the key loses fails here.
 STATED = [
@@ -71,14 +72,22 @@ def test_the_key_moves_with_all_that_may_move_a_steps_time(monkeypatch, tmp_path
     keys += [laws.key(other, view, ENVS, "sha256:a")]
     keys += [_key(lora_target_modules=["q"]), _key(disable_decode_cuda_graph=True)]
     keys += [_key(dp_size=2)]
-    monkeypatch.setenv("SGLANG_USE_AITER", "0")
-    keys += [_key()]
+    for name, value in {
+        "SGLANG_USE_AITER": "0",
+        "QKV_VERSION": "EXPERIMENTAL",
+        "HIP_LAUNCH_BLOCKING": "1",
+        "AMD_SERIALIZE_KERNEL": "3",
+    }.items():
+        with monkeypatch.context() as patch:
+            patch.setenv(name, value)
+            keys += [_key()]
     assert all(key != plain for key in keys)
 
 
 def test_the_key_leaves_out_what_a_record_states_and_what_moves_no_time(monkeypatch):
     plain = _key()
     monkeypatch.setenv("AITER_JIT_DIR", "/kernels")
+    monkeypatch.setenv("GPU_PINNED_MIN_XFER_SIZE", "4194304")  # SGLang's own
     recorded = {"max_running_requests": 4, "schedule_policy": "lpm"}
     assert _key(**recorded, mem_fraction_static=0.7, log_level="warning") == plain
 
@@ -139,8 +148,8 @@ def _keys():
 def _record(out):
     """A record of the normal schedule, in the directory `out`: a prompt step, a
     decode in the graph of 4 rows, one past it and an idle pass, in turn, whose times
-    are those of `HOST`, `PREFILL` and `DECODE`."""
-    rng, now, operators = np.random.default_rng(1), 100.0, Operators(OPERATORS)
+    are those of `HOST` and `_seconds`."""
+    rng, now = np.random.default_rng(1), 100.0
     head = {"keys": _keys(), "settings": {}, "hold_s": 0.1, "allowed": {}}
     engine, worker = [{}], [head]
     for i in range(320):
@@ -151,13 +160,9 @@ def _record(out):
         chunks = [(1, c) for c in rng.integers(1, 3000, rows).tolist()]
         if name == "prefill":
             chunks = rng.integers(2, 1300, (rng.integers(1, 4), 2)).tolist()
-        tokens, x = sum(q for q, _ in chunks), PREFILL if name == "prefill" else DECODE
+        tokens = sum(q for q, _ in chunks)
         view = _view(name, chunks) if chunks else NS(requests=())
-        if name == "prefill":
-            counts = (1, tokens, *operators.seconds(view.requests))
-        elif chunks:
-            counts = operators.decode_counts(view.requests, view.graph_rows)
-        device = float(np.dot(list(x.values()), counts)) if chunks else 0
+        device = _seconds(view, k=1) if chunks else 0
         host = {
             s: float(np.dot(c, (1, tokens, len(chunks)))) for s, c in HOST[name].items()
         }
@@ -187,13 +192,41 @@ def _view(name, chunks):
     return BatchView(rows, graph_rows=4 if name == "graph_decode" else None)
 
 
+#: What `_stamps` are made of: a burst's first request takes 0.5 ms more than its next.
+INTAKE = {"fixed_s": 1e-3, "per_byte_s": 2e-9, "idle_s": 1.5e-3, "bytes": [2000, 5000]}
+
+
+def _stamps(bursts):
+    """The API server's stamps of `bursts`, each so many requests sent at once: the loop
+    reads each request's body before it sends the first."""
+    lines, now = [], 0
+
+    def stamp(kind, since, size=0):
+        lines.append(f"{now} 0 {kind} {since} {size} {now} {since}\n")
+
+    for i, requests in enumerate(bursts):
+        size, now = 2000 + i % 4 * 1000, now + 10**9 + 500_000
+        for k in range(requests):
+            called = now - 500_000 * (k == 0)
+            lines.append(f"{called} 0 app {called} 0 {called} {called}\n")
+            since, now = now + 1, now + 500_000 + 2 * size
+            stamp("body", since, size)
+        for _ in range(requests):
+            stamp("prep", now)
+            since, now = now, now + 500_000
+            stamp("send", since)
+    return "".join(lines)
+
+
 @pytest.fixture
 def fitted(sgl, tmp_path):  # noqa: F811
     """The laws fitted on a record and the operators timed at its start but for
-    `moved`, as a run file states them."""
+    `moved`, the record's API server stamped on `bursts`, as a run file states them."""
 
-    def fitted(**moved):
+    def fitted(bursts=(), **moved):
         _record(tmp_path / "record")
+        if bursts:
+            (tmp_path / "record" / INTAKE_RECORD).write_text(_stamps(bursts))
         key = _keys()[Kind.STEP_LINEAR_LAW.value] | moved
         told = {"key": key, "node": NODE, "operators": OPERATORS}
         (tmp_path / "operators.json").write_text(json.dumps(told))
@@ -239,16 +272,37 @@ def test_a_record_of_graph_decodes_and_idle_passes_gives_the_laws_a_run_prices_b
 
     assert run["step_linear"]["prefill"]["coefficients"] == pytest.approx(PREFILL)
     backend = build_backend(run, Deployment(machine=SPEC, modules=(), hidden=1))
-    operators = Operators(OPERATORS)
     for name, rows in ("graph_decode", 3), ("eager_decode", 9):
         view = _view(name, [(1, 1000)] * rows)
-        counts = operators.decode_counts(view.requests, view.graph_rows)
-        known = np.dot(list(DECODE.values()), counts)
-        assert backend.price(view).seconds == pytest.approx(known)
+        assert backend.price(view).seconds == pytest.approx(_seconds(view, k=1))
     for name, segments in HOST.items():
         known = {s: np.dot(c, (1, 9, 9)) for s, c in segments.items()}
         given = serve_laws.seconds(run["host"]["laws"], name, 9, 9)
         assert given == pytest.approx(known)
+
+
+def test_an_api_servers_stamps_give_the_http_intake_term_a_run_may_state(
+    fitted, start, capsys
+):
+    run = fitted(bursts=[1] * 24 + [8, 32])
+    assert run["host"]["http_intake"] == pytest.approx(INTAKE)
+    assert 'http_intake: {"' in capsys.readouterr().out
+    start(run, ALONE)
+
+
+@pytest.mark.parametrize(
+    "bursts, why",
+    [
+        ([], "no record holds the API server's stamps"),
+        ([1] * 24, "no busy period of two requests or more"),
+        ([1, 8], "1 forwards for 2 coefficients"),
+    ],
+)
+def test_a_record_without_those_requests_states_no_http_intake_and_says_why(
+    fitted, capsys, bursts, why
+):
+    assert fitted(bursts=bursts)["host"].keys() == {"key", "node", "laws"}
+    assert f"http_intake not stated: {why}" in capsys.readouterr().out
 
 
 def test_a_burst_takes_a_pass_that_launches_nothing_out_of_the_host_law(
@@ -297,6 +351,20 @@ def test_operators_without_a_layers_products_name_the_command_that_times_them():
         ("host laws idle", HOST["prefill"], ALONE, "host.laws.idle is"),
         ("host laws prefill", HOST["idle"], ALONE, "host.laws.prefill is"),
         ("host laws decode", HOST["idle"], ALONE, "host.laws.decode is"),
+        ("host http_intake", None, ALONE, "http_intake is None: state exactly fixed"),
+        ("host http_intake", INTAKE | {"idle_s": -1}, ALONE, "idle_s': -1.*: state"),
+        (
+            "host http_intake",
+            INTAKE | {"bytes": [2, 1]},
+            ALONE,
+            "http_intake is .*: sta",
+        ),
+        (
+            "host http_intake",
+            INTAKE | {"knot_bytes": 9},
+            ALONE,
+            "http_intake is .*: st",
+        ),
         ("", 0, ALONE | {"tp_size": 2}, "this is TP 2, DP 1: .* step roofline"),
         (
             "data_parallel_size",

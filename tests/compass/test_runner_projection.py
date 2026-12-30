@@ -14,6 +14,7 @@ against `Scheduler.compute_detailed_aggregates`, and the rung against the
 ladder search inside `ForwardMode.decide`.
 """
 
+import copy
 from itertools import count
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -195,6 +196,20 @@ class TestTheRun:
         for step in trace:
             assert len(step.rows) == len(step.batch.req_ids)
             assert len(step.rows) == step.batch.total_seqs_num
+
+
+def test_a_step_samples_where_a_request_has_a_temperature_or_asks_for_logprobs(trace):
+    batch = _decode(trace).batch
+    greedy = np.zeros(len(batch.req_ids))
+    for temperatures, logprobs, samples in (
+        (greedy, False, False),
+        *((row, False, True) for row in np.eye(len(greedy))),  # on each row alone
+        (greedy, True, True),
+    ):
+        batch.temperatures, batch.any_logprobs = temperatures, logprobs
+        assert view(batch, runner()).samples is samples
+    del batch.temperatures, batch.any_logprobs  # as `overrides._designed` builds one
+    assert not view(batch, runner()).samples
 
 
 class TestTheAttentionSums:
@@ -383,6 +398,62 @@ class TestTheWholeProjection:
 class TestRowsTheShapesAreNotDefinedOver:
     """Refusals the projection leans on: a row whose shape sums mean nothing,
     and a step with nothing to price."""
+
+    def test_a_checkpoint_sits_after_the_tokens_the_forward_runs_before_it(self, trace):
+        """The scheduler states its position in the prompt, and its request's row
+        apart; one into the request's live slot is the forward's own last state,
+        no write."""
+        batch, rows = next(s for s in trace if s.rows[-1].cached_tokens)
+        assert [r.cached_tokens for r in rows] == [CHUNK, CHUNK]
+        assert view(batch, runner()).checkpoint_offsets == ()
+        batch.context_lens = np.asarray(batch.context_lens) + [0, 64]
+        batch.state_rows, batch.state_slots_committed = [1, 0], [3, 4]
+        batch.state_save_all = [[(8, 400), (9, 576)], [(4, 512), (7, 300)]]
+        offsets = view(batch, runner()).checkpoint_offsets
+        assert offsets == ((1, 80), (1, 256), (0, 44))
+
+    def test_a_replaying_decode_states_the_records_its_rows_hold(self, trace):
+        """A buffer of 16 for verifies of 4 stores a state past 8 records."""
+        r = runner()
+        replay = {"replayssm": True, "replayssm_cache_len": 16}
+        r.attn_metadata_builder = SimpleNamespace(
+            **vars(GRAPHABLE), **replay, replayssm_max_query_len=4
+        )
+        prefill, decode = trace[0].batch, _decode(trace).batch
+        assert list(prefill.req_ids) == list(decode.req_ids)
+
+        def totals(*bonus, forks=()):
+            step = copy.copy(decode)
+            step.num_bonus = np.array(bonus, dtype=np.int32)
+            step.state_rows, step.state_fork_srcs = (1,), forks
+            return view(step, r).replayssm
+
+        assert totals(3, 1) == (0, 0)  # each row's first decode
+        assert totals(3, 1) == (4 + 2, 0)
+        assert totals(3, 1) == (8 + 4, 0)
+        assert totals(3, 1) == (12 + 6, 1)
+        assert totals(0, 3) == (1 + 10, 1)  # from none, the row that stored
+        assert totals(0, 0) == (2 + 1, 0)
+        assert totals(3, 3, forks=(-1,)) == (6 + 5, 0)
+        assert totals(0, 3, forks=(5,)) == (7 + 0, 0)  # the second reads a fork
+        assert view(prefill, r).replayssm is None  # both preempted, run again
+        assert totals(3, 3) == (0, 0)
+        assert view(decode, runner()).replayssm is None
+
+    def test_a_dummy_step_states_no_records_and_moves_no_request_s(self, trace):
+        r, decode = runner(), _decode(trace).batch
+        r.attn_metadata_builder = SimpleNamespace(
+            **vars(GRAPHABLE),
+            replayssm=True,
+            replayssm_cache_len=16,
+            replayssm_max_query_len=4,
+        )
+        decode.num_bonus = np.array([3, 1], dtype=np.int32)
+        dummy = copy.copy(decode)
+        dummy.is_dummy_run = True
+        steps = decode, dummy, decode
+        stated = [view(batch, r).replayssm for batch in steps]
+        assert stated == [(0, 0), None, (4 + 2, 0)]
 
     def test_a_row_reading_less_than_it_writes_is_refused(self):
         with pytest.raises(ValueError, match="fewer than"):

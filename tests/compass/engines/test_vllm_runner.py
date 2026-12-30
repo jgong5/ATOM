@@ -7,6 +7,7 @@ stand-ins for the vLLM modules it imports, as a module no other test sees."""
 
 import dataclasses
 import importlib.util
+import itertools
 import json
 import logging
 import os
@@ -19,9 +20,10 @@ from unittest.mock import MagicMock
 
 import pydantic
 import pytest
+import torch
 from test_vllm_abort import ACCEPTANCE, answers
 from test_vllm_walk import MACHINE as SPEC
-from test_vllm_walk import _engine, _step, _terms
+from test_vllm_walk import _engine, _layer, _step, _terms
 from torch import nn
 
 from compass.core import runfile
@@ -34,7 +36,10 @@ from compass.engines.vllm import project
 
 MACHINES = Path(__file__).parents[1] / "machines"
 MACHINE = json.loads((MACHINES / "mi355x-node1.json").read_text())
-MI455 = MachineSpec.from_mapping(json.loads((MACHINES / "mi455-b0.json").read_text()))
+MI455, MI308X = (
+    MachineSpec.from_mapping(json.loads((MACHINES / name).read_text()))
+    for name in ("mi455-b0.json", "mi308x-node1.json")
+)
 
 
 def get_model_loader_cls(load_config):
@@ -50,6 +55,7 @@ VLLM = {
     "vllm.config": MagicMock(),
     "vllm.model_executor.model_loader": NS(get_model_loader_cls=get_model_loader_cls),
     "vllm.model_executor.model_loader.utils": MagicMock(),
+    "vllm.platforms.rocm": MagicMock(),
     "vllm.tokenizers": NS(cached_tokenizer_from_config=lambda config: None),
     "vllm.utils.torch_utils": MagicMock(),
     "vllm.v1.attention.backend": MagicMock(),
@@ -129,7 +135,9 @@ def init_device(runner, monkeypatch):
     group starts on."""
     started = []
     logger = logging.getLogger("vllm.v1.executor.multiproc_executor")
-    monkeypatch.setattr(logger, "filters", [])  # the worker adds one; put back after
+    # The worker adds a filter and sets the level; both are put back after.
+    monkeypatch.setattr(logger, "filters", [])
+    level = logger.level
     monkeypatch.setattr(
         runner,
         "init_worker_distributed_environment",
@@ -162,7 +170,7 @@ def init_device(runner, monkeypatch):
         monkeypatch.setattr(runfile, "spec", lambda: None if no_run else spec)
         envs = NS(compile_factors=compile_factors)
         monkeypatch.setitem(sys.modules, "vllm.envs", envs)
-        for name, value in dict(env).items():
+        for name, value in (runner.memory.IMAGE_ENV | dict(env)).items():
             monkeypatch.setenv(name, value)
         worker = runner.Worker()
         worker.vllm_config = config = settings(
@@ -200,7 +208,8 @@ def init_device(runner, monkeypatch):
         worker.init_device()
         return started
 
-    return init
+    yield init
+    logger.setLevel(level)
 
 
 @pytest.mark.parametrize(
@@ -248,13 +257,33 @@ def test_the_worker_refuses_what_it_does_not_simulate(init_device, case, error, 
 @pytest.mark.parametrize("stated", [1 << 30, None])
 @pytest.mark.parametrize("name", SWITCHES)
 def test_the_worker_refuses_a_variable_that_switches_kernels(init_device, name, stated):
-    with pytest.raises(ValueError, match=f"^{name}: "):
+    with pytest.raises(ValueError, match=f"^{name}: .* vLLM with {name} unset$"):
         init_device(env={name: "1", "VLLM_PLUGINS": "compass"}, stated=stated)
+
+
+#: Variables HIP and HSA read, each off the image's value, and how to start with it.
+ROCM = {
+    ("HIP_LAUNCH_BLOCKING", "1"): " unset",
+    ("AMD_SERIALIZE_KERNEL", "3"): " unset",
+    ("HSA_ENABLE_SDMA", "0"): " unset",
+    ("DEBUG_CLR_DEVICE_ORDERING_EDGE", "0"): "=2",
+}
+
+
+@pytest.mark.parametrize("name, value", ROCM)
+def test_the_worker_refuses_a_variable_off_the_image_s(init_device, name, value):
+    allowed = {"HIP_PATH": "/rocm", "GPU_PINNED_MIN_XFER_SIZE": "4194304"}
+    assert init_device(env=allowed) == ["gloo"]
+    start = name + ROCM[name, value]
+    with pytest.raises(ValueError, match=f"^{name}: not as .* vLLM with {start}$"):
+        init_device(env={name: value})
 
 
 @pytest.mark.parametrize("tp, dp", [(1, 1), (2, 1), (1, 2)])
 def test_the_worker_starts_at_any_tp_and_dp_width(init_device, tp, dp):
     assert init_device(tp=tp, dp=dp) == ["gloo"]
+    log = logging.getLogger("vllm.v1.executor.multiproc_executor")
+    assert len(log.filters) == 1  # each error it logs is told to the clock
 
 
 @pytest.mark.parametrize(
@@ -281,7 +310,7 @@ def test_the_worker_starts_under_every_graph_mode_it_prices(init_device, mode):
 
 @pytest.mark.parametrize(
     "name, tokens, entry",
-    [("mi455-a0", 1_800_128, "tp1"), ("mi455-b0", 2_764_832, "tp1_mi455-b0")],
+    [("mi455-a0", 1_800_128, "tp1_pd"), ("mi455-b0", 2_764_800, "tp1_mi455-b0")],
 )
 def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens, entry):
     pytest.importorskip("vllm")
@@ -289,7 +318,7 @@ def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens, entry):
     held = json.loads((ACCEPTANCE / f"mvp_vllm/{entry}.json").read_text())
     (member,) = held["members"].values()
     capacity = machine["device"]["memory"]["capacity_bytes"]
-    if entry == "tp1":
+    if entry == "tp1_pd":
         # MI308X's readings, as if taken there: none are committed for the A0.
         platform = machine_platform(MachineSpec.from_mapping(machine))
         held["key"] |= keyed_platform(Kind.MEMORY_READINGS, platform)
@@ -302,14 +331,75 @@ def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens, entry):
     body = {"model": os.environ["COMPASS_TEST_QWEN3_8B"], "prompt": "Hello"}
     body |= {"max_tokens": 2, "ignore_eos": True, "stream": True}
     flags = ["--worker-cls", "compass.engines.vllm.runner.Worker"]
+    flags += ["--attention-backend", "ROCM_AITER_UNIFIED_ATTN"]
     [(reason, _)] = answers("vllm", tmp_path, [(0, "/v1/completions", body)], flags)
     assert reason == "length"
     log = (tmp_path / "log").read_text()
     assert f"GPU KV cache size: {tokens:,} tokens" in log
     # vLLM's platform is the machine's card, which has no custom all-reduce.
     assert "disable_custom_all_reduce=True" in log
-    method = "measured" if entry == "tp1" else "declared"
+    method = "measured" if entry == "tp1_pd" else "declared"
     assert re.search(rf"activations +1,616\.0 +{method}", log)
+
+
+@pytest.mark.parametrize(
+    "backend, block, sink, refused",
+    [
+        ("ROCM_ATTN", None, False, True),
+        ("ROCM_ATTN", 32, False, True),
+        ("ROCM_ATTN", 64, False, False),  # vLLM decodes it by Triton
+        ("FLASH_ATTN", None, False, True),
+        ("FLASH_ATTN", None, True, False),  # and this by aiter's unified attention
+        ("ROCM_AITER_UNIFIED_ATTN", None, False, False),
+        ("TRITON_ATTN", None, False, False),
+    ],
+)
+def test_the_worker_refuses_a_decode_kernel_the_card_or_the_cache_name_rules_out(
+    runner, monkeypatch, backend, block, sink, refused
+):
+    first, layer = (_layer().self_attn.attn for _ in range(2))
+    # vLLM picks a backend a layer: the second alone is refused.
+    for attn, name in ((first, "TRITON_ATTN"), (layer, backend)):
+        named = NS(get_name=lambda name=name: name)
+        attn.__dict__.update(has_sink=sink, get_attn_backend=lambda named=named: named)
+    ratio = layer.num_heads // layer.num_kv_heads
+    native = [(torch.bfloat16, layer.head_size, b, ratio) for b in (16, 32)]
+    custom = lambda *kernel, max_seq_len, sliding_window, **_: (
+        kernel in native and max_seq_len <= 131072 and not sliding_window
+    )
+    rocm = NS(use_rocm_custom_paged_attention=custom)
+    monkeypatch.setitem(sys.modules, "vllm.platforms.rocm", rocm)
+    monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
+    model = lambda vllm_config: nn.Sequential(first, layer)
+    monkeypatch.setattr(runner, "initialize_model", model)
+    built = MagicMock(side_effect=InterruptedError)  # what follows the refusals
+    monkeypatch.setattr(runner, "Deployment", built)
+    worker = runner.Worker()
+    worker.vllm_config = config = _engine("NONE")
+    config.compilation_config.__dict__.update(mode=0, backend="eager")
+    # vLLM's own 64 until the engine has loaded the model.
+    config.cache_config = NS(
+        block_size=block or 64, user_specified_block_size=block is not None
+    )
+    worker.model_config = config.model_config
+    text = NS(hidden_size=8)
+    worker.model_config.__dict__.update(dtype=torch.bfloat16, hf_text_config=text)
+    modes = NS(STOCK_TORCH_COMPILE=1, VLLM_COMPILE=3)
+    monkeypatch.setattr(runner, "CompilationMode", modes)
+    card = f"^attention backend {backend}: .* ROCM_AITER_UNIFIED_ATTN or TRITON_ATTN$"
+    name = f"^--kv-cache-dtype bfloat16: .* {backend} .* set auto, .* the same cache "
+    for machine, cache in itertools.product(
+        (SPEC, MI308X, MI455), ("auto", "fp8", "fp8_e4m3", "bfloat16")
+    ):
+        worker.machine = machine
+        first.kv_cache_dtype = layer.kv_cache_dtype = cache
+        # No cache name serves on a gfx1250, so the card's message comes first there.
+        refusal = refused and (
+            card if machine is MI455 else cache == "bfloat16" and name
+        )
+        error = (ValueError, refusal) if refusal else (InterruptedError, None)
+        with pytest.raises(error[0], match=error[1]):
+            worker.load_model()
 
 
 def _params(**asked):
@@ -321,27 +411,39 @@ def _decode(ids, skip_special_tokens):
     return ["" if skip_special_tokens else "<unk>", "\n", "a"][ids[0]]
 
 
-@pytest.mark.parametrize("machine, gfx1250", [(SPEC, False), (MI455, True)])
+#: Two of the ops vLLM's default mode cuts a graph at.
+READERS = ["vllm::unified_attention_with_output", "vllm::unified_kv_cache_update"]
+
+
 @pytest.mark.parametrize(
-    "submodule, mode, compiler, eager",
+    "submodule, mode, compiler, eager, cuts, whole",
     [
-        (True, 3, "inductor", False),
-        (True, 3, "eager", True),
-        (False, 3, "inductor", True),
-        (False, 1, "inductor", False),
-        (False, 0, "aot_eager", True),
-        (False, 1, "aot_eager", None),  # refused
-        (True, 2, "aot_eager", None),
+        (True, 3, "inductor", False, {}, False),
+        (True, 3, "inductor", False, {"splitting_ops": []}, True),
+        (True, 3, "inductor", False, {"splitting_ops": ["vllm::mamba_mixer2"]}, True),
+        (True, 3, "inductor", False, {"splitting_ops": READERS[:1]}, False),
+        (True, 3, "inductor", False, {"splitting_ops": READERS[1:]}, False),
+        (True, 3, "inductor", False, {"use_inductor_graph_partition": True}, True),
+        (True, 3, "eager", True, {}, False),
+        (False, 3, "inductor", True, {}, False),
+        (False, 1, "inductor", False, {}, True),
+        (False, 1, "eager", True, {}, False),
+        (True, 2, "inductor", False, {}, True),
+        (False, 0, "aot_eager", True, {}, False),
+        (False, 0, "inductor", True, {}, False),
+        (False, 1, "aot_eager", None, {}, None),  # refused
+        (True, 2, "aot_eager", None, {}, None),
     ],
 )
 def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
-    runner, monkeypatch, caplog, submodule, mode, compiler, eager, machine, gfx1250
+    runner, monkeypatch, caplog, submodule, mode, compiler, eager, cuts, whole
 ):
     # Held here, so that the worker plants no stand-in past this test.
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
     monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: nn.Module())
     monkeypatch.setattr(runner, "has_compiled_submodule", lambda model: submodule)
-    monkeypatch.setattr(runner, "CompilationMode", NS(STOCK_TORCH_COMPILE=1))
+    modes = NS(STOCK_TORCH_COMPILE=1, VLLM_COMPILE=3)
+    monkeypatch.setattr(runner, "CompilationMode", modes)
     longrope = Module("rotary_emb", "rotary", (128,), kernels=15)
     walk = MagicMock(return_value=[longrope])
     monkeypatch.setattr(runner.walk, "walk", walk)
@@ -355,9 +457,12 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     # The stand-in of the vLLM output it derives from has no fields.
     monkeypatch.setattr(runner, "Priced", MagicMock())
     worker = runner.Worker()
-    worker.run, worker.machine, worker.rank = {}, machine, 0
+    worker.run, worker.machine, worker.rank = {}, SPEC, 0
     worker.vllm_config = config = _engine("FULL_AND_PIECEWISE")
-    config.compilation_config.__dict__.update(mode=mode, backend=compiler)
+    default = {"splitting_ops": READERS, "use_inductor_graph_partition": False}
+    config.compilation_config.__dict__.update(
+        mode=mode, backend=compiler, **default | cuts
+    )
     worker.model_config = config.model_config
     worker.model_config.__dict__.update(
         dtype=None,
@@ -375,7 +480,9 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
             worker.load_model()
         return
     worker.load_model()
-    walk.assert_called_once_with(worker.model, gfx1250)
+    calls = whole and mode in (1, 2)
+    once = not eager and mode != 1
+    walk.assert_called_once_with(worker.model, whole, calls, once)
     caplog.set_level("INFO", "compass")
     for so, lens in (_step(5), _step(1, new=100)):
         so.total_num_scheduled_tokens, worker.lens, worker.asks = 1, lens, {}
@@ -387,11 +494,11 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
         assert sampled[0] == [2]  # the first with text
         logprobs = [a.tolist() for a in fields["logprobs"]]
         assert logprobs == [[[2]] * n, [[0.0]] * n, [1] * n]
-    assert [d.eager for d in built] == [eager]
+    assert [d.fuses for d in built] == [not eager]
     view = BatchView((RequestShape(1, 512, decode=True),))
     [rotary] = _terms(build_backend({"step_roofline": True}, *built), view).values()
     floors = longrope.kernels if eager else 1
-    assert rotary == pytest.approx(floors * machine.value("device.kernel_floor_s"))
+    assert rotary == pytest.approx(floors * SPEC.value("device.kernel_floor_s"))
     assert [(v.graph_rows, v.graph_tokens) for v in priced] == [(8, None), (None, None)]
     asked = Logprobs(2, project.LOGPROB_PASSES, top=5)
     assert [v.logprobs for v in priced] == [None, asked]

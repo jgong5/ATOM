@@ -1,9 +1,12 @@
 ---
 name: compass-advice
-description: Take a user through a Compass configuration search with `compass advice` on jgong5/ATOM's feature/atomcompass_new, step by step - a P/D ratio (xPyD shapes), a parallel strategy (each instance's TP, DP and EP), or the best configuration at a concurrency, within a GPU count or with no limit (the layouts and counts generated). It first asks which of three scenarios the user wants: listed configurations, a GPU count, or no limit; then goes from a recipe to a space file, the check, a side pair's calibration by IRSW4 (designed real 1P1D records of the pair, fitted by IRSW4's tools) or memory readings started only on the user's yes, the search and the report. It recommends from step linear results; the step roofline only prunes before them and gives the ideal case. The `compass` entry skill routes a search here. Use when asked for a configuration search, compass advice, a space file, xPyD, a P/D ratio, a parallel strategy, a GPU budget, the best configuration at a concurrency, or 配置寻优, 最佳配置, PD 配比, 并行策略, 并行配置.
+description: "Route 2 of the `compass` skill, a configuration search with `compass advice`: load `compass` first, which sends a search here. Takes a P/D ratio (xPyD shapes), a parallel strategy (each instance's TP, DP and EP), or the best configuration at a concurrency, within a GPU count or with no limit, step by step. It first asks which of three scenarios the user wants: listed configurations, a GPU count, or no limit; then goes from a recipe to a space file, the check, a side pair's calibration by IRSW4 (designed real 1P1D records of the pair, fitted by IRSW4's tools) or memory readings started only on the user's yes, the search and the report. It recommends from step linear results; the step roofline only prunes before them and gives the ideal case."
 ---
 
 # compass-advice
+
+The [`compass`](../compass/SKILL.md) skill sends a search here. If you did not come from it, load it
+first: it reads what past searches taught, and writes down what this one does.
 
 [`scripts/compass/ADVICE.md`](../../../scripts/compass/ADVICE.md) is the guide: each step's
 command and what it prints. This skill is the order an agent takes it in, what it asks the
@@ -47,7 +50,9 @@ disagree, the guide and the code win: say so to the user.
    In scenarios 2 and 3 the recommendation is the cell's last line under step linear laws, which
    names the best found
    ([A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget)): give it, say
-   whether every other deployment was bounded out or some stayed open, and add no pick of your own.
+   whether every other deployment was bounded out or some stayed open, and add no pick of your own
+   but a point simulated by [Candidates from the bottleneck](#candidates-from-the-bottleneck),
+   named as such.
    Where no simulated point meets the SLO, that line names the lowest TTFT p90 instead: there is
    no recommendation, so say that none met.
 5. **The recommendation rests on step linear laws.** A law is fitted on real records, so its
@@ -107,7 +112,9 @@ In scenarios 2 and 3, take them in this order:
 2. Search the same space under step linear laws with `--roofline ROOF_OUT`. The layouts with laws
    are simulated; each one lacking a law reads `bounded out`, `past 1 + s`, `no bound` or `open`.
 3. Calibrate the `open` layouts on the user's yes, highest bound first (Step 3), and search again.
-4. Give the step linear search's last line as the recommendation.
+4. Ask what limits the best point and simulate the neighbours not ruled out
+   ([Candidates from the bottleneck](#candidates-from-the-bottleneck)).
+5. Give the best of the step linear search's last line and those points as the recommendation.
 
 Rule a layout out by its bound, never by its place in the roofline's ranking: the roofline can
 order layouts wrongly. While a layout is `open`, the recommendation is the best among the layouts
@@ -121,9 +128,11 @@ limit of your own. Compass's own: scenarios 2 and 3, like the sized search, run 
 workload only (`"select": "agentx"`), so on another workload only listed configurations are
 searched; in scenarios 2 and 3, the layouts' widths and the points a cell simulates, as *The
 layouts* and *The ceiling* in
-[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) state them, so a
-width the search does not generate needs scenario 1; and a layout without memory readings, or
-under step linear laws without a law, is not simulated until the user agrees to measure it.
+[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) state them; and a
+layout without memory readings, or under step linear laws without a law, is not simulated until
+the user agrees to measure it. Every PP width from 1 to 8 is listed, and most models have readings
+at few of them: name the widths that lack theirs. A decode side runs one stage only: ATOM refuses
+more.
 
 ## Step 0. Read
 
@@ -245,6 +254,58 @@ Once both sides of a pair are at their keys, every shape over it is searchable: 
 `compass advice SPACE OUT` and let it simulate. A rerun skips each finished point; a changed
 SLO alone marks the rows again in seconds.
 
+### Candidates from the bottleneck
+
+A search can miss the best layout: it lacks its memory readings or a law, or the estimate calls
+it unstable when it is not, as it may where the sessions' contexts do not all fit in the Store,
+which it then leaves out. So once the search's last round has ended, ask what limits two of its
+simulated points, the recipe's own configuration and the best found so far, each under step linear
+laws at the concurrency asked:
+
+```bash
+PYTHONPATH=$T python3 -m compass.tools.report.bottleneck OUT/runs/<point> \
+    --slo max_ttft_p90_s=<bound> min_interactivity_p90=<bound>
+```
+
+Give it the space file's `slo`, each bound that file states. Its help says what each line means.
+It reads the simulated point, so **no step here starts a real run**. In scenario 1, offer what it
+finds to the user, and add none to the list without their yes.
+
+1. **Report its lines as printed**: the turn's parts, each card's busy share, and each neighbour's
+   bound and verdict. A bound is the most a neighbour could gain, never what it will gain. Where
+   the requests that load stored KV do most of the waiting for the prefill, the wait may be the
+   loads', not the cards': simulate the point with `--device-time-factor prefill=0.8` before any
+   candidate that adds prefill cards for it.
+2. **List the candidates**: each neighbour not `ruled out`. A neighbour moves one instance or one
+   pipeline stage; where the part it eases is a side's cards, add that side's other layouts (TP,
+   DP or EP) on as many GPUs. PP takes every width from 1 to 8 that fits the node, 3, 5, 6 and 7
+   too. In scenario 2, stay within G GPUs.
+3. **Check each candidate's KV memory**, which the command does not read. An engine holds `blocks`
+   x `block_size` x `dcp` tokens, the least over its ranks, in the
+   `OUT/starts/<point>/now-engine-*.size.json` its start writes; the longest prompt is the `max`
+   of `input_sequence_length` in the point's `artifacts/profile_export_aiperf.json`. An engine
+   that holds little more than that one prompt did not finish its warmup in one case, so leave
+   room for the other requests it serves at once. Keep the recipe's memory fraction unless the
+   user agrees to another.
+4. **Arrange the simulations.** Tell the user which candidates you would simulate, why, and what
+   each still needs. List them whole under `dimensions` in a space of their own, with a new OUT and
+   everything else as in the search. Then take [the two backends](#the-two-backends) in order. Each
+   PP width, and each layer split, is another key: its memory readings and its calibration take
+   GPUs, so they start only on the user's yes (Step 3). Another number of instances takes none, so
+   simulate those first.
+5. **Compare, and repeat** from the new best: throughput per GPU in use, and per whole node beside
+   it, since a layout that leaves a card idle may gain nothing per node. Where one stage is much
+   busier than the others, move layers off it with `VLLM_PP_LAYER_PARTITION`. Stop when every
+   neighbour is ruled out or simulated. Where the point misses the SLO and every neighbour is ruled
+   out, one step is not enough: of the neighbours with more GPUs, take those that miss the fewest
+   bounds `at best`, simulate the one of them that comes nearest the bounds it misses, and go on
+   from it, within the GPUs the user gave.
+
+The recommendation is then the best of the search's last line and these points, each under step
+linear laws, meeting the SLO with no refusal. Say where each configuration came from: generated by
+the search, or listed from the bottleneck. After the report the user may ask for a real run of the
+final pick, to check it.
+
 ## Step 5. Before trusting a ranking
 
 - **Extrapolated share**: read each point's share of steps a law extrapolated, and its share
@@ -264,7 +325,9 @@ The result table as printed, each point with its SLO mark, `OUT/dashboard.html`,
 point's grading state and extrapolated share, Step 5's errors, and each limit below that the
 search met. For a budget space, each cell's lines too: each skip with its bound, `unproven`
 where it reads so, each deployment left open at the ceiling with its bound and each level's
-simulated, met and open counts there, and the last line.
+simulated, met and open counts there, and the last line. For the candidates from the bottleneck:
+the report they came from, each one simulated, and each one left out with its bound or its KV
+memory.
 
 ## Limits
 

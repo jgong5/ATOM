@@ -1,108 +1,32 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""vLLM's prefill attention and matrix products timed alone: the queue that prices
-an attention launch, against what an MI308X's registers and clock showed of it, the
-costs fitted for it, and the launches a stop of the queues drops."""
+"""vLLM's matrix products timed alone: what a law makes of them, the launches a stop of
+the queues drops, and the file the command writes."""
 
-import math
 import sys
 from types import SimpleNamespace as NS
 
 import pytest
 
 from compass.cost import node
-from compass.cost.shape import RequestShape
 from compass.engines.vllm import operators
 from compass.pricing.step import serve_record
-from compass.pricing.step.step_linear import Operators, attention_s
-
-MI308X = (4, 4, 5)
-#: Near what one MI308X card's launches were fitted with, in `Operators.COSTS` order.
-COSTS = (13.6e-6, 14.8e-6, 13.0e-6, 15.1e-6, 6.1e-6, 0.183e-6)
+from compass.pricing.step.step_linear import Operators
 
 
-def _among(requests, query=9000):
-    """A launch of one prompt of `query` tokens after rows of one token."""
-    return ((1, 0),) * (requests - 1) + ((query, 0),)
-
-
-@pytest.mark.parametrize("requests", range(1, 17))
-def test_a_requests_groups_run_on_the_engines_the_registers_named(requests):
-    # The prompt's groups take 1 s each and nothing else does: none waits while each
-    # engine that runs them has one of its five units free, and one does past five
-    # for each.
-    engines = 16 // math.gcd(requests, 16)
-    few, many = (_among(requests, n * 128) for n in (4 * engines, 5 * engines + 1))
-    assert attention_s(few, 1, MI308X, (0, 1, 0, 0, 0, 0)) == 1
-    assert attention_s(many, 1, MI308X, (0, 1, 0, 0, 0, 0)) > 1
-
-
-@pytest.mark.parametrize(
-    "requests, slowdown",
-    [
-        *((n, 1.00) for n in (1, 2, 4, 8, 16, 32)),
-        *((n, 1.11) for n in (3, 6, 12, 24, 40)),
-        *((n, 1.17) for n in (5, 7, 9, 11, 13, 15)),
-        *((n, 1.18) for n in (10, 14, 47)),
-    ],
-)
-def test_the_queue_gives_the_kernels_slowdown_at_uneven_request_counts(
-    requests, slowdown
-):
-    even = math.gcd(requests, 32)
-    took, alone = (attention_s(_among(n), 32, MI308X, COSTS) for n in (requests, even))
-    assert took / alone == pytest.approx(slowdown, abs=0.02)
-
-
-@pytest.mark.parametrize("cached, seconds", [(0, 5), (1024, 5 + 8 * 7)])
-def test_a_group_past_its_prompts_end_takes_that_and_its_prompts_cache(cached, seconds):
-    # One engine of one unit runs every group, one at a time: the one-token row's three
-    # return, the long prompt's have one, two and three own tiles, and of the short
-    # one's three, one has its own tile and two are past its end.
-    costs, one = (11, 0, 1, 7, 5, 2), (1, 1, 1)
-    launch = ((1, 0), (128, cached), (384, 0))
-    assert attention_s(launch, 1, one, costs) == 2 * seconds + (
-        cached / 128 * 7 + 11 + 3 * 2 + 1 + 2 + 3 + 1
-    )
-    # A launch asked for a longer grid has the groups the longest prompt has not.
-    assert attention_s(((128, cached),), 1, one, costs, 3) == 2 * seconds + (
-        cached / 128 * 7 + 11 + 1
-    )
-
-
-def test_the_costs_come_back_from_launches_priced_at_them():
-    launches = operators.LAUNCHES
-    took = {(r, n): attention_s(r, 32, MI308X, COSTS, n) for r, n in launches}
-    fitted = operators.attention_costs(took, 32, MI308X)
-    assert list(fitted) == list(Operators.COSTS)
-    assert tuple(fitted.values()) == pytest.approx(COSTS, rel=0.01)
-
-
-def test_a_step_is_launched_by_its_query_tokens_and_priced_for_every_layer():
-    held = dict(zip(Operators.COUNTS, (36, 32, 8, *MI308X)))
-    held["attention_s"] = dict(zip(Operators.COSTS, COSTS))
-    held["attention_timed"] = Operators.TIMED
-    held["products_s"] = [1e-6 * rows for rows in range(1, 10001)]
+def test_a_steps_products_are_those_of_every_layer():
+    held = {"layers": 36, "products_s": [1e-6 * rows for rows in range(1, 11)]}
     held["step_products_s"] = [1e-2]
-    # (query, context): a cached prompt, a longer one and three rows of one token.
-    rows = [(700, 5000), (1, 9000), (9000, 9000), (1, 30), (1, 1)]
-    launch = ((1, 8999), (1, 29), (1, 0), (700, 4300), (9000, 0))
-    step = [RequestShape(q, context, decode=q == 1) for q, context in rows]
-    assert Operators(held).seconds(step) == (
-        36 * attention_s(launch, 32, MI308X, COSTS),
-        pytest.approx(36 * 9703e-6),
-    )
-    empty = [{"products_s": []}, {"step_products_s": []}]
-    for change in (*empty, {"units": 0}, {"products_s": [-1.0]}):
+    assert Operators(held).seconds(7) == pytest.approx(36 * 7e-6)
+    assert Operators(held).seconds(1, decode=True) == 1e-2
+    with pytest.raises(ValueError, match="2 rows, .* up to 1"):
+        Operators(held).seconds(2, decode=True)
+    del held["step_products_s"]
+    assert Operators(held).seconds(2, decode=True) == pytest.approx(36 * 2e-6)
+    for change in ({"products_s": []}, {"layers": None}, {"products_s": [-1.0]}):
         with pytest.raises(ValueError, match="the operators"):
             Operators(held | change)
-    held["attention_s"]["held_tiles"] = 8  # not one of the six
-    with pytest.raises(ValueError, match="'held_tiles'.* fits those again"):
-        Operators(held)
-    del held["attention_s"]["past_end_group"]
-    with pytest.raises(ValueError, match=r"attention_s \[.*, not \[.*'past_end_group'"):
-        Operators(held)
 
 
 @pytest.fixture
@@ -179,46 +103,7 @@ def test_a_launch_no_take_times_is_refused_with_its_key_and_the_cause(card, caps
         serve_record.timed({"b": stopped}, 1)
 
 
-def test_a_cards_dies_engines_and_units_are_read_from_kfd(monkeypatch, tmp_path):
-    at = tmp_path / "topology/nodes/3"
-    at.mkdir(parents=True)
-    counts = {"simd_count": 320, "simd_per_cu": 4, "simd_arrays_per_engine": 1}
-    counts |= {"array_count": 16, "num_xcc": 4}
-    (at / "properties").write_text("".join(f"{k} {v}\n" for k, v in counts.items()))
-    monkeypatch.setattr(node, "KFD", tmp_path)
-    monkeypatch.setattr(node, "_nodes", lambda gpus: dict.fromkeys(gpus, 3))
-    assert serve_record.card_counts(0) == {"dies": 4, "engines": 4, "units": 5}
-
-
-@pytest.mark.parametrize("kv, size", [(8, 128), (2, 64)])
-def test_a_launch_reads_a_cache_over_the_size_triton_compiles_by(monkeypatch, kv, size):
-    from torch.overrides import TorchFunctionMode
-
-    class Meta(TorchFunctionMode):
-        """Every tensor made is on the meta device, which allocates nothing."""
-
-        def __torch_function__(self, func, types, args=(), kwargs=None):
-            at = {"device": "meta"} if "device" in (kwargs or {}) else {}
-            return func(*args, **(kwargs or {}) | at)
-
-    launched = []
-    kernel = NS(context_attention_fwd=lambda *args, **_: launched.append(args))
-    kernels = "vllm.v1.attention.ops.prefix_prefill"
-    monkeypatch.setitem(sys.modules, kernels, kernel)
-    config = {"num_attention_heads": 32, "num_key_value_heads": kv, "head_dim": size}
-    with Meta():
-        operators.attention(config)((((700, 4096), (1, 0)), 0))()
-    keys, values, table = launched[0][5:8]
-    assert keys.shape[1:] == (kv, size // 8, 16, 8)
-    assert values.shape[1:] == (kv, size, 16)
-    assert table.shape == (2, 300)
-    # Triton compiles its loads by whether the storage is within 2**31 - 1 bytes.
-    assert all(c.untyped_storage().nbytes() > 2**31 - 1 for c in (keys, values))
-
-
-def test_a_run_writes_the_costs_a_busy_card_shows_as_a_law_reads_them(
-    monkeypatch, tmp_path
-):
+def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_path):
     import functools
     import json
     from collections import defaultdict
@@ -227,22 +112,15 @@ def test_a_run_writes_the_costs_a_busy_card_shows_as_a_law_reads_them(
     from torch.overrides import TorchFunctionMode
 
     late, product_s = 0.2e-3, 1e-6
-    card, price = NS(now=0.0, idle=True), functools.cache(attention_s)
+    card, behind = NS(now=0.0, idle=True), []
 
     def launch(seconds):
         """A kernel on the card, which starts `late` where the card is idle."""
         card.now += seconds + late * card.idle
         card.idle = False
 
-    def attention(*args, **_):
-        contexts, longest = args[9].tolist(), args[11]
-        queries = args[8].diff().tolist()
-        prompts = tuple((q, c - q) for q, c in zip(queries, contexts))
-        tiles = -(-longest // operators.TILE)
-        launch(price(prompts, 32, MI308X, COSTS, tiles))
-
-    def product(x, weight):
-        launch(product_s * len(x))
+    def product(x, weight, seconds=product_s):
+        launch(seconds * len(x))
 
     class Event:
         def __init__(self, enable_timing):
@@ -261,28 +139,28 @@ def test_a_run_writes_the_costs_a_busy_card_shows_as_a_law_reads_them(
             return 1e3 * (end.at - self.at)
 
     class NoCard(TorchFunctionMode):
-        """Random tensors allocate nothing, and the others are on the host."""
+        """Large tensors allocate nothing, the others are on the host, and a sum is a
+        kernel on the card that only reads."""
 
         def __torch_function__(self, func, types, args=(), kwargs=None):
-            at = "meta" if func is torch.randn else "cpu"
+            if func is torch.Tensor.sum:
+                return behind.append(launch(1))
+            at = "meta" if func in (torch.randn, torch.ones) else "cpu"
             at = {"device": at} if "device" in (kwargs or {}) else {}
             return func(*args, **(kwargs or {}) | at)
 
     monkeypatch.setattr(torch.cuda, "Event", Event)
-    monkeypatch.setattr(torch, "mm", lambda *_: launch(1))
-    monkeypatch.setattr(torch.nn.functional, "linear", product)
-    ops, layers = "vllm.v1.attention.ops", "vllm.model_executor.layers"
-    kernels = NS(context_attention_fwd=attention, rocm_unquantized_gemm_impl=product)
-    monkeypatch.setitem(sys.modules, f"{ops}.prefix_prefill", kernels)
-    monkeypatch.setitem(sys.modules, f"{layers}.utils", kernels)
+    monkeypatch.setattr(torch, "mm", lambda *_: pytest.fail("a kernel that writes"))
+    slower = functools.partial(product, seconds=2 * product_s)
+    monkeypatch.setattr(torch.nn.functional, "linear", slower)
+    kernels = NS(rocm_unquantized_gemm_impl=product)
+    monkeypatch.setitem(sys.modules, "vllm.model_executor.layers.utils", kernels)
     monkeypatch.setattr(serve_record, "_card", lambda gpu: gpu)
     monkeypatch.setattr(node, "kfd_pid", lambda: "none")
     monkeypatch.setattr(node, "hip_visible", lambda gpus: "0")
     monkeypatch.setattr(node, "_device", lambda gpus: [{"bus": "80"}])
     monkeypatch.setattr("compass.cost.measure._platform", lambda gpus: defaultdict(str))
     monkeypatch.setattr("compass.cost.measure._quiet", lambda gpus, when: None)
-    units = dict(zip(("dies", "engines", "units"), MI308X))
-    monkeypatch.setattr(serve_record, "card_counts", lambda gpu: units)
     monkeypatch.setattr(operators, "DECODE_ROWS", 3)
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")  # put back after `main` sets it
 
@@ -295,9 +173,16 @@ def test_a_run_writes_the_costs_a_busy_card_shows_as_a_law_reads_them(
     with NoCard():
         operators.main([*flags, "--model", str(tmp_path), "--out", str(out)])
 
-    law = Operators(json.loads(out.read_text())["operators"])
-    assert (law.layers, law.heads, law.kv_heads, law.card) == (2, 32, 8, MI308X)
-    assert law.costs == pytest.approx(COSTS, rel=0.01)
-    # A layer's four products alone, which start late, and a step's nine, which do not.
-    assert law.products == pytest.approx([4 * product_s * n + late for n in (1, 2)])
+    told = json.loads(out.read_text())
+    assert {*told} == {"key", "node", "passes", "seconds", "operators"}
+    assert told["passes"] == {"products": 9, "step_products": 5}
+    assert {*told["operators"]} == {"layers", "products_s", "step_products_s"}
+    # The kernels that only read are ahead of every timed launch.
+    layer, step = operators.READS
+    assert len(behind) == layer * 2 * 9 + step * 3 * 5
+    law = Operators(told["operators"])
+    assert law.layers == 2
+    # A layer's four products are torch's own, a step's nine the function vLLM's layers
+    # call. None starts late, as on an idle card.
+    assert law.products == pytest.approx([8 * product_s * n for n in (1, 2)])
     assert law.step_products == pytest.approx([9 * product_s * n for n in (1, 2, 3)])

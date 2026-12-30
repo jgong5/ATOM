@@ -1067,10 +1067,10 @@
 0.4 tests/compass/test_step_linear_prefill_short.py
 4.0 tests/compass/test_step_linear_propose.py
 0.8 tests/compass/test_step_linear_propose_tokens.py
-0.3 tests/compass/test_step_linear_rowmod_vif.py
 13.5 tests/compass/test_step_linear_scenario.py
 0.1 tests/compass/test_step_linear_short_hinge.py
 0.6 tests/compass/test_step_linear_short_propose.py
+0.3 tests/compass/test_step_linear_slot_vif.py
 0.3 tests/compass/test_step_linear_tbo.py
 2.3 tests/compass/test_step_linear_token_padding.py
 0.6 tests/compass/test_step_loop_hooks.py

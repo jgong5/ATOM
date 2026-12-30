@@ -1,0 +1,189 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""A verify step GLM-5.2 Mono serves, each MoE layer priced as the one kernel Mono
+runs it in, its indexer apart where ATOM launches it apart, and every other step as
+its modules price alone. The build owns its process, the driverless declarations
+being process-global."""
+
+import base64
+import collections
+import dataclasses
+import functools
+import json
+import pickle
+
+import pytest
+import test_backend_step_roofline_mla as mla
+from test_backend_step_roofline_dsa import GLM53, MTP3, _glm53
+from test_roofline_kimi_mono_launches import (
+    _bare,
+    _held,
+    _machine,
+    _step,
+    kernel_seconds,
+)
+from test_run_modules_mtp import HERE
+
+from compass.cost.shape import sum_tokens
+from compass.cost.work import Work, _work
+from compass.pricing.roofline.step_roofline import StepRooflineBackend, _moe
+
+#: The experts' MXFP4, and the fp8 that ATOM's recipes quantize the rest to online.
+FP4 = json.loads((HERE / "deepseek_r1_0528_mxfp4_config.json").read_text())
+FP4 = FP4["quantization_config"] | {"layer_quant_config": {}}
+#: The model walked as ATOM serves it, and under each environment of `argv`'s.
+WALKS = """
+import base64, json, os, pickle, sys
+(args, envs), root = json.loads(sys.argv[1]), sys.argv[2]
+from compass.engines.atom.run.modules import _build, drafter, walk
+config, tree = _build(root + "/model", 1, args, "gfx950", root)
+draft, walks = drafter(config), []
+for env in ({}, *envs):
+    os.environ.update(env)
+    walks.append(walk(tree, draft))
+print(base64.b64encode(pickle.dumps(walks)).decode())
+"""
+
+
+def walks(config: dict, skip: list, online: list, *args, envs=()) -> list:
+    """`config` at `args`, its fp4 weights but `skip`, fp8 online but `online`."""
+    quant = {"global_quant_config": "ptpc_fp8", "exclude_layer": online}
+    args = [*args, "--online_quant_config", json.dumps(quant)]
+    config = {**config, "quantization_config": {**FP4, "exclude": skip}}
+    return pickle.loads(
+        base64.b64decode(mla._printed(WALKS, json.dumps([args, envs]), config))
+    )
+
+
+@functools.cache
+def _glm52(drafts=3) -> list:
+    """GLM-5.2's first eleven layers at TP4, three dense ones, then MoE ones the
+    fourth and eighth of which select their own top k, and its MTP drafter: as
+    served, with the indexer in the kernel, and with mono off."""
+    config = {**GLM53, "num_hidden_layers": 11}
+    own = ["lm_head", "*embed_tokens*", "*.mlp.gate", "model.layers.11*"]
+    skip = [*own, "*self_attn.*", "model.layers.[012].*"]
+    envs = {"ATOM_GLM52_FUSED_INDEXER": "1"}, {"ATOM_MONO_ENABLE": "0"}
+    args = "-tp", "4", "--block-size", "16", *MTP3[:-1], str(drafts)
+    return walks(config, skip, [*own, "*.mlp.*expert*"], *args, envs=envs)
+
+
+def launched(modules, step) -> float:
+    """The price of one kernel that runs `modules` on `step`, a `head` one on a row a
+    request, on their summed work."""
+    tokens, work = sum_tokens(step.requests), Work()
+    for m in modules:
+        rows = len(step.requests) if m.head else tokens
+        alone = sum(_moe(m, step, rows), Work()) if m.kind == "moe" else None
+        work += alone or _work(m, step, tokens, rows) or Work()
+    return kernel_seconds(work)
+
+
+#: The fields that place a module in a kernel, as one that ATOM launches holds them.
+NATIVE = {"mono": (), "steps": (), "again": (), "apart": ()}
+NATIVE |= {"mono_dims": (), "mono_fp8": 0}
+
+
+def one_launch_a_kernel(walked, step, kernels: int) -> None:
+    """`step`'s target runs `kernels` layers in one kernel each, priced on their
+    modules' summed work, and holds each module once, at its `mono_dims` and `mono_fp8`
+    where it has them and not `quantized`, and those run `again` twice."""
+    backend, tokens = StepRooflineBackend(_machine(), walked), sum_tokens(step.requests)
+    layers, moved = collections.defaultdict(list), collections.Counter()
+    plain = {"name": "", "layer": -1, **NATIVE}
+    for m in walked:
+        if m.mono and not m.passes:
+            if m.again:
+                dims = m.again + tuple(map(abs, m.dims[len(m.again) :]))
+                m = dataclasses.replace(m, dims=dims, ranks=1, fused=False)
+                m = dataclasses.replace(m, quantized=())
+                moved[dataclasses.replace(m, **plain)] += 1
+            elif m.mono_dims or m.mono_fp8 or m.quantized:
+                moved[dataclasses.replace(m, **plain)] -= 1
+                m = dataclasses.replace(m, dims=m.mono_dims or m.dims, quantized=())
+                kept = {**plain, "mono_fp8": m.mono_fp8}
+                moved[dataclasses.replace(m, **kept)] += 1
+            layers[m.layer].append(m)
+    terms = {t.name: t.seconds for t in backend.price(step).terms}
+    assert len(layers) == kernels
+    price = sum(launched(layer, step) for layer in layers.values())
+    assert terms["roofline.mono_layer"] == pytest.approx(price)
+    held = collections.Counter()
+    for m, count in _held(backend, step, tokens):
+        for part in m.parts or [m]:
+            held[part] += count
+    assert held == backend.shapes + moved
+
+
+#: The QKV projection's `dims` in the kernel, which pads no product, and launched alone.
+UNPADDED, PADDED = (2048 + 512 + 64, 6144), (2688, 6144)
+#: What feeds the indexer, and its `dims` in the kernel.
+INDEXER = {
+    "input_layernorm": (6144,),
+    "self_attn.fused_qkv_a_proj": UNPADDED,
+    "self_attn.q_a_layernorm": (2048,),
+}
+
+
+def test_a_moe_layer_is_one_kernel_and_its_indexer_apart_unless_the_kernel_holds_it():
+    served, fused, off = _glm52()
+
+    at = {(m.layer, m.name.split(f"layers.{m.layer}.")[-1]): m for m in served}
+    apart = {key for key, m in at.items() if key[0] >= 3 and not (m.mono or m.passes)}
+    assert {(6, "self_attn.indexer.wq_b"), (10, "self_attn.indexer.wq_b")} <= apart
+    assert all(name.startswith("self_attn.indexer") for _, name in apart)
+    again = {key: m.again for key, m in at.items() if m.again}
+    assert again == {(n, name): dims for n in (6, 10) for name, dims in INDEXER.items()}
+    assert not [m for m in fused if 3 <= m.layer < 11 and (m.again or not m.mono)]
+    for walked in (served, fused):
+        assert not [m for m in walked if (m.layer < 3 or m.passes) and m.mono]
+    for walked, once in (served, {3, 4, 5, 7, 8, 9}), (fused, set(range(3, 11))):
+        qkv = [m for m in walked if m.layer >= 3 and m.name.endswith("qkv_a_proj")]
+        assert {m.dims for m in qkv if not m.passes} == {PADDED}
+        own = {m.layer: m.mono_dims for m in qkv if m.mono_dims}
+        assert own == dict.fromkeys(once, UNPADDED)
+    assert off == [dataclasses.replace(m, **NATIVE) for m in served]
+    # A checkpoint whose experts are no MXFP4 the kernels read.
+    assert not [m for m in _glm53("-tp", "4", *MTP3)[0] if m.mono]
+
+
+@pytest.mark.parametrize("requests,drafts", [(1, 3), (2, 3), (1, 4)])
+def test_a_served_verify_prices_a_layer_as_one_launch(requests, drafts):
+    for walked in _glm52(drafts)[:2]:
+        one_launch_a_kernel(walked, _step(*[(drafts + 1, 1024, True)] * requests), 8)
+
+
+@pytest.mark.parametrize("drafts", [3, 4])
+def test_a_kernel_reads_the_index_k_rows_of_the_indexer_it_holds_in_fp8(drafts):
+    n = drafts + 1
+    step, flops = _step((n, 1024, True)), {"bf16": 2 * n * 160 * 6144}
+    own, fp8 = (r * 6144 + 2 * n * (6144 + 160) for r in (2 * 160, 128 + 2 * 32))
+    # The three dense layers select too, and ATOM launches their indexers itself.
+    for walked, read in zip(_glm52(drafts)[:2], ({own: 5}, {own: 3, fp8: 2})):
+        held, backend = collections.Counter(), StepRooflineBackend(_machine(), walked)
+        for m, count in _held(backend, step, n):
+            for part in m.parts or [m]:
+                if part.dims == (160, 6144):
+                    work = _work(part, step, n, 1)
+                    assert work.flops_by_format == flops
+                    held[work.bytes] += count
+        assert held == read
+
+
+@pytest.mark.parametrize(
+    "rows,graph",
+    [
+        ([(4, 1024, True)] * 3, None),
+        ([(4, 1024, True)], 4),
+        ([(1, 1024, True)], None),
+        ([(4, 1024, False)], None),
+    ],
+    ids=["3 requests", "pad rows", "1 token", "prefill"],
+)
+def test_a_step_mono_does_not_serve_prices_its_modules_alone(rows, graph):
+    walked, step = _glm52()[0], dataclasses.replace(_step(*rows), graph_rows=graph)
+    cost = StepRooflineBackend(_machine(), walked).price(step)
+    alone = StepRooflineBackend(_machine(), _bare(walked)).price(step)
+
+    assert (cost.terms, cost.draft_terms) == (alone.terms, alone.draft_terms)

@@ -32,11 +32,13 @@ runs as it would.
 import contextlib
 import functools
 import inspect
+import logging
 import math
 import os
 import threading
 import traceback
 from socket import setdefaulttimeout
+from unittest import mock
 
 import compass.engines
 from compass.core import hooks, runfile, time_shim
@@ -48,6 +50,8 @@ from compass.engines.sglang.topology import CONTROLLER, DETOKENIZER, ROUTER_S
 
 MANAGERS = "sglang.srt.managers."
 OPENAI = "sglang.srt.entrypoints.openai."
+#: The seconds an ``http_intake`` term states, as `loop.IntakeTerms` orders them.
+INTAKE_SECONDS = ("fixed_s", "per_byte_s", "idle_s")
 #: The jobs a chat or completion request hands the API server's pool: its
 #: conversion to SGLang's request, the chat template rendered.
 REQUEST_JOBS = frozenset(
@@ -135,6 +139,11 @@ def _install() -> None:
     around(
         "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
         _verify_quantization,
+    )
+    around(
+        "sglang.srt.layers.quantization.compressed_tensors.compressed_tensors"
+        ".CompressedTensorsConfig._check_scheme_supported",
+        _check_scheme,
     )
     around("sglang.srt.runtime_context.publish", _publish(run))
     replace(MANAGERS + "io_struct.sock_recv", _sock_recv)
@@ -226,12 +235,13 @@ def _measure() -> None:
 
 
 def _record() -> None:
-    """A recorded serve's hooks, around the scheduler's passes and its forward."""
+    """A recorded serve's hooks, around the scheduler's passes and its forward, and
+    around the API server's intake of a request."""
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
-    from compass.engines.sglang.record import Recorder
+    from compass.engines.sglang.record import Intake, Recorder
 
-    around = Recorder().hooks()
+    around = Recorder().hooks() | Intake().hooks()
     HookRegistry.apply_hooks = _apply_hooks(HookRegistry, {*around})
     for target, hook in around.items():
         HookRegistry.register(target, hook, hook_type=HookType.AROUND)
@@ -287,11 +297,12 @@ def _resolve(orig, server_args) -> None:
 def _verify_quantization(orig, config) -> None:
     """SGLang's check of a model's quantization, with what the quantization
     modules asked of the card as they loaded, before this plugin, answered by the
-    run's machine: whether `mxfp4` is a method, and what `mxfp4` and `mxfp8` run
-    on. Every process that loads a model makes the check before the load."""
+    run's machine: whether `mxfp4` is a method, what `mxfp4` and `mxfp8` run
+    on, and whether AITER multiplies fp8 weights. Every process that loads a model
+    makes the check before the load."""
     from sglang.srt.layers import quantization
-    from sglang.srt.layers.quantization import fp8, mxfp4
-    from sglang.srt.utils.device import is_gfx95_supported
+    from sglang.srt.layers.quantization import fp8, fp8_utils, mxfp4
+    from sglang.srt.utils.device import is_gfx95_supported, is_gfx1250_supported
 
     gfx95 = is_gfx95_supported()
     mxfp4._is_hip = fp8._is_hip = True
@@ -299,9 +310,19 @@ def _verify_quantization(orig, config) -> None:
     fp8._mxfp8_to_block_fp8_required = not gfx95 or fp8.get_bool_env_var(
         "SGLANG_FORCE_MXFP8_BLOCK_CONVERT"
     )
+    aiter = fp8.get_bool_env_var("SGLANG_USE_AITER")
+    fp8_utils._use_aiter = aiter and not is_gfx1250_supported()
     if gfx95:
         quantization.QUANTIZATION_METHODS["mxfp4"] = mxfp4.Mxfp4Config
     orig(config)
+
+
+def _check_scheme(orig, config, *args, **kwargs) -> bool:
+    """SGLang's check of a compressed-tensors scheme, which asks torch itself for the
+    card's capability, answered by the run's machine."""
+    capability = _machine().value("device.capability")
+    with mock.patch("torch.cuda.get_device_capability", lambda: capability):
+        return orig(config, *args, **kwargs)
 
 
 def _publish(run: dict):
@@ -332,11 +353,13 @@ def check_server(run: dict, server_args) -> None:
     Every such refusal that needs no model is here: later, the first LP to
     connect fails on the clock with an error that names no setting.
     """
+    from sglang.srt.arg_groups.model_override_base import use_mla_backend
     from sglang.srt.environ import envs
     from sglang.srt.runtime_context import (
         attention_backends,
         get_disagg,
         get_exec,
+        get_lora,
         get_memory,
         get_parallel,
         get_schedule,
@@ -346,8 +369,8 @@ def check_server(run: dict, server_args) -> None:
 
     import compass.pricing  # noqa: F401  (registers the backends priced_key reads)
     from compass.core import loop
+    from compass.engines import refuse_environment
     from compass.engines.sglang.memory import environment, rank_readings
-    from compass.pricing.step.serve_laws import without_laws
     from compass.pricing.step.tokenizer import stated_term
 
     p, mode = get_parallel(), get_disagg().disaggregation_mode
@@ -391,11 +414,7 @@ def check_server(run: dict, server_args) -> None:
                 "scheduler that receives and polls on every pass, and one tokenizer and "
                 "one detokenizer process"
             )
-    if moved := environment(envs):
-        raise ValueError(
-            f"{', '.join(moved)}: not as SGLang's ROCm image has it, and a run's kernels "
-            "and memory are the image's: start SGLang with it as the image has it"
-        )
+    refuse_environment("SGLang", environment(envs))
     if envs.SGLANG_RUST_SERVER.get():
         raise ValueError(
             "SGLANG_RUST_SERVER is on: its server takes requests inside the "
@@ -420,6 +439,8 @@ def check_server(run: dict, server_args) -> None:
             "--enable-two-batch-overlap: SGLang runs a batch it can split as two "
             "overlapping halves, which the SGLang runner does not price"
         )
+    if get_lora().enable_lora:
+        raise ValueError("--enable-lora: the SGLang runner prices no LoRA adapter")
     memory, disagg = get_memory(), get_disagg()
     backup = disagg.disaggregation_decode_retraction_backup
     offload = disagg.disaggregation_decode_enable_offload_kvcache
@@ -445,6 +466,16 @@ def check_server(run: dict, server_args) -> None:
             "a real server fails to start on it; --enable-deterministic-inference "
             "picks it where none is named: add --attention-backend triton"
         )
+    prefill, decode = attention_backends()
+    # A P/D decode server prefills nothing, and a prefill one decodes nothing.
+    runs = {"prefill": [prefill], "decode": [decode]}.get(mode, [prefill, decode])
+    gfx1250 = "gfx1250" in _machine().value("device.arch")
+    if gfx1250 and "aiter" in runs and not use_mla_backend(server_args):
+        raise ValueError(
+            "attention backend aiter: neither its prefill nor its decode has a kernel "
+            "on a gfx1250 but for an MLA model; set --attention-backend triton, with "
+            "aiter in neither --prefill-attention-backend nor --decode-attention-backend"
+        )
     side = _side(run)
     dp = topology.dp_width(run, side)
     if p.dp_size != dp:
@@ -461,7 +492,8 @@ def check_server(run: dict, server_args) -> None:
             "so its send has no trigger to take its time from: start SGLang "
             "with --skip-server-warmup"
         )
-    if stated_term(without_laws(run), TOKENIZER_KINDS, "SGLang") is not None:
+    _check_intake(run)
+    if stated_term(_tokenizer_alone(run), TOKENIZER_KINDS, "SGLang") is not None:
         _check_tokenizer(run, get_serving())
     if loop.send_floor_on():
         _no_send_floor()
@@ -517,6 +549,65 @@ def _check_laws(run: dict, server_args) -> None:
             ours["host_cpu"] = theirs.get("host_cpu")
         serve_laws.refuse_key(name, theirs, ours)
     serve_laws.refuse_unfitted(step.get("node") or {}, host, laws.KINDS, ("idle",))
+
+
+def _tokenizer_alone(run: dict) -> dict:
+    """`run` less what its ``host`` entry states beside the ``tokenizer`` term."""
+    from compass.pricing.step.serve_laws import without_laws
+
+    host = run.get("host")
+    if isinstance(host, dict):
+        host = {k: v for k, v in host.items() if k != "http_intake"}
+        run = run | {"host": host}
+    return without_laws(run)
+
+
+def _check_intake(run: dict) -> None:
+    """Refuse an ``http_intake`` term stated otherwise than `fit` writes it."""
+    from compass.pricing.step.ingress import _number
+
+    host = run.get("host")
+    if not isinstance(host, dict) or "http_intake" not in host:
+        return
+    term = host["http_intake"]
+    if not (
+        isinstance(term, dict)
+        and term.keys() == {*INTAKE_SECONDS, "bytes"}
+        and all(_number(term[k]) for k in INTAKE_SECONDS)
+        and isinstance(term["bytes"], list)
+        and len(term["bytes"]) == 2
+        and all(map(_number, term["bytes"]))
+        and term["bytes"][0] <= term["bytes"][1]
+    ):
+        raise ValueError(
+            f"the run file's host http_intake is {term!r}: state exactly "
+            f"{', '.join(INTAKE_SECONDS)}, each a finite number of at least 0, and "
+            "bytes, the [lo, hi] of the bodies it was fitted on"
+        )
+
+
+def _intake_terms(run: dict):
+    """What `loop.HttpChannel` charges: the ``http_intake`` term, if stated."""
+    from compass.core import loop
+
+    terms = dict.fromkeys(loop.IntakeTerms._fields)
+    terms |= {"extrapolated": _outside_hull, "knot": False}
+    if term := (run.get("host") or {}).get("http_intake"):
+        fixed, per_byte, idle = (term[k] for k in INTAKE_SECONDS)
+        terms |= {
+            "intake": (fixed, per_byte, idle),
+            "hull": tuple(term["bytes"]),
+            "intake_bytes": lambda nbytes: per_byte * nbytes,
+        }
+    return loop.IntakeTerms(**terms)
+
+
+def _outside_hull(lp, nbytes, hull, at, seconds) -> None:
+    logging.getLogger(__name__).warning(
+        "%s takes in a request body of %d B, outside the %d to %d B the run file's "
+        "host http_intake was fitted on, for %.6f s",
+        *(lp, nbytes, *hull, seconds),
+    )
 
 
 def _tokenizer_term(run: dict) -> dict | None:
@@ -975,16 +1066,7 @@ def _frontend(run: dict):
         loop.register(
             fast_paths=lambda: None,
             record_dir=lambda: None,
-            intake_terms=lambda: loop.IntakeTerms(
-                intake=None,
-                hull=None,
-                extrapolated=lambda *a: None,
-                intake_bytes=None,
-                relay=None,
-                relay_bytes=None,
-                stream=None,
-                knot=False,
-            ),
+            intake_terms=lambda: _intake_terms(run),
             stamp_router_conn=lambda *a: None,
             inline_extra=lambda body: 0,
             id_count=len,

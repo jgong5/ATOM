@@ -37,24 +37,54 @@ TYPES = engines.LayerTypes(
         "vllm.model_executor.models.utils.PPMissingLayer",
     ),
     row_ranks=lambda linear: linear.tp_size,
+    # Read off the code Inductor generates for a layer in the v0.35.0 image.
+    fuses=True,
 )
 MINICPM3 = "vllm.model_executor.models.minicpm3.MiniCPM3Attention"
+INTERNLM2 = "vllm.model_executor.models.internlm2.InternLM2Attention"
+MISTRAL = "vllm.model_executor.models.mistral.MistralAttention"
+GLIMMER = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
 
 
-def walk(tree, gfx1250=False) -> list[Module]:
+def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order, each
-    attention followed by the launches beside it that no module makes."""
+    attention followed by the launches beside it that no module makes. `whole`: Inductor
+    compiles the model as one graph, which vLLM's default mode cuts at each attention.
+    `calls`: that graph calls vLLM's norm and rotary ops, so Inductor fuses nothing
+    into them, where the default mode lowers them first. `once`: one compiled graph
+    serves every step, where stock mode compiles a step of one row anew.
+    """
     found = []
     for m in engines.walk(tree, TYPES, _attention):
-        if (m.kind, m.fmt) == ("attention", "fp8") and not gfx1250:
+        if (m.kind, m.fmt) == ("attention", "fp8"):
             m = replace(m, act="fp8", backends=_fp8_products(tree, m))
-        found += [m, *_beside(tree, m)] if m.kind == "attention" else [m]
+        if calls and m.kind == "launch" and m.name.endswith(".add"):
+            m = replace(m, eager=False)
+        if m.kind == "gemm" and m.name.endswith(".wqkv"):
+            layer = tree.get_submodule(m.name.rpartition(".")[0])
+            if engines._is(layer, INTERNLM2) and layer.tp_size > 1:
+                m = replace(m, ranks=layer.tp_size, gathers=True)
+        found.append(m)
+        if m.kind == "attention":
+            found += _beside(tree, m, whole, calls, once)
+        if m.kind == "norm":
+            found += _in_norm(tree.get_submodule(m.name), m, not calls, once)
+        if m.kind == "embedding" and _scales(
+            tree.get_submodule(m.name.rpartition(".")[0])
+        ):
+            # Inductor fuses it into the embedding's kernel, or after the all-reduce of
+            # several TP ranks into the first norm's, unless it calls that norm.
+            fused = not (calls and m.ranks > 1)
+            found.append(Module(f"{m.name}.scale", "launch", m.dims * 2, eager=fused))
+        if m.name == "model.norm" and hasattr(tree, "scale_width"):
+            # Its `forward` divides the norm's output, one launch in every mode.
+            found.append(Module("divide", "launch", m.dims * 2))
     return found
 
 
 def _fp8_products(tree, m) -> tuple[str, str]:
     # For a batch with a prefill, then others. FLASH_ATTN's paged decode leaves sinks
-    # and heads under 64 to unified, in bf16. ponytail: a gfx1250 was not read: bf16.
+    # and heads under 64 to unified, in bf16.
     layer = tree.get_submodule(m.name)
     name = layer.get_attn_backend().get_name()
     if name in ("ROCM_AITER_UNIFIED_ATTN", "TRITON_ATTN"):
@@ -63,21 +93,92 @@ def _fp8_products(tree, m) -> tuple[str, str]:
     return "bf16", "fp8" if paged else "bf16"
 
 
-def _beside(tree, m):
+def _scales(model):
+    # Gemma holds the factor its `forward` scales the embedding by. Granite's,
+    # HyperCLOVAX's and MiniCPM's configs do.
+    config = getattr(model, "config", None)
+    return hasattr(model, "normalizer") or any(
+        hasattr(config, n) for n in ("embedding_multiplier", "scale_emb")
+    )
+
+
+def _in_norm(norm, m, fused, once):
+    # What these pass stays in the norm, so each is its floor alone.
+    if engines._is(norm, TYPES.norms[1]):
+        # It casts its weight and adds 1, which the default mode fuses into the norm.
+        yield Module(f"{m.name}.cast", "launch", layer=m.layer, kernels=2, eager=fused)
+    # K2 Horizon norms each of several groups of a row by one call of vLLM's kernel. It adds
+    # the residual, fills a weight of ones for the kernel and scales the kernel's output, in
+    # every mode. The first norm takes no residual.
+    if getattr(norm, "n_groups", 1) == 1:
+        return
+    if (last := m.name.rpartition(".")[2]) in ("q_norm", "k_norm"):
+        # It copies Q and K out of their joined rows, one row's a view unless the graph of
+        # more serves it. The default mode fuses their scaling into the rope's kernel.
+        yield Module(f"{m.name}.fill", "launch", layer=m.layer)
+        yield Module(f"{m.name}.scale", "launch", layer=m.layer, eager=fused)
+        yield Module(f"{m.name}.copy", "launch" if once else "copy", layer=m.layer)
+        return
+    first = m.layer == 0 and last == "input_layernorm"
+    for name in ["fill", "scale"] + ["add"] * (not first):
+        yield Module(f"{m.name}.{name}", "launch", layer=m.layer)
+
+
+def _beside(tree, m, whole, calls, once):
     # `Attention.forward` writes K and V, unless the layer reads another one's cache.
     if tree.get_submodule(m.name).kv_sharing_target_layer_name is None:
         yield replace(m, name=f"{m.name}.kv_write", kind="kv_write")
     owner = m.name.rpartition(".")[0]
-    if engines._is(tree.get_submodule(owner), MINICPM3):
-        # Run eagerly, the pad of V is a fill and a copy, and Q and K take 4 copies
-        # more, which Inductor fuses into the rotary embedding's kernel.
-        # shortcut: a long prompt's bytes cost more; charge them once one is measured.
-        yield Module(f"{owner}.pad", "launch", layer=m.layer, kernels=6)
-        yield Module(f"{owner}.slice", "launch", layer=m.layer)
+    qk, kv = (heads * m.dims[2] for heads in m.dims[:2])
+    copied, kind, fused = [], "launch", not calls
+    if engines._is(layer := tree.get_submodule(owner), MINICPM3):
+        v, rope = (m.dims[0] * d for d in (layer.v_head_dim, layer.qk_rope_head_dim))
+        # One graph writes the pad of V for the cache and again for the attention.
+        yield Module(f"{owner}.pad", "launch", (v, qk * (1 + whole)), layer=m.layer)
+        yield Module(f"{owner}.slice", "launch", (v, v), layer=m.layer)
+        # Run eagerly, the pad is a fill and a copy, which writes V once more. Q's rope
+        # part is copied out and back, and K's two parts into K, its rope part from one
+        # head. Inductor fuses these 4 copies into the rotary embedding's kernel.
+        copies = (qk + rope, v + qk + 2 * rope)
+        yield Module(
+            f"{owner}.copies", "launch", copies, layer=m.layer, kernels=5, eager=True
+        )
+    if engines._is(layer, INTERNLM2) and layer.total_num_kv_heads > 1:
+        tp = layer.tp_size
+        if tp > 1:
+            # It gathers every rank's QKV, then joins the ranks' Q, K and V anew.
+            n = (qk + 2 * kv) * tp
+            yield Module(f"{owner}.join", "launch", (n, n), layer=m.layer)
+        # Its QKV interleaves the heads, so its reshapes copy Q, K and V, each of every
+        # rank. Inductor keeps V's alone, which an op it cannot fuse into reads. One graph
+        # copies this rank's V, for the cache and again for the attention, and this rank's
+        # Q and K for a rope it calls.
+        v = kv if whole else kv * tp
+        yield Module(f"{owner}.v_copy", "launch", (v, v * (1 + whole)), layer=m.layer)
+        ranks = 1 if calls else tp
+        copied = [("q", qk * ranks), ("k", kv * ranks)]
+    if engines._is(layer, GLIMMER):
+        # The scaling of Q, which Inductor fuses into its norm's or its rope's kernel.
+        yield Module(f"{owner}.scale", "launch", (qk, qk), layer=m.layer, eager=fused)
+        # Its norm takes one head a row, which copies Q and K; one head of K is a view.
+        # So are both on a step of one row, but not in the graph of a longer one.
+        copied = [("q", qk)] + [("k", kv)] * (m.dims[1] > 1)
+        kind = "launch" if once else "copy"
+    for name, n in copied:
+        # In the default mode Inductor fuses these into the norm's or the rope's kernel.
+        yield Module(f"{owner}.{name}_copy", kind, (n, n), layer=m.layer, eager=fused)
+    if engines._is(layer, MISTRAL) and getattr(layer, "llama_4_scaling_beta", 0):
+        # Six launches make a factor a token, then Q is scaled and cast back. Inductor
+        # fuses them into one, in the default mode into the rope's kernel.
+        yield Module(
+            f"{owner}.scale", "launch", (qk, qk), layer=m.layer, kernels=8, eager=fused
+        )
 
 
 def _attention(layer):
     if layer.sliding_window is not None:
         return None
     heads = (layer.num_heads, layer.num_kv_heads, layer.head_size)
-    return heads, layer.kv_cache_torch_dtype
+    # vLLM holds every quantized cache as uint8: only its name tells the format.
+    fp8 = layer.kv_cache_dtype in ("fp8", "fp8_e4m3")
+    return heads, "torch.float8_e4m3fn" if fp8 else layer.kv_cache_torch_dtype

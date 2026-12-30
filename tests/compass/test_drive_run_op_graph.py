@@ -9,6 +9,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from test_bench_ops_real_rows import _Asked
 from test_capture_v4_pro import CONFIG as V4_PRO
 from test_drive_run import (
     IDENTITY,
@@ -42,6 +43,7 @@ from compass.engines.atom import run as compass_run
 from compass.engines.atom.capture.forward import Shape, structure
 from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.drive import serve
+from compass.engines.atom.validate import bound
 from compass.pricing.op import op_graph
 from compass.pricing.op.capture import population_shapes
 from compass.pricing.op.op_graph import LISTED, OpGraphBackend
@@ -342,3 +344,53 @@ def test_coverage_under_tbo_reads_one_rank_s_split_step_as_split(tmp_path):
     [(_, read)] = drive_run._steps(str(tmp_path), None, here, tbo=True)
 
     assert read["tbo_tokens"] == ((4500,), (4500,))
+
+
+@pytest.mark.parametrize(
+    "stated,asked",
+    # The group's 5 real tokens; with each dummy's row, the two dummies' one;
+    # none on an older line.
+    [({"moe_tokens": 5}, 5), ({"moe_tokens": 7}, 6), ({}, None)],
+    ids=["empty-dummies", "scheduled-dummies", "older"],
+)
+def test_coverage_asks_a_padded_dp_decode_at_its_real_rows_as_the_bound(
+    tmp_path, stated, asked
+):
+    """Two ranks decode 2 and 3 rows at rung 4 beside two dummy forwards."""
+    (tmp_path / STEPS).mkdir()
+    (tmp_path / RUN_JSON).write_text(json.dumps(IDENTITY))
+    for rank, n in enumerate((2, 3, 0, 0)):
+        line = step_line(*[(1, 900, True)] * (n or 1), rung=4) | stated
+        line |= {"step": 0, "dp_rank": rank, "is_dummy_run": not n}
+        line |= {"moe_rows": 16, "d_busy_ns": 10**6}
+        path = tmp_path / STEPS / f"dp{rank}.jsonl"
+        path.write_text(json.dumps(line) + "\n")
+        path.with_suffix(".engine.json").write_text("{}")
+    listed, by_bound = _Asked(), _Asked()
+    graphs = {"kv": "bf16", "dp": 4}
+
+    here = dict.fromkeys(drive_run.SHAPING)
+    steps = drive_run._steps(str(tmp_path), None, here, tbo=False)
+    drive_run.op_coverage(
+        OpGraphBackend(SPEC, decode_gemm, price_list=listed, **graphs), steps
+    )
+
+    assert [b[6] for b in listed.bounds] == [asked] * 2
+    if stated:
+        backend = OpGraphBackend(SPEC, decode_gemm, price_list=by_bound, **graphs)
+        for _, view, _ in bound.steps(tmp_path):
+            backend.price(view)
+        assert listed.bounds == by_bound.bounds
+
+
+def test_coverage_of_one_rank_reads_no_dummies(tmp_path):
+    (tmp_path / STEPS).mkdir()
+    (tmp_path / RUN_JSON).write_text(json.dumps(IDENTITY))
+    line = step_line((1, 900, True), rung=4) | {"step": 0, "is_dummy_run": False}
+    (tmp_path / STEPS / "dp0.jsonl").write_text(json.dumps(line) + "\n")
+    (tmp_path / STEPS / "dp0.engine.json").write_text("{}")
+    here = dict.fromkeys(drive_run.SHAPING)
+
+    [(_, read)] = drive_run._steps(str(tmp_path), None, here, tbo=False)
+
+    assert (read["group_dummies"], read["empty_dummies"]) == (0, False)

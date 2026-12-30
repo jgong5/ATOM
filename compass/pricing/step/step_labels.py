@@ -40,8 +40,9 @@ A view also takes its line's `target_bs`, `draft_bs`, `draft_moe_rows` and
 `draft_rows`, the widths and rows its target and drafter ran at, which an op
 graph reads, and its `group_needs_eager`, which a line states only where it is
 true, so a record written before the field reads false throughout, and its
-`kda`, which a KDA model's lines state (`runner.projection.kda_counts`), None
-where a line states none. No line states the batch a DSpark drafter ran at
+`kda`, which a KDA model's lines state (`runner.projection.kda_counts`), and
+its `replayssm`, which a decode's under ReplaySSM state (`replayed` there), each
+None where a line states none. No line states the batch a DSpark drafter ran at
 in a data-parallel group, its view's `draft_group_bs`: it is rebuilt from
 every rank's line and the record's engine file (`group_draft_widths`).
 
@@ -1548,6 +1549,15 @@ def group_tokens(lines) -> int | None:
     return None if None in lines else sum(q for s in lines for q, _, _ in s["rows"])
 
 
+def empty_dummies(line: dict, lines) -> bool:
+    """Whether a data-parallel step's dummy forwards ran as empty batches: the
+    `moe_tokens` that `line`, one rank's, states fall below the scheduled tokens
+    of `lines`, every rank's (`group_tokens`), a dummy rank's row among them.
+    False where the line states none or a rank's line is missing."""
+    stated = line.get("moe_tokens")
+    return stated is not None and None not in lines and stated < group_tokens(lines)
+
+
 def group_tails(ranks: Iterable[list[dict]]) -> frozenset[int]:
     """The steps at which some rank of `ranks`, one run's rank records as their
     lines, finishes a prompt's prefill: its line names a request (`named`
@@ -1578,6 +1588,17 @@ def group_prefills(ranks: Iterable[list[dict]]) -> frozenset[int]:
         for lines in ranks
         for s in lines
         if not s["is_dummy_run"] and any(not d for _, _, d in s["rows"])
+    )
+
+
+def group_decodes(ranks: list[list[dict]]) -> frozenset[int]:
+    """The steps of `group_prefills` at which another rank of `ranks` decodes:
+    its line, not a dummy run, holds decode rows alone."""
+    return group_prefills(ranks) & frozenset(
+        s["step"]
+        for lines in ranks
+        for s in lines
+        if not s["is_dummy_run"] and all(d for _, _, d in s["rows"])
     )
 
 
@@ -1918,6 +1939,7 @@ def label_run(
     sent = _group_rows(records[0], ranks) if len(records) > 1 else {}
     widths = group_draft_widths(ranks, stated_engine(records[0])) if records else {}
     tails, prefills = group_tails(ranks), group_prefills(ranks)
+    decodes = group_decodes(ranks)
     stalled = launch_stalls(ranks) if launch_stall_on() else None
     cuts = dp_peer_cuts(ranks) if len(ranks) > 1 and dp_peer_cut_on() else None
     loop = group_busy(ranks) if len(ranks) > 1 and dummy_loop_on() else None
@@ -1944,6 +1966,7 @@ def label_run(
                 parked=parked,
                 sent=sent,
                 widths=widths,
+                decodes=decodes,
             )
         )
         for i, (r, x) in enumerate(zip(records, ranks))
@@ -2047,11 +2070,19 @@ DUMMY_LOOP_SEGMENTS = ("E", "E_out")
 
 
 def _dummy_hosts(
-    lines, peaks, tails, peer_cut=None, starts=None, busy=None, dropped=frozenset()
+    lines,
+    peaks,
+    tails,
+    peer_cut=None,
+    starts=None,
+    busy=None,
+    dropped=frozenset(),
+    decodes=frozenset(),
 ) -> tuple:
     """`Sample.dummy_host` of a rank's `lines`: each dummy forward at a step
     its group prefills, its line holding a prefill row, with its view, the
-    group's fields from `peaks` and `tails` (`group_peaks`, `group_tails`) and
+    group's fields from `peaks` and `tails` (`group_peaks`, `group_tails`),
+    `decodes` (`group_decodes`) and
     its line's `group_needs_eager`, its `DUMMY_SEGMENTS` in seconds, `W_pre`
     less its `peer_cut` (`dp_peer_cuts`) where one is given, and its line's
     launch features; none at a step of
@@ -2078,6 +2109,7 @@ def _dummy_hosts(
                 group_max_tokens=peaks.get(s["step"]),
                 group_needs_eager=s.get("group_needs_eager", False),
                 group_tail=s["step"] in tails,
+                group_decodes=s["step"] in decodes,
             )
         )
         view = dataclasses.replace(view, produces_output=s["produces_output"])
@@ -2109,10 +2141,12 @@ def _label(
     parked=None,
     sent=None,
     widths=None,
+    decodes=None,
 ) -> tuple[list[Sample], list[dict]]:
     """`label` of `record`'s `lines`, each `E` from `starts` at the line before;
     `prefills` the steps its group prefills at (`group_prefills`), read from
     the rank records beside it when None; `spans` the compiles it is cut by;
+    `decodes` its `group_decodes`, given and read with `prefills`;
     `stage` the pipeline stage it ran at, None off a pipeline; `stalled` the
     steps cut as `STALLED` (`launch_stalls`), none when None; `peer_cut` by
     step the ns each `W_pre` leaves out (`dp_peer_cuts`), none when None;
@@ -2152,9 +2186,10 @@ def _label(
     samples, table, prev, ranks = [], [], None, None
     busy, admits = busy_gaps(lines), admissions(lines)
     if prefills is None:
-        prefills = group_prefills(
+        group = (
             [read_jsonl(p) for p in _peers(path)] if "moe_rows" in steps[0] else [lines]
         )
+        prefills, decodes = group_prefills(group), group_decodes(group)
     duties = prefill_duties(lines, prefills)
     save_q = save_poll_q(lines) if save_poll_on() else None
     dummy_host = ()
@@ -2172,6 +2207,7 @@ def _label(
             starts,
             group_busy,
             dropped=jit_host,
+            decodes=decodes,
         )
     for i, s in enumerate(lines):
         if s["is_dummy_run"]:
@@ -2197,15 +2233,11 @@ def _label(
                         "rebuild it"
                     )
                 split = split_rule(group)
-        # ATOM's DP dummy forwards are empty batches where the line's stated
-        # `moe_tokens` fall below the group's scheduled tokens, a dummy rank's
-        # rows among them, as `validate.bound` and a simulated run's views read
         empty = False
         if dp and dummy_ranks.get(s["step"], 0) and s.get("moe_tokens") is not None:
             if ranks is None:
                 ranks = [{t["step"]: t for t in read_jsonl(p)} for p in _peers(path)]
-            scheduled = group_tokens([r.get(s["step"]) for r in ranks])
-            empty = scheduled is not None and tokens < scheduled
+            empty = empty_dummies(s, [r.get(s["step"]) for r in ranks])
         view = BatchView(
             tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
             graph_rows=s["rung"],
@@ -2226,8 +2258,10 @@ def _label(
             group_needs_eager=s.get("group_needs_eager", False),
             group_tail=dp and s["step"] in (tails or ()),
             group_prefills=dp and s["step"] in prefills,
+            group_decodes=dp and s["step"] in decodes,
             prefill_duty=duties[i],
             recurrent_state=tuple(s["kda"]) if "kda" in s else None,
+            replayssm=tuple(s["replayssm"]) if "replayssm" in s else None,
         )
         cut = None
         # An untraced prefill labelled from its own window (`PREFILL_LABEL_ENV`):

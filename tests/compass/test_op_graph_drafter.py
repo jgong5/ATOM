@@ -513,6 +513,7 @@ def test_a_dp_middle_chunk_is_cut_where_its_drafter_s_propose_starts(
             scheduled_tokens_per_dp_rank=torch.tensor([64, 64]),
             max_bs_across_dp=1,
             ub_tokens_across_dp=None,
+            prefill_across_dp=(True, True),
             any_rank_needs_eager=False,
             max_final_requests_across_dp=0,
         ),

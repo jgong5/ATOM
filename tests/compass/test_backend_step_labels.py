@@ -20,7 +20,7 @@ from test_backend_step_linear_fit import (
     HOST_ADMIT,
     SPEC,
     _record,
-    _rowmod_steps,
+    _slot_steps,
     _steps,
     _timed_record,
     _view,
@@ -190,14 +190,14 @@ def test_the_report_states_inputs_vectors_and_held_out_errors_per_run(tmp_path):
 
 def test_a_seed_fixes_the_shuffles_and_the_same_inputs_give_the_same_bytes(tmp_path):
     records = [
-        _record(tmp_path / f"dp0-{s}.jsonl", _rowmod_steps(s, 150)) for s in (20, 21)
+        _record(tmp_path / f"dp0-{s}.jsonl", _slot_steps(s, 150)) for s in (20, 21)
     ]
     samples = label_records(records)[0]
     once, again = fit(samples), fit(label_records(records)[0])
 
     assert json.dumps(once) == json.dumps(again)
-    reseeded = fit(samples, seed=1)[0]["decode"]["8"]["fit"]["rowmod"]
-    evidence = once[0]["decode"]["8"]["fit"]["rowmod"]
+    reseeded = fit(samples, seed=1)[0]["decode"]["8"]["fit"]["slot"]
+    evidence = once[0]["decode"]["8"]["fit"]["slot"]
     assert reseeded["shuffled_mad"] != evidence["shuffled_mad"]
     assert reseeded["mad_without"] == evidence["mad_without"]
 
@@ -426,6 +426,7 @@ GROUP = [
             moe_routed_rows=8,
             moe_tokens=4,
             group_max_tokens=3,
+            replayssm=(17, 1),
         ),
         _dp_view(
             prefill,

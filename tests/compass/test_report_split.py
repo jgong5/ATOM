@@ -79,11 +79,11 @@ def _line(step, enter, out, batch=(), named=(), **more) -> dict:
     }
 
 
-def _record(side, lines, simulated, transfers=()) -> None:
-    """`side`'s record of `lines`; `simulated`, with cost lines holding their
-    times in place of the lines' own."""
+def _record(side, lines, simulated, transfers=(), stage="") -> None:
+    """`side`'s record of `lines`, or its pipeline `stage`'s (``pp<k>.``);
+    `simulated`, with cost lines holding their times in place of the lines' own."""
     steps = side / "steps"
-    steps.mkdir(parents=True)
+    steps.mkdir(parents=True, exist_ok=bool(stage))
     if simulated:
         cost = [{"version": overrides.COST_TABLE_VERSION}]
         for s in lines:
@@ -91,10 +91,12 @@ def _record(side, lines, simulated, transfers=()) -> None:
             cost.append(
                 {"step": s["step"], "t_s": t, "group_s": s.pop("t_exit_ns") * 1e-9 - t}
             )
-        (steps / "dp0.cost.jsonl").write_text(
+        (steps / f"{stage}dp0.cost.jsonl").write_text(
             "".join(json.dumps(c) + "\n" for c in cost)
         )
-    (steps / "dp0.jsonl").write_text("".join(json.dumps(s) + "\n" for s in lines))
+    (steps / f"{stage}dp0.jsonl").write_text(
+        "".join(json.dumps(s) + "\n" for s in lines)
+    )
     if transfers:
         text = [
             {"response_id": n, "remote_dp_rank": 0, "transfer_id": t}
@@ -578,16 +580,22 @@ def test_without_pairs_of_its_nodes_the_split_is_the_bounds_byte_for_byte(
     assert joined["offset_s"] == pytest.approx(-NODE_S)
 
 
-@pytest.mark.parametrize("error_ns", [20_000, 2_000])
+@pytest.mark.parametrize(
+    "error_ns, holds", [(20_000, True), (20_000, False), (2_000, True)]
+)
 def test_a_request_the_measured_offset_puts_out_of_order_counts_within_its_error(
-    tmp_path, error_ns
+    tmp_path, error_ns, holds
 ):
     """The pairs read the second node's clock 5 us behind where it ran, so C's
     first token, which reached the client as its hand-over returned there,
     lands 5 us before it: within the pairs' stated error, 20 us, C is split as
-    joined and counted; past it, 2 us, the split is refused."""
+    joined and counted, whether that forward holds it or not; past it, 2 us, the
+    split is refused."""
     run = tmp_path / "run"
     _two_nodes(run)
+    if not holds:
+        steps = run / "decode1" / "steps" / "dp0.jsonl"
+        steps.write_text(steps.read_text().replace("[7, 1, 82], ", ""))
     _pairs(run, [(0.0, NODE_S - 5e-6), (4.0, NODE_S - 5e-6)], error_ns=error_ns)
 
     out = split.write(run)
@@ -663,10 +671,86 @@ def test_a_request_aiperf_finished_with_no_first_token_is_unsplit(tmp_path):
     assert out["unsplit"]["xb"] == "aiperf records no first token for it"
 
 
-def test_a_pipelines_record_is_refused(tmp_path):
+@pytest.mark.parametrize("runs_on", [False, True])
+def test_a_request_may_leave_as_its_first_decode_forward_returns(tmp_path, runs_on):
+    """B ends 10 ms after the decode forward naming it returns, at 2.62 s, and
+    before the next one does, at 2.72 s: its rank had nothing left to forward and
+    handed over what it owed. Where the next forward holds B, the same times are
+    out of order, however few tokens it answers."""
     run = tmp_path / "run"
-    _deployment(run)
-    steps = run / "prefill" / "steps"
+    _deployment(run, kv_link="intra_node", d=0.0)
+    if runs_on:
+        steps = run / "decode" / "steps" / "dp0.jsonl"
+        *earlier, last = steps.read_text().splitlines()
+        last = json.loads(last) | {"batch": [[6, 1, 52]], "is_dummy_run": False}
+        steps.write_text("\n".join([*earlier, json.dumps(last)]) + "\n")
+    rows = run / "artifacts" / "profile_export.jsonl"
+    lines = [json.loads(line) for line in rows.read_text().splitlines()]
+    for name in ("time_to_first_token", "request_latency"):
+        lines[1]["metrics"][name]["value"] = 1530.0
+    lines[1]["metrics"]["output_sequence_length"] = {"value": 1, "unit": "tokens"}
+    rows.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    out = split.write(run)
+
+    if runs_on:
+        assert out == {
+            "refused": "request b's first token is 0.090000000 s before its "
+            "hand-over, so its events are not on one clock"
+        }
+        return
+    a, b = out["requests"]
+    assert (a["forward_ttft_s"], b["forward_ttft_s"]) == pytest.approx((1.62, 1.52))
+    parts = {"queue_s": 0.8, "prefill_s": 0.3, "kv_transfer_s": 0.4, "decode_s": 0.03}
+    assert {k: b[k] for k in parts} == pytest.approx(parts)
+
+
+@pytest.mark.parametrize("simulated", [True, False])
+def test_a_pipelined_prefill_runs_from_its_first_stages_entry_to_its_lasts_return(
+    tmp_path, simulated
+):
+    """A prefill of three stages: each request enters at stage 0, and its final
+    chunk returns at stage 2, 60 ms after stage 0's does."""
+    run, flat = tmp_path / "run", tmp_path / "flat"
+    meta = {"kv_link": "intra_node"} | ({"run_file": {}} if simulated else {})
+    for at in (run, flat):
+        _deployment(at, d=0.0, simulated=simulated)
+        (at / "run.json").write_text(json.dumps(meta))
+    for k in (1, 2):
+        s = 0.03 * k
+        _record(
+            run / "prefill",
+            [
+                _line(0, 1.2 + s, 1.5 + s, [(1, 64, 64)], produces_output=False),
+                _line(1, 1.5 + s, 1.9 + s, [(1, 136, 200)], [(1, "ka", "pa")]),
+                _line(2, 1.9 + s, 2.2 + s, [(2, 50, 50)], [(2, "kb", "pb")]),
+            ],
+            simulated,
+            stage=f"pp{k}.",
+        )
+
+    out, one = split.write(run), split.split(flat)
+
+    assert out["clock"] == ("virtual" if simulated else "monotonic")
+    assert len(out["requests"]) == 2 and out["unsplit"] == one["unsplit"]
+    for staged, r in zip(out["requests"], one["requests"]):
+        moved = {"prefill_s": 0.06, "kv_transfer_s": -0.06}
+        for k in ("queue_s", "prefill_s", "kv_transfer_s", "decode_s"):
+            assert staged[k] == pytest.approx(r[k] + moved.get(k, 0.0))
+        for k in ("lmcache_load_tokens", "lmcache_store_tokens", "forward_ttft_s"):
+            assert staged[k] == pytest.approx(r[k])
+
+
+@pytest.mark.parametrize("side", ["decode", "."])
+def test_a_pipelines_record_is_refused(tmp_path, side):
+    """A decode side's and a lone instance's."""
+    run = tmp_path / "run"
+    if side == "decode":
+        _deployment(run)
+    else:
+        _record(run, [_line(0, 1.2, 1.5, [(1, 64, 64)])], False)
+        (run / "run.json").write_text("{}")
+    steps = run / side / "steps"
     (steps / "pp1.dp0.jsonl").write_text("")
 
     assert split.write(run) == {

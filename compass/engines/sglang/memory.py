@@ -9,12 +9,11 @@ module. `environment` names the variables a run does not stand for."""
 import json
 import os
 import pwd
-import re
 from collections.abc import Collection
-from fnmatch import fnmatchcase
 
 import msgspec
 
+from compass import engines
 from compass.cost import measure
 from compass.cost.artifacts import Key, Kind, keyed_platform, machine_platform
 from compass.cost.artifacts.naming import RankCoords, Topology, member_name
@@ -114,13 +113,16 @@ IDLE = frozenset(
 #: The variables SGLang's ROCm image sets to 1 that move a kernel or device memory.
 IMAGE_ON = {
     "HIP_FORCE_DEV_KERNARG",
+    "HSA_ENABLE_IPC_MODE_LEGACY",
     "HSA_NO_SCRATCH_RECLAIM",
     "SGLANG_MOE_PADDING",
     "SGLANG_ROCM_FUSED_DECODE_MLA",
     "SGLANG_USE_AITER",
 }
+#: What starts the names of the variables SGLang, AITER, HIP and HSA read.
+FAMILIES = f"{engines.FAMILIES}|SGLANG|AITER|ROCM_QUICK_REDUCE|QKV"
 #: The variables that move neither, by why; a `*` ends the name of a whole family.
-IDLE_ENV = """
+IDLE_ENV = f"""{engines.IDLE_ENV}
     # The image sets them: the host's cores, its build and the longer context's check.
     SGLANG_SET_CPU_AFFINITY SGLANG_DISABLE_CUDNN_CHECK SGLANG_USE_ROCM700A
     AITER_COMMIT* AITER_USE_SYSTEM_TRITON SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN
@@ -144,23 +146,10 @@ IDLE_ENV = """
 """
 
 
-def environment(envs, idle: str = IDLE_ENV) -> list[str]:
-    """The variables that may move a step's kernels, or the memory held before the
-    pool is sized, off the image's, by name; `envs` is SGLang's registry, and `idle`
-    lists those that move neither."""
-    registry, moved = vars(type(envs)), []
-    idle = re.sub("#.*", "", idle).split()
-    for name in sorted(IMAGE_ON.union(os.environ)):
-        if name in registry:
-            field = registry[name]
-            off = field.get() != (name in IMAGE_ON or field._resolve_default())
-        elif name in IMAGE_ON:
-            off = os.environ.get(name) != "1"
-        else:
-            off = name.startswith(("SGLANG_", "AITER_", "ROCM_QUICK_REDUCE_"))
-        if off and not any(fnmatchcase(name, pattern) for pattern in idle):
-            moved.append(name)
-    return moved
+def environment(envs, idle: str = IDLE_ENV) -> dict[str, str | None]:
+    """`compass.engines.environment` of SGLang, whose registry is `envs`."""
+    image = dict.fromkeys(sorted(IMAGE_ON), "1")
+    return engines.environment(image, idle, FAMILIES, vars(type(envs)))
 
 
 def off_default(server_args, idle: Collection[str] = IDLE) -> dict:

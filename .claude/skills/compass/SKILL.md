@@ -1,13 +1,14 @@
 ---
 name: compass
-description: Entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Takes an agent from the user's ask to its route (one simulated case, a P/D ratio or parallel search, a calibration, a sim-vs-real check, the user's own ATOM tree, a what-if on a few changed settings or on one of Compass's own assumptions) and, but for a search, asks which backend prices the steps, step linear laws or the step roofline. Load it first whenever the user asks to simulate with compass, or which parallel layout (TP, DP, EP, DEP) or P/D ratio serves a model better, such as DEP8 or TP8 for a decode side. Use when asked for compass, simulate, simulation, one case, step linear, step-linear, step roofline, step-roofline, roofline, a P/D ratio, a parallel strategy, a calibration, sim vs real, a what-if, or 仿真, 单个 case, 后端, PD 寻优, PD 配比, 并行寻优, 并行策略, 用 DEP8 还是 TP8, 校准, 仿真对实测.
+description: "The one entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Load it first for every simulation task, also where the user names compass advice, a what-if or a calibration: it reads what past tasks taught, takes the ask to its route (one simulated case, a configuration search, a calibration, sim vs real, the user's own ATOM tree, a what-if, what limits a P/D deployment), asks which backend prices the steps, and keeps what this task taught. Use when asked for compass, simulate, simulation, one case, step linear, step roofline, compass advice, a space file, the best configuration, a GPU budget, xPyD, a P/D ratio, a parallel strategy such as DEP8 or TP8, a calibration, re-key, recalibrate, sim vs real, a what-if, which settings matter, a setting's tier, unpriced, a bottleneck, or 仿真, 单个 case, 后端, 配置寻优, 最佳配置, PD 配比, 并行策略, 并行配置, 校准, 仿真对实测, 改参数会怎样, 哪些参数影响性能, 路由策略对比, 瓶颈, 仿真经验."
 ---
 
 # compass
 
-This skill is where an agent enters Compass. It takes the user's ask to one route, asks
-which backend prices the steps (a search aside), and hands over to the route's guide or
-skill, which owns every command. Where this skill and a guide or the code disagree, the
+This skill is where every simulation task enters Compass, and where it ends. It reads what past
+tasks taught, takes the user's ask to one route, asks which backend prices the steps (a search
+aside), and hands over to the route's guide or skill, which owns every command. When the route is
+done, it writes down what this task taught. Where this skill and a guide or the code disagree, the
 guide and the code win: say so to the user.
 
 ## What Compass is
@@ -62,8 +63,8 @@ that.
 ## Step 0. Read
 
 On the head of `origin/feature/atomcompass_new`, before showing the user anything, read
-whole the documents the route's row names under **Reads first**, then follow its guide or
-skill.
+whole the lessons ([below](#lessons-read-before-the-route-written-after-it)) and the documents the
+route's row names under **Reads first**, then follow its guide or skill.
 
 ## Routes
 
@@ -75,6 +76,7 @@ skill.
 | how far a simulation is from a real run | 4. sim vs real | one real run: `scripts/compass/one_real.py`'s docstring and [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md); two or more: [README.md, `python -m compass.tools.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-compasstoolsvalidate) and [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) step 6 |
 | the user's own ATOM tree, whose ATOM digest is not the head's | 5. own tree, laws only | [PD_CONFIG_SEARCH.md, Simulating your own ATOM tree](../../../scripts/compass/PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree) |
 | what one or a few changed settings would do to a deployment (an ATOM argument or variable, a router threshold, the workload, or one of Compass's own assumptions), which settings matter for it, or what a change costs in Compass | 6. a what-if | the [`compass-whatif`](../compass-whatif/SKILL.md) skill, under any backend |
+| what limits a P/D deployment, where a request's time goes, or which configuration to try next | 7. what limits it | the help of `python -m compass.tools.report.bottleneck` |
 
 An ask that fits two rows, such as one case the user then wants searched, takes them in
 turn; ask which comes first.
@@ -130,6 +132,46 @@ calibration, or refused, proved with `compass run --check` on each side. One of 
 assumptions (`--host-skip`, `--host-additive`, `--kv-blocks-factor`, `--device-time-factor`) has no
 tier: it runs on the baseline's inputs as a what-if run, which every grader refuses. Many P/D
 ratios or layouts are route 2's search.
+
+### 7. What limits a deployment
+
+`python -m compass.tools.report.bottleneck OUT` reads one finished simulated P/D run and starts
+nothing. Without such a run, route 1 comes first. Ask the user for their TTFT and interactivity
+limits and give them as `--slo`; with a real run of the same configuration, add `--against REAL`,
+which shows in which part of a turn the two differ.
+
+- Report its lines as printed. Its limits are ordered by the throughput they cost: where the run
+  misses a TTFT limit, lead with the parts before the first token and with the neighbours that could
+  meet it. Where the part that limits the run names a switch, route 6 tests it.
+- Where the requests that load stored KV do most of the waiting for the prefill, the wait may be the
+  loads', not the cards'. `--device-time-factor prefill=0.8` tells them apart: the wait should fall
+  clearly where it is for the cards, and hardly where it is for the loads.
+- A neighbour it does not rule out is a candidate, not a recommendation: simulate it, as route 2's
+  [Candidates from the bottleneck](../compass-advice/SKILL.md#candidates-from-the-bottleneck) says,
+  before any real run. Of two candidates, take first the one the run's own calibration serves: one
+  instance more or fewer. Another number of stages may need GPUs for its own.
+
+## Lessons: read before the route, written after it
+
+Two files hold what past tasks taught that no guide says. [LESSONS.md](LESSONS.md) is this
+repository's, and public. The **notebook**, `~/.claude/compass/LESSONS.md`, is the user's own on this
+machine: it may hold what a public repository cannot, and it may not exist yet.
+
+1. **Before the route**, read both whole. Tell the user, in a line each, which lessons this ask meets
+   and what each one changes, and keep that list for the report. A lesson changes what you propose; it
+   answers no question of Rule 1 and gives no permission of Rule 2.
+2. **During it**, note each of these when it happens: a run thrown away, and why; a result that you,
+   the user or a reviewer corrected; a configuration better than the search's, and how it was found; a
+   setting or a refusal that no guide explains; a time or a size twice or half what you had told the user.
+3. **Before the final report**, write each one into the notebook, with the four fields of LESSONS.md,
+   its evidence and its date. This needs no question. Where an entry of the notebook already covers
+   it, correct that entry or add the new case to its **Why**; where one of LESSONS.md does, the
+   notebook's entry holds the new case and names that lesson. Then report which lessons the task used
+   and which it added; with none, say none.
+4. **From the notebook to LESSONS.md**: propose an entry when it holds beyond one deployment, its
+   evidence is open to this repository's readers, and it names nothing private. Show the user its
+   text. On their yes it goes in by a PR, never by an edit left in the clone. Where a guide, a skill
+   or a command can state the rule or check it, change that instead.
 
 ## Out of scope
 

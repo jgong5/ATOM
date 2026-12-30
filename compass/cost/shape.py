@@ -319,7 +319,9 @@ class BatchView:
     prefills at this step; False on one rank. `group_tail` says some rank of
     the group finishes a prompt's prefill at this step, which runs the decoder
     on that tail on every rank of the group, its MoE collectives being the
-    group's (DeepSeek-V4.1); False on one rank. `group_max_tokens` is the most
+    group's (DeepSeek-V4.1); False on one rank. `group_decodes` says some rank
+    decodes beside one that prefills, which runs that decoder on them all too;
+    False on one rank. `group_max_tokens` is the most
     tokens any rank of the group scheduled at this step, which ATOM picks the
     step's prefill token-graph bucket by (`ForwardMode._pad_to_token_graph`),
     never fewer than this rank's; None on one rank. `group_rows` is every
@@ -356,6 +358,15 @@ class BatchView:
     holds the head. The step roofline alone reads it.
     `logprobs` is the output logprobs the step computes, None where no request
     asks or the caller did not say. The step roofline alone reads it.
+    `checkpoint_offsets` is, for each midstep checkpoint the forward writes outside
+    its request's live state slot, that request's index in `requests` and its tokens
+    the forward runs before it; ``()`` with none or when the caller did not say. The
+    step roofline alone reads it.
+    `replayssm` is what a decode under ReplaySSM moves besides the records it writes:
+    the records its rows read back, and the rows that store their state; None on any
+    other step or when the caller did not say. The step roofline alone reads it.
+    `samples` says a request of the step draws its token at a temperature or asks for
+    its logprobs; False when the caller did not say. The step roofline alone reads it.
 
     What this does not do is make the collapsed form unreachable: one row is
     a legal batch, and a one-row batch is `tokens x history` by construction.
@@ -383,12 +394,16 @@ class BatchView:
     group_rows: tuple[int, ...] | None = None
     group_needs_eager: bool = False
     group_tail: bool = False
+    group_decodes: bool = False
     prefill_duty: float | None = None
     recurrent_state: tuple[int, int, int, int] | None = None
     skips_attention: bool = False
     graph_tokens: int | None = None
     lm_head_unpadded: bool = False
     logprobs: Logprobs | None = None
+    checkpoint_offsets: tuple[tuple[int, int], ...] = ()
+    replayssm: tuple[int, int] | None = None
+    samples: bool = False
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)

@@ -15,6 +15,9 @@ Qwen3-Next-80B-A3B's config is its Hugging Face checkpoint's
 attention and a dense MLP, which the roofline prices. Each is
 built at TP 4 on `tests/compass/machines/mi355x-node1.json`, in a process of
 its own, as `test_run_modules_mtp` builds its models.
+
+DeepSeek-V3's and GLM-5.2's MTP layer norms its two inputs in one launch, which
+embeds the token and quantizes for `eh_proj` too where ATOM's `forward` says.
 """
 
 import concurrent.futures
@@ -25,6 +28,8 @@ import subprocess
 import sys
 
 import pytest
+from test_backend_step_roofline_dsa import BUILD as WALK
+from test_backend_step_roofline_dsa import GLM53, MTP3, _stages
 from test_dp_step_max import prefill
 from test_run_modules_mtp import (
     BUILD,
@@ -55,6 +60,13 @@ from compass.pricing.roofline.step_roofline import UNCLASSIFIED, StepRooflineBac
 
 QWEN3_NEXT = HERE / "qwen3_next_80b_a3b_config.json"
 MIMO = HERE / "mimo_v2_flash_config.json"
+V3 = json.loads((HERE / "deepseek_v3_config.json").read_text())
+V3 = {k: v for k, v in V3.items() if k not in ("auto_map", "quantization_config")}
+FLASH = json.loads((HERE / "glm5_3_flash_config.json").read_text())
+FLASH["quantization_config"] = None
+#: `WALK`, after two walks of one build that must give the same rows.
+TWICE = "draft = drafter(config)\nassert walk(tree, draft) == walk(tree, draft)\nprint("
+TWICE = WALK.replace("print(", TWICE)
 MACHINE = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
 TP = 4
 #: Each build: its config, its edits, its drafts and its drafter's class.
@@ -128,6 +140,7 @@ def next_pass(rows, sampled: int, tokens: int = 0) -> float:
         *[elementwise(t * h)] * 5,  # the two pre-fc norms, the layer's two, the last
         gemm(t, h // TP, 2 * h) + allgather(TP, t * h * 2),  # fc, gathered
         gemm(t, 2 * q * d + 2 * kv * d, h),  # qkv_proj, its query gated
+        elementwise(t * q * d, reads=2),  # the sigmoid gate on the attention's output
         gemm(t, h, q * d) + allreduce(TP, t * h * 2),  # o_proj
         elementwise(t * rotary),  # rotary_emb, a quarter of the head
         *[elementwise(t * d)] * 2,  # q_norm, k_norm
@@ -168,7 +181,7 @@ def mimo_window(rows) -> Work:
 def mimo_pass(rows, sampled: int) -> float:
     """One pass of MiMo-V2-Flash's MTP layer over `rows` at TP 4, module by
     module from its config, its LM head on `sampled` rows: each module's
-    kernel bound, then its collective. Its fp8 linears read fp8 activations;
+    kernel bound, then its collective. Its fp8 linears quantize their own input;
     `eh_proj` and `o_proj`, which the checkpoint holds unscaled, run bf16."""
     hf = json.loads(MIMO.read_text())
     h, d = hf["hidden_size"], hf["swa_head_dim"]
@@ -176,18 +189,22 @@ def mimo_pass(rows, sampled: int) -> float:
     inter, v = hf["intermediate_size"] // TP, hf["swa_v_head_dim"]
     rotary = int(d * hf["partial_rotary_factor"])
     t = sum_tokens(rows)
+
+    def fp8(n, k):  # the input read in bf16 by a launch of its own: a byte more
+        return gemm(t, n, k, "fp8", "fp8") + Work({}, t * k, launches=1)
+
     works = [
         elementwise(t * h) + allreduce(TP, t * h * 2),  # embed_tokens
         *[elementwise(t * h)] * 5,  # enorm, hnorm, the block's two, final
         gemm(t, h, 2 * h),  # eh_proj over the embedding and the hidden state
-        gemm(t, (q + kv) * d + kv * v, h, "fp8", "fp8"),  # qkv_proj
+        fp8((q + kv) * d + kv * v, h),  # qkv_proj
         elementwise(t * rotary),  # rotary_emb, a third of the head
         mimo_window(rows),
         Work({}, t * 2 * kv * d * 4),  # K and V, written in bf16
         gemm(t, h, q * v) + allreduce(TP, t * h * 2),  # o_proj
-        gemm(t, 2 * inter, h, "fp8", "fp8"),  # gate_up_proj
+        fp8(2 * inter, h),  # gate_up_proj
         elementwise(t * inter, reads=2),  # SiluAndMul
-        gemm(t, h, inter, "fp8", "fp8") + allreduce(TP, t * h * 2),  # down_proj
+        fp8(h, inter) + allreduce(TP, t * h * 2),  # down_proj
     ]
     if sampled:
         vocab = hf["vocab_size"] // TP
@@ -212,8 +229,11 @@ def test_each_drafter_is_built_and_walked_its_passes_one_a_draft_token(built, na
 def test_qwen3_next_classifies_every_module_and_gathers_its_fc(built):
     modules = built["qwen3-next-mtp2"]["modules"]
     fc = next(m for m in modules if m.name == "drafter.model.fc")
+    lookups = [m.name for m in modules if m.kind == "embedding" and not m.passes]
 
     assert [m.name for m in modules if m.kind == UNCLASSIFIED] == []
+    # Its root holds the model's embedding again, looked up once.
+    assert lookups == ["model.embed_tokens"]
     assert (fc.dims, fc.ranks, fc.gathers) == ((2048 // TP, 2 * 2048), TP, True)
 
 
@@ -246,6 +266,28 @@ def test_a_qwen3_next_mtp2_decode_is_priced_with_its_draft_by_hand(built):
     )
     assert all(t.startswith("draft roofline.") for t in terms)
     assert cost.draft_seconds == pytest.approx(hand, rel=1e-12)
+
+
+def test_a_qwen3_next_prefill_is_charged_each_checkpoint_image_it_writes(built):
+    """The named result: Qwen3-Next-80B-A3B at TP 4 on MI355X, 8192 tokens over
+    100k. Each GDN layer copies an image, wherever in the row it ends, in one
+    launch: its state and the convolution's window of three tokens, in bf16.
+    Before, no image was charged."""
+    layers = json.loads(QWEN3_NEXT.read_text())["num_hidden_layers"] * 3 // 4
+
+    def priced(*saves):
+        rows = (RequestShape(8192, 108_192, False),)
+        view = BatchView(rows, produces_output=True, checkpoint_offsets=saves)
+        cost = built["qwen3-next-mtp2"]["installed"].price(view)
+        return {t.name: t.seconds for t in cost.terms}
+
+    plain = priced()
+    image = (8 * 128 * 128 + 3 * (2 * 4 * 128 + 8 * 128)) * 2
+    assert "roofline.image_copy" not in plain
+    for saves in ((0, 4096),), ((0, 8192),), ((0, 4096), (0, 8192)):
+        copied = layers * serial(Work({}, 2 * len(saves) * image), MACHINE)
+        found = {**plain, "roofline.image_copy": copied}
+        assert priced(*saves) == pytest.approx(found, rel=1e-12)
 
 
 def test_a_middle_chunk_runs_the_first_qwen3_next_pass_alone_and_no_head(built):
@@ -288,4 +330,42 @@ def test_mimo_v2_s_windowed_mtp_block_is_priced_over_its_window(built):
         + ", ".join(f"{n} {s * 1e6:.2f} us" for n, s in sorted(terms.items()))
     )
     assert terms["draft roofline.attention"] == pytest.approx(window_s, rel=1e-12)
+    assert cost.draft_seconds == pytest.approx(hand, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "config, quant, ranks, launches",
+    [
+        (GLM53, "ptpc_fp8", 1, ["prologue", "eh_proj"]),
+        (GLM53, "per_block_fp8", 1, ["prologue", "eh_proj", "embed_tokens"]),
+        # A sharded embedding is all-reduced before the norms read it.
+        (V3, "ptpc_fp8", TP, ["prologue", "eh_proj", "embed_tokens"]),
+        # Its draft's own is whole, and gives way to its target's sharded one.
+        (FLASH, "ptpc_fp8", TP, ["prologue", "eh_proj", "embed_tokens"]),
+    ],
+    ids=["glm52-token", "glm52-block", "v3-token", "glm53flash-token"],
+)
+def test_a_deepseek_mtp_pass_embeds_norms_and_quantizes_as_its_forward_does(
+    config, quant, ranks, launches
+):
+    """GLM-5.2 and DeepSeek-V3 cut to 8 target layers and GLM-5.3-Flash as its
+    config cuts it, fp8 online, MTP 3 at TP 4, walked twice to the same rows:
+    each pass through `eh_proj` by hand, on a decode of 1 at 1024 tokens."""
+    config = config | {"num_hidden_layers": 8}
+    online = {"global_quant_config": quant, "exclude_layer": ["lm_head", "*.mlp.gate"]}
+    args = [*MTP3, "-tp", str(TP), "--online_quant_config", json.dumps(online)]
+    (walked,) = _stages(TWICE, {"model": config}, args)
+    names = "embed_tokens", "enorm", "hnorm", "prologue", "eh_proj"
+    held = [m for m in walked if m.passes and m.name.split(".")[-1] in names]
+    assert [m.name.split(".")[-1] for m in held] == launches
+
+    h = config.get("text_config", config)["hidden_size"]
+    project = gemm(1, h, 2 * h, "fp8", "fp8")
+    works = [Work({}, 2 * h * 3), project]  # read in bf16 and written in fp8
+    if "embed_tokens" in launches:
+        project += Work({}, 2 * h, launches=1)  # its input read in bf16
+        works = [elementwise(h) + allreduce(ranks, h * 2), elementwise(2 * h), project]
+    step = BatchView((RequestShape(1, 1024, True),), produces_output=True)
+    cost = StepRooflineBackend(MACHINE, held).price(step)
+    hand = 3 * sum(serial(w, MACHINE) for w in works)
     assert cost.draft_seconds == pytest.approx(hand, rel=1e-12)

@@ -755,6 +755,82 @@ def test_a_real_runner_records_the_batch_it_was_handed_and_times_its_forward(
     assert json.loads(capsys.readouterr().out) == json.loads(json.dumps(report))
 
 
+def test_a_replaying_decode_states_one_count_priced_recorded_and_on_a_real_run(
+    tmp_path, monkeypatch
+):
+    """Each decode accepts its three drafts, which the scheduler that built the
+    next batch has not seen: a request's records run 0, 4, 8, 12, and from none
+    once 12 stored its state."""
+    replay = {"replayssm": True, "replayssm_cache_len": 16}
+    builder = SimpleNamespace(**vars(GRAPHABLE), **replay, replayssm_max_query_len=4)
+    monkeypatch.setitem(globals(), "GRAPHABLE", builder)
+    price, forward, steps, viewed = StepStubBackend.price, _Runner.forward, [], []
+
+    def priced(self, step):
+        viewed.append(step.replayssm)
+        return price(self, step)
+
+    def drafted(self, batch):
+        self._token_stream.rates, built = [1.0] * 3, batch.num_bonus.copy()
+        reply = forward(self, batch)
+        steps.append((batch, built, batch.num_bonus.copy()))
+        return reply
+
+    monkeypatch.setattr(StepStubBackend, "price", priced)
+    monkeypatch.setattr(_Runner, "forward", drafted)
+    monkeypatch.setattr(overrides, "_group_step_seconds", GROUP_STEP_SECONDS)
+    mtp = SimpleNamespace(method="mtp", num_speculative_tokens=3)
+    mtp.use_dspark = lambda: False
+    (tmp_path / "config.json").write_text("{}")
+    spec = {"speculative_config": mtp, "model": str(tmp_path)}
+    _drive(tmp_path / "simulated", monkeypatch, {0: [0]}, max_tokens=26, **spec)
+
+    real, runner = StepRecord(tmp_path / "real", 0), _Runner(_config(**spec))
+    runner.step_clock_ns = time.monotonic_ns
+    runner.step_stamps = lambda: ({}, lambda _: {})
+    for batch, built, settled in steps:
+        batch.num_bonus[:] = built  # until the forward takes the last verdict
+        real.add(batch, runner, lambda b, s=settled: np.copyto(b.num_bonus, s))
+    real.write()
+
+    held = [[n, int(n > 8)] for n in (0, 4, 8, 12, 4, 8, 12)]
+    for record in ("simulated", "real"):
+        recorded = [step.get("replayssm") for step in read(tmp_path / record)[0]]
+        decodes = [totals for totals in recorded if totals]
+        assert len(decodes) >= 6 and decodes == held[: len(decodes)]
+        assert [totals and list(totals) for totals in viewed] == recorded
+
+
+def test_a_replaying_decode_without_deferred_output_counts_its_last_verdict(
+    tmp_path, monkeypatch
+):
+    """The scheduler that built a batch has seen its last verdict, so the count
+    reads that one, not the one this step's own reply states."""
+    replay = {"replayssm": True, "replayssm_cache_len": 16}
+    builder = SimpleNamespace(**vars(GRAPHABLE), **replay, replayssm_max_query_len=4)
+    monkeypatch.setitem(globals(), "GRAPHABLE", builder)
+    monkeypatch.setattr("atom.model_engine.scheduler.defers_output", lambda *a: False)
+    forward, accepts = _Runner.forward, iter([3, 0, 2, 3, 1, 0])
+
+    def drafted(self, batch):
+        accepted = 0 if batch.total_seqs_num_prefill else next(accepts)
+        self._token_stream.deferred = False
+        self._token_stream.rates = [float(i < accepted) for i in range(3)]
+        return forward(self, batch)
+
+    monkeypatch.setattr(_Runner, "forward", drafted)
+    mtp = SimpleNamespace(method="mtp", num_speculative_tokens=3)
+    mtp.use_dspark = lambda: False
+    (tmp_path / "config.json").write_text("{}")
+    spec = {"speculative_config": mtp, "model": str(tmp_path)}
+    _drive(tmp_path / "steps", monkeypatch, {0: [0]}, max_tokens=16, **spec)
+
+    recorded = [step.get("replayssm") for step in read(tmp_path / "steps")[0]]
+    # Past 8 a row stores its state, and counts again from none.
+    held = [[0, 0], [4, 0], [5, 0], [8, 0], [12, 1], [2, 0]]
+    assert [totals for totals in recorded if totals] == held
+
+
 def test_a_dp2_real_runner_records_moe_rows_from_its_forwards_one_collective(
     tmp_path, monkeypatch, dp2  # noqa: F811
 ):

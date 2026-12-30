@@ -53,10 +53,10 @@ returns are detokenized on the event loop itself, each charged the term's
 `decode_stream` ([Output detokenization](#output-detokenization)). An engine core
 with prefix caching on hashes each prompt's blocks on its input thread, one prompt
 after another and beside its steps, and finds a request once that has taken the
-term's `block_hash` price, which holds for the block size of the entry's `key`; the
-hash's wait for the interpreter lock (GIL) the steps hold is not modelled, nor its delay
-of an abort vLLM hands a running step through `aborts_queue`. An empty input queue is an
-engine LP's idle point.
+term's `block_hash` price, which holds for the block size of the entry's `key`; an abort
+or a refusal behind that prompt waits for it too. The hash's wait for the interpreter
+lock (GIL) the steps hold is not modelled. An empty input queue is an engine LP's idle
+point.
 
 A TP worker's process holds no runtime. Every rank's worker
 (`runner.Worker`) builds the model on the meta device and reads no weight. It
@@ -88,8 +88,59 @@ on one row a request. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
 LongRoPE's rotary embedding costs a launch floor a kernel where vLLM runs
 eagerly or its compile backend is `eager`, else one, as read off the code Inductor
 generates for MiniCPM3-4B in the default and the stock (`mode` 1) compile mode.
-Each attention also costs the write of its KV cache. MiniCPM3's costs two launch floors
-more, for its pad of V and its output's cut: 7, with its copies of Q and K, where eager.
+Each attention also costs the write of its KV cache. MiniCPM3's costs two launches more,
+the pad of V and the cut of its output, each its bytes and at least a launch floor. Where
+Inductor gets the attention and the cache write in one graph, the pad is written twice:
+`mode` 1 or 2, or the default mode with `use_inductor_graph_partition` or with
+`splitting_ops` that name neither op. Empty `splitting_ops` turn the default
+`cudagraph_mode` into `FULL`, which the worker refuses, so set another with them. Where
+eager they cost 7 floors at least, with the bytes of the pad's fill and of the 4 copies of
+Q and K.
+Muse Glimmer's costs its output gate's product, and where eager its sigmoid.
+In `mode` 1 or 2 Inductor leaves vLLM's norm and rotary ops as calls, so it fuses nothing
+into them. There and where eager these cost at least a launch floor each:
+
+- Muse Glimmer's scaling of Q, and its copies of Q and K. A step of one row copies neither,
+  except in `mode` 2, where the code compiled for more rows serves it too.
+- InternLM2's copies of Q and K.
+- Mistral's scaling of Q, with a `llama_4_scaling` whose `beta` is not 0: 8 floors where
+  eager.
+- A Gemma norm's cast of its weight and the addition of 1, which are 2 floors where eager.
+- The scaling of K2 Horizon's Q and K after their norms, where a norm takes several groups.
+- A model's scaling of its embedding, unless compiled for one TP rank.
+- The additions a decoder layer runs over its hidden states outside its modules, as Muse
+  Glimmer's two and Granite's two. Where eager Granite's two scalings are launches too.
+
+InternLM2's costs a copy of V in every mode, written twice where MiniCPM3's pad is. Over
+several TP ranks it also costs an all-gather of Q, K and V and the copy that joins them
+by rank. With one KV head it costs none of these copies.
+Each norm of K2 Horizon over several groups costs three launch floors more: the addition
+of the residual, which the first norm has not, the fill of a weight of ones, and the
+scaling. In the default mode Inductor writes that sum twice, which is waste and not priced.
+Each norm of Q and K its `query_key_norm` turns on costs the fill, that scaling and a copy
+into heads. A step of one row makes no copy in `mode` 1 or where eager.
+MiniCPM costs the division of its last norm's output in every mode.
+A model scales its embedding, by a factor of 1 too, if it holds a `normalizer` (Gemma) or its
+config an `embedding_multiplier` (Granite, HyperCLOVAX) or a `scale_emb` (MiniCPM). AFMoE,
+Gemma 3n, Ricursive and HRM-Text scale it under other names, which is not priced. Nor is any
+other launch a model's own `forward` adds outside its layers.
+
+The step roofline charges a kernel its launch and its bytes once, not the loads and
+stores it splits the bytes into. These kernels take longer than their charge:
+
+| Kernel | Read, 1 row | Charged | Read, 8192 rows | Charged |
+|---|---|---|---|---|
+| KV cache write, MiniCPM3-4B | 8.4 us | 1.9 us | 974 us | 57 us |
+| KV cache write, Qwen3-8B | 4.9 us | 1.9 us | 268 us | 16 us |
+| MiniCPM3's pad of V | | | 54 us | 25 us |
+| MiniCPM3's cut of its output | | | 66 us | 20 us |
+
+They were read in a step of 4 layers with dummy weights, on one MI308X under vLLM 0.35.0
+in its default compile mode. The split accounts for the write at 8192 rows and for part of
+it at one; why the pad and the cut take longer is not known. Computed over all the layers,
+not read, the price of an 8192-token prefill leaves out 57 ms for the write and 4.7 ms for
+the pad and the cut on MiniCPM3-4B, priced at 370 ms, and 9 ms on Qwen3-8B, priced at
+507 ms. The two fitted laws take no roofline, so they do not have this gap.
 
 The worker serves one pipeline stage with no drafter, priced by the step roofline
 or by [two fitted laws](#step-law-and-host-law), one instance or a prefill and a
@@ -99,12 +150,16 @@ measured on another deployment, named by the fields that differ, a run file pric
 by any other backend, a run file that marks refused steps
 (`on_refusal` other than `abort`), a model vLLM raises a `RuntimeError` building, as
 where it asks for a GPU, named by its architectures with vLLM's message, and a model
-with a layer the step roofline does not match, named by its class. It also refuses
+with a layer the step roofline does not match, named by its class. On a gfx1250 it refuses
+`ROCM_ATTN`, vLLM's default, and `FLASH_ATTN` (`ROCM_AITER_FA`), where a layer would decode
+by the kernel each lacks there. It also refuses
 each setting the memory readings' key does and, on a run priced by the step roofline, by
 name, each environment variable of
 vLLM's `envs.compile_factors()` that is off its default or that vLLM cannot parse, as
 `VLLM_ROCM_USE_AITER=1`, `VLLM_DISABLED_KERNELS` and `VLLM_BATCH_INVARIANT=1`, which
-switch kernels.
+switch kernels, and each HIP or HSA variable that is not as vLLM's ROCm image has it, as
+`HIP_LAUNCH_BLOCKING=1`: only the names `FAMILIES` of `compass/engines/__init__.py` covers
+are checked, but for those its `IDLE_ENV` lists.
 `STEP_IDLE_ENV` of `memory.py` lists those that leave a step's time alone and pass, each
 with its reason, `VLLM_PLUGINS` among them; a real start keeps every variable. The
 API server refuses `VLLM_USE_RUST_FRONTEND` on and `--grpc` (each replaces the Python
@@ -130,9 +185,6 @@ rank's own error reads `engine member TP rank 1 ended the run: ...`, and the fir
 stands. The authority's last error holds the same text, and the server's log the
 traceback. A server that ends without an error leaves `<LP> closed its connection`.
 
-A request vLLM refuses on an engine core's input thread gets vLLM's error reply, but at the
-end of a running step, where a real engine core sends it at once.
-
 The logprobs of an output are stand-ins, as its tokens are: each token has logprob 0.0 and
 rank 1, and a list of top tokens holds no other, however many the request asks for.
 
@@ -156,37 +208,36 @@ HTTP 400, and the server keeps serving. So is a request to `/generative_scoring`
 
 With both laws the run takes no step roofline. `step_linear` is a step law of the
 mixed form (`compass/pricing/step/step_linear.py`) and gives a step's device seconds.
-It holds `operators`: the costs of an attention launch's work groups, a layer's matrix
-products' seconds at each row count, and those of all the products of a step at each
-request count, launched back to back, each timed alone on the card. The law prices a step
-with a prompt from the first two, by its requests, and fits the rest of the step from
-recorded ones. A step without one takes the last from a decode vector, one for up to 5
-requests and one for more. That vector's fitted terms are the step, its requests, and what
-bounds the one attention launch: the summed context, the busiest engine's, and the
-requests times the longest context, the work groups launched. A law that states no
-`operators` is refused, as is a step of more rows than they were timed at.
+It holds `operators`: the layers, one layer's matrix products' seconds at each row count,
+and those of all the products of a step without a prompt at each request count, launched
+back to back, each timed alone on the card. One of three vectors prices a step: `decode`
+one without a prompt, `prefill` one of prompts alone, and `prefill_ones` one where a prompt
+runs beside a request of one token. The law adds the products to that vector's fitted terms:
 
-The attention launches read KV cache tensors of over 2 GiB, as a serve's are. Triton
-compiles the loads from smaller ones another way, and the same launch then takes 3 to 8%
-less. Each is launched behind another kernel, as in a step: on an idle card it takes up to
-0.2 ms more, which `fit` would take out of the cost of a row. Over a step's 36 layers that
-is 5 to 7 ms on one MI308X and 2.5 to 3.6 ms on another. `attention_timed` states the
-cache's size and the kernel ahead; `fit` and a start refuse `operators` without it, which
-have to be timed again.
+| Column | What it counts over the step's requests |
+|---|---|
+| `step`, `rows` | 1, and the requests |
+| `tokens` | A prompt step's query tokens |
+| `context`, `graph_padding` | A decode step's summed context, and its requests times the longest, less that |
+| `slot` | A decode step's contexts, by `slot(k)` |
+| `query_square`, `query_cached`, `history` | A prompt step's query tokens squared, those times the cached ones, and the cached ones, each by `slot(k)`, with the requests in order of query tokens, as vLLM runs them |
+| `ones_context` | The cached tokens of the requests of one token beside a prompt, which weigh 0 in the three above |
 
-A cached tile has one cost, whether or not a die's cache holds it. Fitted on one MI308X's
-launches, nine in ten are priced within 4%. Farthest are 16 prompts of 128 tokens with
-1,024 cached each, 5% dear. Requests that share cached blocks were timed in one launch,
-16 prompts of 128 tokens with 1,536 cached each, every fourth reading the same ones: 7%
-dear. One row of one token alone is priced 2 us dear, 13.8 for 11.3, but no step takes
-that price: a step without a prompt takes its seconds from the decode vector.
+`slot(k)` says how unevenly the weights fall on every k-th request: with g the greatest
+common divisor of the requests and k, it is g times the largest sum over requests g apart.
+At `k` = 1 it is the plain sum. `fit` picks `k` by the recorded steps alone, once for
+decodes and once for both prompt vectors: it prices each recording by the others and takes
+the smallest `k` within a point of the least error at p90. `slots` in the law states each
+candidate's error. One recording alone, or two of under 100 such steps, gives `k` = 1, and
+`slots` says why. A `k` holds for the card and model it was recorded on.
 
-One layer's products timed alone hold the gaps between their launches, about 2 ms a
-step, and under 5 rows a slower kernel than vLLM's function picks: 10 ms against 4 for a
-step of one row. So a decode step's are timed whole. A step with a prompt has too many row
-counts for that. At its thousands of rows the two ways agree within 1%, and the 2 ms are
-the same at any count, so the fit takes them out of the seconds of a step or of a row, by
-the steps it is given.
+A law fitted before these columns is refused, as is one that states no `operators`, and a
+step of more rows than they were timed at.
+
+Each launch waits behind kernels that only read, so its products follow one another as in a
+serve. Under 5 rows torch's `linear`, which times a layer's, picks a slower kernel than
+vLLM's function: 7.5 ms against 4.0 for a step of one row. So a decode step's are timed
+whole. A step with a prompt has too many row counts for that.
 
 The three runs that make the laws, in the image they are for:
 
@@ -195,20 +246,19 @@ The three runs that make the laws, in the image they are for:
     python -m compass.engines.vllm.fit DIR ... --operators FILE --out LAWS
 
 The recorded serve's request count, longest and mean context must vary apart: steps of
-several request counts to 5 and past it, one or two requests with a long context among
-short ones, at more than one place in the batch, and all of one length. It must also reach
-the simulated serve's request counts and contexts, or that serve's steps are extrapolated.
+several request counts, one or two requests with a long context among short ones, at more
+than one place in the batch, and all of one length; and prompts of unequal length in one
+step. It must also reach the simulated serve's request counts and contexts, or that serve's
+steps are extrapolated. Record two such serves, for `fit` to pick `k` by.
 
 `fit` prints, under `vif`, how far the other columns already hold each fitted column of a
-decode vector: 1 where they say nothing of it, 1e15 or more where they give it exactly. It
-refuses none. Two serves recorded as above gave `context`, `engine_context` and
-`launched_context` 1.5 to 32. In the hundreds, these columns take each other's cost, so the
-law can be far off on another load: record more steps of the vector's own request counts,
-some with one long context among short ones, some of one length. Up to 5 requests, 3 and 5
-must be among the counts: at 1, 2 and 4, `engine_context` is about `launched_context`
-whatever the contexts. `rows` does not tell a bad serve: up to 5 requests it was 204 and 632
-on these two, as the products' seconds rise with the requests. A column that never varied
-has no factor, and is under `equal` in the vector's `hull`.
+vector: 1 where they say nothing of it, 1e15 or more where they give it exactly. It
+refuses none. In the hundreds, these columns take each other's cost, so the law can be far
+off on another load: record more steps of that vector, some with one long context among
+short ones, some of one length. Where every step's request count divides `k`, `slot` is
+`context` and `graph_padding` together, whatever the contexts. A column that never varied
+has no factor, and is under `equal` in the vector's `hull`. `fit` prints that hull's kind
+too: `exact`, or `pairwise`, a looser one, where the vector's columns were not all apart.
 
 `host.laws` gives its host seconds, each a coefficient on the step, its tokens and its
 requests: `E` before the launch, `W_launch` over it, `W_post` from when the engine core
@@ -234,9 +284,6 @@ once, with `W_post`, which has two limits:
   engine core spends some of it while the device still runs: up to 0.06 ms too much. The 40
   such steps of those serves, all prefills, do not show it: from the end of the wait to the
   update they took 0.05 to 0.14 ms, the mean of each serve, and one of them 0.75 ms.
-
-It does not bring a run within the 10% bar on TPOT p90, which is not met:
-[#6315](https://github.com/jgong5/ATOM/issues/6315) records these spans and owns closing it.
 
 `vllm_image` is the digest of the image the simulated serve runs in. Once the model is
 built the worker compares it, and the rest of the start, with each law's key
@@ -321,17 +368,20 @@ A setting a later vLLM adds is refused until it is listed. With
 loader for, `gguf` for example, refused either way.
 
 The key also states each environment variable of vLLM's `envs.compile_factors()` that is
-off its default, so readings taken with one, `VLLM_ROCM_USE_AITER=1` for example, are
-refused by that name for a start without it.
-`IDLE_ENV` of `memory.py` lists those that leave the profile alone, each with its reason.
-A variable it does not list is stated, `VLLM_PLUGINS` too: measure with the value the
+off its default, and each HIP or HSA one off the image's value whose name `FAMILIES` of
+`compass/engines/__init__.py` covers, so readings taken with one, `VLLM_ROCM_USE_AITER=1`
+for example, are refused by that name for a start without it. `IDLE_ENV` of `memory.py`
+lists vLLM's that leave the profile alone, each with its reason, and `IDLE_ENV` of
+`compass/engines/__init__.py` lists HIP's and HSA's.
+A variable neither lists is stated, `VLLM_PLUGINS` too: measure with the value the
 run serves with. So is one off its default that sizes what torch's allocator or RCCL
 holds on the device, or chooses RCCL's connections, set in the environment or in a
 configuration file of RCCL's: `SIZING` of `compass/cost/measure.py`. No other variable
 is checked. RCCL's are stated only of an engine that connects ranks: not at TP1, `-dp 2`
 of a dense model included. Take again any readings taken with one of `SIZING` set that
 their key does not name, as keys did not at first, and those of one rank whose key names
-one of RCCL's.
+one of RCCL's. Take again, too, any readings taken with a variable of HIP or HSA off the
+image's value that a key states and theirs does not name, as keys did not at first.
 
 The key holds the digest of the model's `config.json`, the widths, vLLM's dtype, length,
 batch and block settings and attention backend, the device, its PTL state and the ROCm,
@@ -359,7 +409,8 @@ through
     jq '.rope_scaling = {"rope_type":"yarn","factor":8.0,"original_max_position_embeddings":32768}'
 
 Its `tp1_mi455-b0.json` is for a run file on the machine of
-`tests/compass/machines/mi455-b0.json`, where no vLLM has started: MI308X's readings, `assumed`.
+`tests/compass/machines/mi455-b0.json`, where no vLLM has started: MI308X's readings, `assumed`,
+for a server with `--attention-backend ROCM_AITER_UNIFIED_ATTN`.
 
 ## Prefill-decode
 

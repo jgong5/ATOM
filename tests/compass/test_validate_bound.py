@@ -10,6 +10,7 @@ by tokens a second. A record or `measure ops` run whose engine file states
 other performance variables than the grading process's is refused, each named.
 """
 
+import dataclasses
 import json
 import math
 import os
@@ -242,6 +243,24 @@ def test_an_mtp_record_is_measured_by_its_target(tmp_path):
 
     assert (view.decode != (), measured) == (True, pytest.approx(0.4))
     assert refused == Refusal(bound.SOURCE, bound.UNSPLIT)
+
+
+def test_a_replaying_decode_s_view_holds_the_records_its_line_states(tmp_path):
+    record(tmp_path, [LINES[0], {**LINES[0], "replayssm": [24, 2]}])
+
+    (_, plain, _), (_, replaying, _) = bound.steps(tmp_path)
+
+    assert plain.replayssm is None
+    assert replaying == dataclasses.replace(plain, replayssm=(24, 2))
+
+
+def test_a_step_s_view_holds_the_kda_counts_its_line_states(tmp_path):
+    record(tmp_path, [LINES[1], {**LINES[1], "kda": [1, 2, 3, 4]}])
+
+    (_, plain, _), (_, counted, _) = bound.steps(tmp_path)
+
+    assert plain.recurrent_state is None
+    assert counted == dataclasses.replace(plain, recurrent_state=(1, 2, 3, 4))
 
 
 def _main(monkeypatch, tmp_path, records, tp=1, more=(), ep=1, document=ROOFLINE):
@@ -533,6 +552,15 @@ def _backends(monkeypatch, tmp_path, config, modules=STACK, lookup=graph, ep=1):
     )
     monkeypatch.setattr("compass.engines.atom.run._op_graphs", lambda *a, **kw: lookup)
     return bound.backends("m", 1, [], MACHINE, str(tmp_path), [])[2]
+
+
+def test_the_step_backend_charges_the_launches_a_module_counts(monkeypatch, tmp_path):
+    counted = Module("clamp", "launch", (), kernels=2)
+    step = _backends(monkeypatch, tmp_path, _config(), [counted])["step"]
+
+    floor = ROOFLINE["device"]["kernel_floor_s"]
+    priced = step.price(BatchView((RequestShape(1, 512, True),)))
+    assert priced.seconds == pytest.approx(2 * floor)
 
 
 def drafted(*shape, draft=False):

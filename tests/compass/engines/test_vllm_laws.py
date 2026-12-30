@@ -11,6 +11,7 @@ import logging
 import re
 import sys
 from concurrent.futures import Future
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock
 
@@ -27,37 +28,33 @@ from compass.cost.spec.machine import MachineSpec
 from compass.engines.vllm import laws, plugin, project
 from compass.pricing import StepLinearBackend, StepLinearLaw
 from compass.pricing.step import serve_laws
-from compass.pricing.step.step_linear import EAGER_DECODE, Operators, hull_axes
+from compass.pricing.step.step_linear import BY_TOKENS, ENGINE_COLUMNS, hull_axes
 
 
-def _vector(**coefficients):
+def _vector(key, order=(), **coefficients):
+    """The law's vector `key`, of 0 s but for `coefficients` and the products."""
+    coefficients = dict.fromkeys(ENGINE_COLUMNS[key], 0.0) | coefficients
     everywhere = [[0.0] * len(hull_axes(coefficients)) + [-1.0]]
-    return {
-        "coefficients": coefficients,
-        "hull": {"equal": {}, "facets": everywhere},
-        "long_context": False,
-    }
+    hull = {"equal": {}, "facets": everywhere}
+    given = {"coefficients": coefficients | {"products": 1}, "hull": hull, "slot": 1}
+    return given | dict(order)
 
 
-#: A prefill or mixed step takes 1 s, 10 ms a token, 5 ms of them the products', and
-#: 100 ms for each request of one token, which attention's one unit takes in turn; a
-#: decode step 0.5 s and 100 ms a row.
+#: A step of prompts takes 1 s, 10 ms a token, 5 ms of them the products', one with
+#: decode rows also 100 ms and 1 ms on each cached token of those; a decode step 0.5 s
+#: and 100 ms a row.
 DEVICE = {
     "provenance": "by hand",
     "operators": {
-        **dict.fromkeys(Operators.COUNTS, 1),
-        "attention_timed": Operators.TIMED,
-        "attention_s": dict.fromkeys(Operators.COSTS, 0.0) | {"returning_group": 0.1},
+        "layers": 1,
         "products_s": [0.005 * rows for rows in range(1, 101)],
         "step_products_s": [0.1, 0.1],
     },
-    "prefill": _vector(step=1.0, rows=0.005, attention=1, products=1),
-    "decode": {
-        "eager": _vector(
-            **dict.fromkeys(EAGER_DECODE, 0.0)
-            | {"step": 0.4, "rows": 0.1, "products": 1}
-        )
-    },
+    "prefill": _vector("prefill", {"order": BY_TOKENS}, step=1.0, tokens=0.005),
+    "prefill_ones": _vector(
+        "prefill_ones", {"order": BY_TOKENS}, step=1.0, tokens=0.005, ones_context=1e-3
+    ),
+    "decode": {"eager": _vector("eager", step=0.4, rows=0.1)},
 }
 #: Seconds on the step, its tokens and its rows.
 SEGMENTS = {
@@ -184,6 +181,34 @@ def test_a_step_reads_kv_at_its_launch(monkeypatch, ordered, charged):
     assert core.charged[1] == pytest.approx(charged)
 
 
+def test_the_split_reads_a_step_an_arrival_cuts_in_two_as_a_whole_one(
+    monkeypatch, tmp_path
+):
+    scripts = Path(__file__).resolve().parents[3] / "scripts/compass/acceptance"
+    monkeypatch.syspath_prepend(scripts)
+    from vllm_laws import simulated
+
+    (tmp_path / "step_linear.json").write_text(json.dumps(DEVICE))
+    (tmp_path / "host.json").write_text(json.dumps({"laws": SEGMENTS}))
+    batches = ('[["a", 100, 0]]', '[["a", 1, 100]]')
+    log = "".join(f"compass step batch: {batch}\n" for batch in batches)
+    (tmp_path / "server.log").write_text(log)
+    # The request arrives at 1 s. Each step's launch ends, then its device seconds
+    # where they last longer, and its output is handed over.
+    arrives, launch, *rest = (0, 1), (1, 1.65), (1.65, 3.22), (3.22, 3.28), (3.28, 4)
+
+    def read(*launch):
+        rows = [(*move, "TAR") for move in (arrives, *rest, (4, 4.03))]
+        rows[1:1] = launch
+        table = "".join(f"engine {now} {to} {event}\n" for now, to, event in rows)
+        (tmp_path / "step_table.txt").write_text(table)
+        return simulated(tmp_path, tmp_path)
+
+    whole = read((*launch, "TAR"))
+    assert whole == [pytest.approx({(0, 100): 2.0, (100, 1): 0.7})]
+    assert read((1, 1.3, "ARRIVAL"), (1.3, 1.65, "TAR")) == whole
+
+
 def test_a_step_kind_the_host_laws_do_not_price_ends_the_run():
     with pytest.raises(ValueError, match="host laws price no decode step"):
         plugin._host_seconds({"prefill": SEGMENTS["prefill"]}, DECODE)
@@ -232,7 +257,7 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
     for the host CPU, changed by `change`."""
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
     monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: MODEL)
-    monkeypatch.setattr(runner.walk, "walk", lambda model, gfx1250: [])
+    monkeypatch.setattr(runner.walk, "walk", lambda model, whole, calls, once: [])
     # The stand-in of the vLLM output it derives from has no fields.
     monkeypatch.setattr(runner, "Priced", MagicMock())
 
@@ -292,6 +317,33 @@ def test_the_worker_refuses_laws_of_another_start(load, where, value, message):
         run[last] = value
 
     with pytest.raises(ValueError, match=message):
+        load(change)
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("HIP_LAUNCH_BLOCKING", "1"),
+        ("AMD_SERIALIZE_KERNEL", "3"),
+        ("HSA_ENABLE_SDMA", "0"),
+        ("HIP_FORCE_DEV_KERNARG", None),
+        ("DISABLE_DEFERRED_ALLOC", "1"),
+        ("REMOTE_ALLOC", "1"),
+        ("HIPRTC_COMPILE_OPTIONS_APPEND", "-O1"),
+        ("OPENCL_USE_NC_MEMORY_POLICY", "1"),
+        ("LOADER_ENABLE_TRAMPOLINE", "1"),
+        ("LOADER_OPTIONS_APPEND", "-substitute=0=a.co"),
+    ],
+)
+def test_laws_of_a_start_with_another_hip_variable_are_refused(
+    load, monkeypatch, name, value
+):
+    monkeypatch.setenv("HIP_FORCE_DEV_KERNARG", "1")
+
+    def change(run):  # the laws are of the start without it
+        monkeypatch.setenv(name, value) if value else monkeypatch.delenv(name)
+
+    with pytest.raises(ValueError, match=f"vllm_key is another engine's: {name} None"):
         load(change)
 
 
@@ -404,9 +456,9 @@ def test_the_worker_logs_a_step_outside_its_laws_range_once(load, caplog):
 @pytest.mark.parametrize(
     "law, so, error, message",
     [
-        ("decode", DECODE, CostRefused, "no decode vector for rung eager"),
-        ("prefill", PREFILL, CostRefused, "no prefill vector"),
-        ("prefill", MIXED, ValueError, "step_linear has no prefill vector over decode"),
+        ("decode", DECODE, CostRefused, "no decode vector under eager"),
+        ("prefill", PREFILL, CostRefused, "no prefill vector under prefill"),
+        ("prefill_ones", MIXED, CostRefused, "no prefill vector under prefill_ones"),
     ],
 )
 def test_a_step_kind_the_step_law_has_no_vector_for_ends_the_run(
@@ -414,8 +466,7 @@ def test_a_step_kind_the_step_law_has_no_vector_for_ends_the_run(
 ):
     def change(run):
         if law == "decode":
-            decode = run["step_linear"]["decode"]
-            decode["eager_wide"] = decode.pop("eager")
+            del run["step_linear"]["decode"]["eager"]
         else:
             del run["step_linear"][law]
 

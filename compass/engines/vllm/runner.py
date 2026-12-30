@@ -43,6 +43,7 @@ from vllm.v1.worker.gpu_worker import init_worker_distributed_environment
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 import compass.pricing  # noqa: F401  (registers the backends build_backend reads)
+from compass import engines
 from compass.core import runfile
 from compass.cost.artifacts import Kind, machine_platform
 from compass.cost.deployment import Deployment
@@ -61,6 +62,9 @@ logger = logging.getLogger("compass")
 #: The kernel module vLLM's attention backend imports where a KV connector is
 #: configured. Its import reads the device.
 UNIFIED_ATTENTION = "aiter.ops.triton.unified_attention"
+
+#: The two ops that read K and V. A graph cut at either holds one reader at most.
+KV_READERS = {"vllm::unified_attention_with_output", "vllm::unified_kv_cache_update"}
 
 
 @dataclass(slots=True)
@@ -101,12 +105,10 @@ def refuse_unsimulated(vllm_config, run) -> None:
     # First: vLLM sets variables itself from a setting, as for a quantized checkpoint.
     memory.settings(vllm_config)
     # The laws' keys state these variables.
-    if not priced and (switched := memory.environment(memory.STEP_IDLE_ENV)):
-        raise ValueError(
-            f"{', '.join(switched)}: set off vLLM's default, which may change the "
-            "kernels a step runs or its time, and the vLLM worker prices vLLM's "
-            "default alone; start vLLM without it"
-        )
+    if not priced:
+        moved = dict.fromkeys(memory.environment(memory.STEP_IDLE_ENV))
+        moved |= engines.environment(memory.IMAGE_ENV)
+        engines.refuse_environment("vLLM", moved)
 
 
 def refuse_unfitted(run, vllm_config, widths, model) -> None:
@@ -168,7 +170,23 @@ class Worker(WorkerBase):
                     + ", ".join(self.model_config.architectures)
                     + f" on the simulated worker ({err}); the vLLM worker refuses the run"
                 ) from err
-        modules = walk.walk(self.model, "gfx1250" in self.machine.value("device.arch"))
+        cc = self.vllm_config.compilation_config
+        compiled = has_compiled_submodule(self.model)
+        # In stock mode vLLM compiles the whole model, and no submodule says so.
+        stock = cc.mode == CompilationMode.STOCK_TORCH_COMPILE
+        # What compiles nothing runs op by op, as the graph `eager` traces does.
+        compiler = cc.backend if compiled or stock else "eager"
+        # Only the default mode's backend cuts the graph it hands Inductor, unless it
+        # leaves the cut to Inductor, which makes it once the kernels are formed.
+        whole = compiler == "inductor" and (
+            cc.mode != CompilationMode.VLLM_COMPILE
+            or cc.use_inductor_graph_partition
+            or KV_READERS.isdisjoint(cc.splitting_ops)
+        )
+        # And only it lowers vLLM's norm and rotary ops to ones Inductor fuses into.
+        calls = whole and cc.mode != CompilationMode.VLLM_COMPILE
+        once = compiler == "inductor" and not stock
+        modules = walk.walk(self.model, whole, calls, once)
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
             raise ValueError(
@@ -176,13 +194,38 @@ class Worker(WorkerBase):
                 + ", ".join(unmatched)
                 + "; the vLLM worker refuses the run"
             )
+        # Its module reads the GPU's arch as it loads, which only a run stands in for.
+        from vllm.platforms.rocm import use_rocm_custom_paged_attention
+
+        gfx1250 = "gfx1250" in self.machine.value("device.arch")
+        for m in (m for m in modules if m.kind == "attention"):
+            # ROCM_ATTN's native decode and aiter's paged one know no cache named
+            # bfloat16. On a gfx1250 the first traps and the second is not built. Other
+            # kernels decode the layers that take neither. A block size nobody gave
+            # becomes ROCM_ATTN's 16 after the load.
+            layer = self.model.get_submodule(m.name)
+            name, (heads, kv_heads, size) = layer.get_attn_backend().get_name(), m.dims
+            cache = self.vllm_config.cache_config
+            block = cache.block_size if cache.user_specified_block_size else 16
+            kernel = (self.model_config.dtype, size, block, heads // kv_heads)
+            # The walk matches no sliding window, and the length is a batch's.
+            batch = {"max_seq_len": 0, "sliding_window": 0, "kv_cache_dtype": "auto"}
+            native = (name == "FLASH_ATTN" and not layer.has_sink) or (
+                name == "ROCM_ATTN"
+                and use_rocm_custom_paged_attention(*kernel, **batch)
+            )
+            if native and gfx1250:
+                raise ValueError(
+                    f"attention backend {name}: its decode has no kernel on a gfx1250; "
+                    "set --attention-backend ROCM_AITER_UNIFIED_ATTN or TRITON_ATTN"
+                )
+            if native and layer.kv_cache_dtype == "bfloat16":
+                raise ValueError(
+                    f"--kv-cache-dtype bfloat16: the decode of attention backend {name} "
+                    "does not take that name; set auto, which gives the same cache unless "
+                    "the checkpoint declares fp8"
+                )
         hidden = self.model_config.hf_text_config.hidden_size
-        cc = self.vllm_config.compilation_config
-        compiled = has_compiled_submodule(self.model)
-        # In stock mode vLLM compiles the whole model, and no submodule says so.
-        stock = cc.mode == CompilationMode.STOCK_TORCH_COMPILE
-        # What compiles nothing runs op by op, as the graph `eager` traces does.
-        compiler = cc.backend if compiled or stock else "eager"
         if compiler not in ("inductor", "eager"):
             raise ValueError(
                 f"--compilation-config backend {compiler}: the vLLM worker does not "
@@ -193,7 +236,7 @@ class Worker(WorkerBase):
             machine=self.machine,
             modules=modules,
             hidden=hidden,
-            eager=compiler == "eager",
+            fuses=compiler == "inductor",
         )
         self.backend = build_backend(self.run, deployment)
         # vLLM settles the mode as it builds the KV cache: a model it does not
