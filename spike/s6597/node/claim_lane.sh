@@ -82,9 +82,11 @@ while :; do
   TASK_SEED=$seed bash "$V/node/lane.sh" "$LANE" "$CPUS" "$SIBS" "$OTHER" "$OURS" "$L/task_$LANE.txt"; rc=$?
   if [ -s "$RES/$tag/post.json" ] || compgen -G "$RES/void/$tag.void*" > /dev/null; then
     python3 -B -I "$V/node/task_verdict.py" "$RES" "$tag" "$tree" timed "$H/results/timed" 2>&1 | while read -r l; do log "verdict $l"; done
-    r=${tag:0:10}r${tag:11:1}  # the repeat of this point, version and seed (ident.sh's), judged again now that this has run
-    [ -s "$H/results/ident/$r/post.json" ] &&
-      python3 -B -I "$V/node/task_verdict.py" "$H/results/ident" "$r" "$tree" repeat "$H/results/timed" "$RES" 2>&1 | while read -r l; do log "repeat verdict $l"; done
+    for k in r s; do  # the repeats of this point, version and seed (ident.sh's: r checked, s on the timed path), judged again now
+      r=${tag:0:10}$k${tag:11:1}
+      [ -s "$H/results/ident/$r/post.json" ] &&
+        python3 -B -I "$V/node/task_verdict.py" "$H/results/ident" "$r" "$tree" repeat "$H/results/timed" "$RES" 2>&1 | while read -r l; do log "repeat verdict $l"; done
+    done
   fi
   if [ -s "$RES/$tag/post.json" ]; then
     touch "$CL/$tag/done"; log "$tag done (lane rc $rc)"

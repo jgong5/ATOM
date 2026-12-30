@@ -16,7 +16,9 @@ for a repeat its server's comparison with the timed task.
 KIND repeat (untimed, COMPASS_KV_STOP_CHECK=1): the same identity block, the stop and note checks (RUNS, the node's
 runs_6597; where that is not there, as on the AAC login, the checks the last verdict file recorded are kept), and
 against the timed task of the same point, version and seed (OTHER_RES/HP_c<NNN>_<v><b>t<n>) on the engine steps, the
-client summary and the client records: REPEAT_SAME, REPEAT_DIFF, REPEAT_PENDING (no counted timed run yet) or FAILED;
+client summary and the client records: REPEAT_SAME, REPEAT_SAME_UNCHECKED (the same, but a check the run had did not
+reach its pass or was not read: NOT_REACHED / NOT_READ), REPEAT_DIFF, REPEAT_PENDING (no counted timed run yet) or
+FAILED (a check failed, or rc);
 the step table is listed beside them (same_as_timed.step_table), never a fail: a repeat under COMPASS_DRY_POLL_CHECK
 (#6223's check) passes no poll, so its authority's step table differs from the timed run's by design.
 A post that cannot be read (half copied) is logged and skipped; the others go on.
@@ -174,6 +176,10 @@ def one(d, tag, point, tree, kind, timed, other):
             }
             same = all(out["same_as_timed"][k] == "same" for k in ("steps", "summary", "records"))
             out["verdict"] = "REPEAT_SAME" if same else "REPEAT_DIFF"
+            # checked means every check the run had reads its pass: one not reached, or not read here, leaves it unchecked
+            states = [(out.get(k) or {}).get("state", "") for k in ("stop_check", "note_check", "dry_check", "proj_check")]
+            if same and any(x.endswith("NOT_REACHED") or x == "NOT_READ" for x in states):
+                out["verdict"] = "REPEAT_SAME_UNCHECKED"
         if (sc and "FAIL" in sc[0]) or (nc and "FAIL" in nc[0]) or any(
             "FAIL" in (out.get(k) or {}).get("state", "") for k in ("dry_check", "proj_check")
         ):
@@ -229,7 +235,7 @@ def main():
                 if (m := TASK.match(n)) and m.group(4) in ("t" if k == "t" else "rsk") and m.group(1) != "160"
             ):
                 m = TASK.match(tag)
-                v = {"a": "e", "b": "f"}[m.group(2)] if m.group(4) == "k" else m.group(2)  # k: the check trees
+                v = {"a": "e", "b": "f"}.get(m.group(2), m.group(2)) if m.group(4) == "k" else m.group(2)  # k: the check trees
                 task(res, tag, f"hpsn{v}{m.group(3)}", kind, timed, other)
         return
     res, tag, tree, kind, timed = (

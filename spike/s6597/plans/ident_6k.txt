@@ -1,0 +1,10 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: node/ident.sh's identity mode, batch 6's checked repeats: under
+# COMPASS_KV_STOP_CHECK=1, COMPASS_DRY_POLL_CHECK=1 (#6223's), COMPASS_KV_PROJ_CHECK=1 (d5 and d6's) and
+# COMPASS_PP_FLUSH_CHECK=1 (5a's): each raises on a difference. Each judged against the timed task of the same point,
+# version and seed (HP_c<NNN>_<v>6r1 -> HP_c<NNN>_<v>6t1) and the old snapshot. c16 and c64 (a then b), then one c120
+# server (version a, its c160 segment with it).
+1 ident c16 hpsna6 HP_c016_a6r1 3600 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_PROJ_CHECK=1 COMPASS_PP_FLUSH_CHECK=1
+2 ident c16 hpsnb6 HP_c016_b6r1 3600 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_PROJ_CHECK=1 COMPASS_PP_FLUSH_CHECK=1
+3 ident c64 hpsna6 HP_c064_a6r1 5400 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_PROJ_CHECK=1 COMPASS_PP_FLUSH_CHECK=1
+4 ident c64 hpsnb6 HP_c064_b6r1 5400 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_PROJ_CHECK=1 COMPASS_PP_FLUSH_CHECK=1
+5 ident c120 hpsna6 HP_c120_a6r1 21600 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_PROJ_CHECK=1 COMPASS_PP_FLUSH_CHECK=1

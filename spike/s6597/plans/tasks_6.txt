@@ -1,0 +1,19 @@
+# KIND POINT TREE TAG TIMEOUT_S [HP_SEED=N]: path A's batch 6, the formal table's timed tasks (drive.sh step tasks,
+# node/claim_lane.sh), one try each (TASK_TRIES=1 at launch), tasks_4.txt's order and timeouts: one point x one version a
+# line, claimed by the next free socket. Versions: hpsna6 = 1e47b85648 (1e44f23b56 + 5a 2c1a1d2139 + d5 + d6 + the
+# dry_sig fix; without #6233), hpsnb6 = cebf9e677c (the same + #6233). c160 is the first segment of c120's server,
+# posted as HP_c160_<suffix>. Tags HP_c<NNN>_<v>6t<seed>.
+timed c120 hpsna6 HP_c120_a6t1 16200
+timed c120 hpsnb6 HP_c120_b6t1 16200
+timed c256 hpsna6 HP_c256_a6t1 15840
+timed c256 hpsnb6 HP_c256_b6t1 15840
+timed c140 hpsna6 HP_c140_a6t1 7440
+timed c140 hpsnb6 HP_c140_b6t1 7440
+timed c128 hpsna6 HP_c128_a6t1 6240
+timed c128 hpsnb6 HP_c128_b6t1 6240
+timed c64 hpsna6 HP_c064_a6t1 3720
+timed c64 hpsnb6 HP_c064_b6t1 3720
+timed c16 hpsna6 HP_c016_a6t1 1680
+timed c16 hpsnb6 HP_c016_b6t1 1680
+timed c1 hpsna6 HP_c001_a6t1 1080
+timed c1 hpsnb6 HP_c001_b6t1 1080

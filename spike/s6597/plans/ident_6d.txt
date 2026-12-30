@@ -1,0 +1,5 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: batch 6's one-card untimed direction run, the c120 server on
+# hpsna6 (its c160 segment first), STOP_CHECK only, comparable with HP_c120_a5r1 and HP_c120_a2r1. It is ident_6s.txt's
+# first item, the same tag: claims are by tag, so it runs once, on whichever card takes it first, and counts as that
+# repeat too.
+1 ident c120 hpsna6 HP_c120_a6s1 21600 always COMPASS_KV_STOP_CHECK=1
