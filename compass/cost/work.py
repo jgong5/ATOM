@@ -580,7 +580,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "replay_launch":
         # A token graph's own, or a step's on which ATOM replays its decoder.
         graph = m.runs[1] and not m.runs[2]
-        if fused or split or (not view.graph_tokens if graph else view.decode):
+        if split or (not view.graph_tokens if graph else view.decode):
             return None
     if m.kind == "launch" and len(d) == 5:
         return _index_lists(m, view)
