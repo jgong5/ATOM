@@ -7,37 +7,19 @@ send workers' creation stay INFO. A finished copy's line is INFO on rank 0, as
 `Lanes` logs its copies, and DEBUG on every other rank. A line reads the same at
 either level."""
 
-import collections
 import logging
-import math
-import pickle
 import re
-from types import SimpleNamespace
 
-from compass.cost.kv_transfer import ServeModel
+from test_m31_kv_serve import FLAT, done_at, stage
+from test_m31_store import _shell
+
 from compass.engines.atom.kv import connector, mooncake_store, stage_stream
-from compass.engines.atom.kv.stage_stream import StageTimeline, StreamCopies
-from compass.engines.atom.kv.transfer import CallLaw, DeviceQueue, SendWorkers, Wire
 
 #: A float as ``%r`` writes it.
 F = r"-?\d+(?:\.\d+)?(?:e[-+]\d+)?"
 
 # -- a serving stage -------------------------------------------------------------------------------------------------
 
-# Four writes a transfer; a call moves 4 bytes in 0.1 + 4 / 2 s, a write's first gathers 0.5 s first.
-SERVE = ServeModel(
-    chunk_bytes=4,
-    call_bandwidth_bytes_per_s=2.0,
-    call_s=0.1,
-    gather_s=0.5,
-    gather_one_s=0.0,
-    stagger_s=0.0,
-    device_wait=0.2,
-    writes=4,
-)
-FLAT = CallLaw(
-    gap_g0_s=0.1, gap_g1_s=0.0, gap_k_s=1.0, gap_c1_s=0.0, gap_c2_s=0.0, call_c0_s=0.1
-)
 #: The stage's lines for transfer 7 (32 bytes: four writes of two calls each), DEBUG, word for word, each with its
 #: count. Worker 0 is one of `connector.SERIAL_WORKERS`.
 MOVED = {
@@ -56,55 +38,18 @@ KEPT = {
 }
 
 
-class _Sent:
-    def __init__(self):
-        self.msgs = []
-
-    def send(self, body, at=None):
-        self.msgs.append((pickle.loads(body)[0], at))
-
-
-def _serving_stage():
-    """Stage 1 of a prefill as `__init__` leaves it under the send pool (16
-    tasks), the serial slots and the call gap, every attribute the take and
-    the decisions read."""
-    st = object.__new__(connector.SimulatedKVConnectorScheduler)
-    st.__dict__.update(
-        _stage=1,
-        _serve=SERVE,
-        _rt=SimpleNamespace(now=0.0),
-        _transfer=[SimpleNamespace(bytes_moved=lambda b: b)] * 2,
-        _queue=DeviceQueue(),
-        _jobs=[],
-        _tasks_ended=[],
-        _done_socks={"A": _Sent()},
-        _latency_s=0.01,
-        _pool_waiting=collections.deque(),
-        _pool_ends=[],
-        _pool_floor=-math.inf,
-        _pool_cap=16,
-        _serial=SendWorkers(16),
-        _serial_tl=StageTimeline(),
-        _serial_l0=-math.inf,
-        _call_law=FLAT,
-        _call_gap=True,
-        _wspans=Wire(),
-        _call_said=False,
-    )
-    return st
-
-
 def _stage_lines(caplog, level):
-    """Every line of the connector's logger, ``(level, message)``, as the stage
-    takes transfer 7 (32 blocks from decode pair A, arrived at 0) and decides
-    its writes up to 12.7 s, the logger at `level`."""
+    """Every line of the connector's logger, ``(level, message)``, as a stage
+    under the send pool, the serial slots and the call gap takes transfer 7 (32
+    blocks from decode pair A, arrived at 0) and decides its writes up to
+    12.7 s, the logger at `level`."""
     caplog.clear()
     with caplog.at_level(level, logger=connector.__name__):
-        st = _serving_stage()
-        st._serve_take("A", 7, 0.0, 32)
-        st._serve_settle(12.7)
+        cls, st = stage(16, law=FLAT)
+        cls._serve_take(st, "A", 7, 0.0, 32)
+        cls._serve_settle(st, 12.7)
     # The transfer is done.
-    assert [t for t, _ in st._done_socks["A"].msgs] == [7] and not st._jobs
+    assert list(done_at(st)) == [7] and not st._jobs
     return [
         (r.levelno, r.getMessage())
         for r in caplog.records
@@ -138,52 +83,23 @@ def test_a_serving_stage_s_lines_a_write_are_debug_and_its_served_line_info(
 COPY = rf"compass: mooncake_store save of r, 8 chunks: queued at 0\.0, from 0\.0 to {F}, {F} s on the stream, rank (\d)"
 
 
-def _store_shell(world, clock):
-    """A Store shell of `world` ranks on the stage stream, as `__init__` leaves
-    it, every attribute a save's queue, its run and its finish read."""
-    from atom.kv_transfer.offload.mooncake_store.keys import DIGEST_BYTES
-
-    shell = mooncake_store.StoreShell.__new__(mooncake_store.StoreShell)
-    rank = SimpleNamespace(_do_save_req=None, _guard=lambda kind, fn, req: None)
-    timelines = [StageTimeline() for _ in range(world)]
-    shell.__dict__.update(
-        _ranks=[rank] * world,
-        _leases={},
-        _namespace="ns",
-        _world=world,
-        chunk=256,
-        counts={"saves": 0},
-        _rt=SimpleNamespace(read_clock=lambda: clock.t),
-        _xfer="xfer",
-        _send=lambda channel, payload: None,
-        _stage_terms={
-            "save": [[0.0001, 0.0001, 0.0003, 0.00015]] * world,
-            "save_window": [2] * world,
-        },
-        _timelines=timelines,
-        _stage=StreamCopies([{"save": 1}] * world, timelines, {"save": 0.25}),
-    )
-    req = SimpleNamespace(
-        req_id="r",
-        chunk_hashes=b"".join(bytes([i]) * DIGEST_BYTES for i in range(1, 9)),
-        save_spec=SimpleNamespace(skip_leading_tokens=0),
-    )
-    return shell, req
-
-
-def _copy_lines(caplog, level, world=2):
+def _copy_lines(caplog, level):
     """Every line of the Store shell's logger, ``(level, message)``, as each
-    rank's save of request r, queued at 0, finishes, the logger at `level`."""
+    of two ranks' saves of request r, queued at 0, finishes, the logger at
+    `level`."""
     caplog.clear()
-    clock = SimpleNamespace(t=0.0)
     with caplog.at_level(level, logger=mooncake_store.__name__):
-        shell, req = _store_shell(world, clock)
-        for k in range(world):
-            shell._stage_queue(k, "save", req, 0.0)
+        fake, req, clock, done, sent, refused = _shell(world=2)
+        for k in (0, 1):
+            fake._stage_queue(k, "save", req, 0.0)
         clock.t = 5.0
-        shell._stage_run_due()
-    # Every rank's copy finished.
-    assert shell.counts["saves"] == 1 and not shell._stage
+        fake._stage_run_due()
+    # Every rank's copy finished, its put sent.
+    assert (
+        sorted(d[:2] for d in done) == [(0, "save"), (1, "save")]
+        and len(sent) == 2
+        and not refused
+    )
     return [
         (r.levelno, r.getMessage())
         for r in caplog.records
