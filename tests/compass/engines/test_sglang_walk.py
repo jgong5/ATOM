@@ -347,7 +347,10 @@ def test_an_mrope_of_one_position_rotates_an_operator_a_kernel(three, kernels):
 
     assert ran(walked) == [kernels]
     for rows in (1, 8):  # Q's and K's
-        assert ran(walk.compiled(walked, rows)) == [min(kernels, 2)]
+        assert ran(walk.compiled(walked, rows)) == [2]
+    layer.self_attn.attn.tp_k_head_num = HEADS  # as wide as Q, so both in one
+    walked = walk.walk(layer, torch.bfloat16)
+    assert ran(walk.compiled(walked, 8)) == [1]
 
 
 def _around(attention, **attrs) -> nn.Module:
@@ -389,10 +392,11 @@ def test_a_norm_a_head_copies_a_joined_projections_rows_first(attention):
     layer = _around(attention)
     walked = walk.walk(layer, torch.bfloat16)
     assert _launched(walked, "copy", "launch") == [4 * Q, 4 * K]
-    for modules in walked, walk.compiled(walked, 8):
-        assert _launched(modules, "copy", "launch", rows=8) == [4 * Q, 4 * K]
-        # One token's slice is contiguous: a view.
-        assert _launched(modules, "copy", "launch", rows=1) == []
+    assert _launched(walked, "copy", "launch", rows=8) == [4 * Q, 4 * K]
+    # One token's slice is contiguous: a view.
+    assert _launched(walked, "copy", "launch", rows=1) == []
+    # A compiled decode's norms are PyTorch's, which Inductor fuses the copies into.
+    assert _launched(walk.compiled(walked, 8), "copy", "launch", rows=8) == []
     layer.self_attn.attn.tp_k_head_num = 1  # and one head's is as wide as the slice
     assert _launched(walk.walk(layer, torch.bfloat16), "copy") == [4 * Q]
     del layer.self_attn.qkv_proj  # nor is a projection of Q's own a slice
@@ -440,6 +444,11 @@ def test_a_minicpm_casts_q_and_k_to_fp32_to_rotate_them_and_back():
     compiled = walk.compiled(walked, 8)
     assert _launched(compiled, "launch", rows=8) == []
     assert _launched(compiled, "rotary", rows=8) == own  # it reads and writes bf16
+    layer = _around("minicpm.MiniCPMAttention")
+    layer.self_attn.attn.tp_k_head_num = HEADS
+    wide = walk.compiled(walk.walk(layer, torch.bfloat16), 8)
+    # Q and K run as one where K is as wide, but not in fp32.
+    assert _kernels(compiled, "rotary") == _kernels(wide, "rotary") == [2]
 
 
 @pytest.mark.parametrize("beta", [0.1, 0.0, None])
@@ -463,12 +472,12 @@ def test_a_minicpm3_copies_into_and_out_of_its_latent_attention():
     assert _launched(walked, *kinds) == [latent, rope, 0, 0, out]
     assert _launched(walked, *kinds, rows=8) == [latent, rope, 0, 0, out]
     assert _launched(walked, *kinds, rows=1) == [rope, 0, 0]
-    assert _launched(walk.compiled(walked, 8), *kinds, rows=8) == [latent, out]
+    # A norm reads the latent's copy, and a linear the output's.
+    assert _launched(walk.compiled(walked, 8), *kinds, rows=8) == [out]
     assert _launched(walk.compiled(walked, 1), *kinds, rows=1) == []
-    # No norm reads them, so that under `--rl-on-policy-target` it keeps them too.
     layer.self_attn.rotary_emb._force_native = True
     walked = walk.walk(layer, torch.bfloat16, mla=True)
-    assert _launched(walk.compiled(walked, 8), *kinds, rows=8) == [latent, out]
+    assert _launched(walk.compiled(walked, 8), *kinds, rows=8) == [out]
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
@@ -484,8 +493,8 @@ def test_an_olmo2_norms_q_and_k_an_operator_a_kernel(ranks):
     assert _launched(walked, "copy", rows=1) == []
     compiled = walk.compiled(walked, 8)
     assert _launched(compiled, "copy", rows=8) == copies
-    for modules in walked, compiled:
-        assert [m.kernels for m in modules if m.kind == "rotary"] == [1]
+    for modules, own in (walked, 1), (compiled, 2):
+        assert [m.kernels for m in modules if m.kind == "rotary"] == [own]
     # The layer's own two norms stay one kernel each.
     for modules, own in (walked, 8), (compiled, 1):
         kernels = [m.kernels for m in modules if m.kind == "norm"]
@@ -741,19 +750,19 @@ NORMED = _stage(output_transform=NS(apply=_with(RMSNorm, HIDDEN)))  # GLM-4's
 
 
 @pytest.mark.parametrize(
-    ("forward", "stages", "moved", "compiled"),
+    ("forward", "stages", "moved"),
     [
-        pytest.param(_sandwich, [], (6, 6), (6, 6), id="sums"),
-        pytest.param(_scaled, [], (4, 4, 6, 6), (6, 6), id="scaled-sums"),
-        pytest.param(_multiplied, [], (4, 4), (4, 4), id="scalings"),
-        pytest.param(_halved, [], (), (), id="branch"),
-        pytest.param(_halved, [POST] * 2, (6, 6), (6, 6), id="stages"),  # EXAONE 4's
-        pytest.param(_whole, [GRANITE] * 2, (4, 4, 6, 6), (6, 6), id="granite-4.0"),
-        pytest.param(_whole, [NORMED] * 2, (), (), id="norms"),
+        pytest.param(_sandwich, [], (6, 6), id="sums"),
+        pytest.param(_scaled, [], (4, 4, 6, 6), id="scaled-sums"),
+        pytest.param(_multiplied, [], (4, 4), id="scalings"),
+        pytest.param(_halved, [], (), id="branch"),
+        pytest.param(_halved, [POST] * 2, (6, 6), id="stages"),  # EXAONE 4's
+        pytest.param(_whole, [GRANITE] * 2, (4, 4, 6, 6), id="granite-4.0"),
+        pytest.param(_whole, [NORMED] * 2, (), id="norms"),
     ],
 )
 def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
-    forward, stages, moved, compiled
+    forward, stages, moved
 ):
     tree = _qwen3_8b(layers=2)
     layer = tree.model.layers[1]
@@ -765,7 +774,8 @@ def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
         setattr(layer, f"stage{i}", stage)
     walked = walk.walk(tree, torch.bfloat16)
     view = project.batch_view(_extend([_req("a")], [0], [512]))
-    for modules, each in (walked, moved), (walk.compiled(walked, 32), compiled):
+    # Inductor fuses them all into the norms.
+    for modules, each in (walked, moved), (walk.compiled(walked, 32), ()):
         own = [m for m in modules if m.kind == "launch"]
         # Bytes an element: a sum reads two bf16 and writes one, a scaling reads one.
         assert [_work(m, view, 512, 0) for m in own] == [
@@ -774,6 +784,37 @@ def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
         assert {m.layer for m in own} <= {1}
     walked = [dataclasses.replace(m, residual=0) for m in walked if m.kind != "launch"]
     assert walked == bare
+
+
+@pytest.mark.parametrize(
+    "stage, names, want",
+    [
+        # It reads the residual and writes the sum, but the last, which nothing reads.
+        (GRANITE, "input post_attention", [2, 2, 2, 1, 0]),
+        # EXAONE 4's write the sum in place of what they norm. The last sum's kernel runs
+        # the final norm.
+        (POST, "post_attention post_feedforward", [1] * 4),
+        # A layer of a norm on both sides of a block runs two in a kernel.
+        (POST, "input post_attention post_mlp", [0] * 7),
+    ],
+)
+def test_a_compiled_norm_moves_what_the_addition_in_its_kernel_does(stage, names, want):
+    tree = _qwen3_8b(layers=2)
+    for layer in tree.model.layers:
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": _whole})
+        del layer.input_layernorm, layer.post_attention_layernorm
+        for name in names.split():
+            setattr(layer, f"{name}_layernorm", _with(RMSNorm, HIDDEN))
+        layer.attn_stage, layer.mlp_stage = stage, stage
+    walked = walk.walk(tree, torch.bfloat16)
+    view = project.batch_view(_decode(*[512] * 32))
+
+    def moved(modules):
+        norms = [m for m in modules if m.kind == "norm" and m.dims == (HIDDEN,)]
+        return [_work(m, view, 32, 0).bytes / (32 * HIDDEN) for m in norms]
+
+    assert moved(walked) == [4] * (2 * len(names.split()) + 1)
+    assert moved(walk.compiled(walked, 32)) == [4 + 2 * n for n in want]
 
 
 def _ends(self, h, residual):
@@ -804,7 +845,8 @@ def test_a_norm_handed_the_residual_reads_it_and_writes_the_sum(at_exit):
     if at_exit:  # the FFN adds its own output, so the next norm has nothing to add
         del want["model.layers.1.input_layernorm"], want["model.norm"]
     walked = walk.walk(tree, torch.bfloat16)
-    assert {m.name: m.residual for m in walked if m.residual} == want
+    for modules in walked, walk.compiled(walked, 32):
+        assert {m.name: m.residual for m in modules if m.residual} == want
 
 
 Gemma = _cls(L + "layernorm.GemmaRMSNorm")
@@ -1780,7 +1822,10 @@ def test_a_deepseeks_rotary_embedding_is_a_launch_an_operator_but_in_its_write(
     counts = [m.kernels * (1 + _work(m, v, 128, 0).launches) for m, v in steps]
     assert counts == list(launches)
     # A checkpoint without a `rope_scaling` keeps the plain class.
-    assert _kernels(rotary(Rotary)[0], "rotary") == [5 if native else 1]
+    eager, fused = rotary(Rotary)
+    assert _kernels(eager, "rotary") == [5 if native else 1]
+    # A kernel that writes the keys rotates them in a compiled decode too.
+    assert _kernels(fused, "rotary") == [2 if native else launches[-1]]
 
 
 @pytest.mark.parametrize("cached", [0, 6144])
