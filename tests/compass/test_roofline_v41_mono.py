@@ -443,6 +443,22 @@ def test_only_a_decode_mono_serves_writes_the_context_in_one_launch():
         assert (f"{kv}mono_context" in {t.name for t in cost.price(step).terms}) == one
 
 
+@pytest.mark.parametrize(
+    "name,rows,graph,us",
+    [
+        ("tp8", 5, 8, 23.991),  # 24.045 on 8 rows
+        ("fp8 pool", 49, 64, 20.051),  # more rows than Mono serves
+        ("fp8 pool", 5, 8, 4.247),  # Mono's kernel, 4.233 on 5 rows
+    ],
+)
+def test_a_padded_decodes_context_write_projects_its_pads_in_monos_kernel_alone(
+    name, rows, graph, us
+):
+    walked, step = _walks(name)[0], dataclasses.replace(_decode(rows), graph_rows=graph)
+    wrote = [s for k, s in _seconds(walked, step).items() if k.startswith("draft_kv")]
+    assert sum(wrote) * 1e6 == pytest.approx(us, abs=0.001)
+
+
 def test_only_a_draft_pass_mono_serves_moves():
     served = _walks("tp8")[0]
     bare = [dataclasses.replace(m, **NATIVE) if m.draft > 0 else m for m in served]

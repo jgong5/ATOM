@@ -200,6 +200,15 @@ def test_a_decode_drafts_its_block_and_writes_the_drafters_kv_in_the_targets_tim
 
 
 @BOUND
+def test_a_padded_decodes_kv_pass_runs_on_the_pads_unless_its_drafter_cuts_them(spec):
+    step = dataclasses.replace(view(*[(1, 9, True)] * 5), graph_rows=8)
+    cuts = dataclasses.replace(DRAFTER[3], runs=(True, False, False))
+    for kv, rows in (DRAFTER[3], 8), (cuts, 5):
+        target, _ = _sides([kv], step, spec)
+        assert target == pytest.approx({"draft_kv roofline.gemm": _kv(rows, spec)})
+
+
+@BOUND
 def test_a_prefill_drafts_one_block_and_a_middle_chunk_drafts_none(spec):
     # Which rows finish their prompts a view does not say: one block, at the
     # shortest context. The KV pass runs on every row of either: the target's

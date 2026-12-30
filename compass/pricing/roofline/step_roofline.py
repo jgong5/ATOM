@@ -80,11 +80,12 @@ target, it runs once for each request that samples, on that many tokens:
 every decode row, or on a prefill one finishing row, counted as above. Each
 of a block's rows samples, so an `lm_head` there runs on every one. One
 whose `draft` is `CONTEXT` runs on the target's rows, writing the drafter's
-KV, but on no pad of a prefill's graph, and replays as the target's modules do,
-or on the last `most` rows of each request, and of its rows before each
-checkpoint the forward writes, where it has a `most`. On a step that samples, a
-decode step or a prefill that produces output, that pass runs before
-`forward_done_event`, inside the target's time.
+KV, but on no pad of a prefill's graph, nor of a decode's where its `runs`
+leaves them out, V4.1's in ATOM's own modules, and replays as the target's
+modules do, or on the last `most` rows of each request, and of its rows
+before each checkpoint the forward writes, where it has a `most`. On a step
+that samples, a decode step or a prefill that produces output, that pass runs
+before `forward_done_event`, inside the target's time.
 
 A module with `passes` is a serial drafter's (MTP or Eagle3), which runs once
 for each draft token, or with `passes` 1, once before them (Eagle3's `fc`,
@@ -667,8 +668,8 @@ class StepRooflineBackend(CostBackend):
                         self._add(own, count * alike, at, heads, refuse, sums)
                 continue
             # A prefill graph's pad rows are cut before the drafter's KV pass.
-            fed = sum_tokens(rows) if batch_view.graph_tokens else tokens
-            at = self._at(m, batch_view, fed)
+            cut = batch_view.graph_tokens or not m.runs[1]
+            at = self._at(m, batch_view, sum_tokens(rows) if cut else tokens)
             # Every row of a block samples: a standalone draft's LM head runs
             # on each.
             block = at[1] if at and m.draft > 0 else 0
