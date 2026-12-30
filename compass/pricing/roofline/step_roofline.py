@@ -365,7 +365,8 @@ def _traffic(m: Module, view: BatchView, tokens: int, sampled: int) -> float:
             # The window it reads holds the rows this kernel stores.
             moved -= sum_tokens(view.requests) * p.dims[1] * ELEMENT_BYTES[p.fmt]
     streams = [p.dims[0] * p.dims[1] for p in m.parts if p.kind == "mhc"]
-    width = max(streams or [p.dims[1] for p in m.parts if p.kind == "gemm"])
+    linears = [p.dims[1] for p in m.parts if p.kind in ("gemm", "lm_head")]
+    width = max(streams or linears)
     # Check a newly placed kernel against its arguments: no branch here refuses it.
     ends = 2
     # It writes KV alone, or ids.
