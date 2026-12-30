@@ -333,8 +333,9 @@ def _traffic(m: Module, view: BatchView, tokens: int, sampled: int) -> float:
     """The bytes `m`, a Mono kernel of several modules, moves on `tokens` rows: what each
     module holds, and the hidden state read once and written once. A row of it is a
     hyper-connection's streams, or the widest a linear of the kernel reads, each kernel
-    projecting the state itself. V4.1's last MoE output, which its next kernel adds, and
-    the blocks Kimi-K3's residual attention reads are left out, a lower bound."""
+    projecting the state itself. The blocks a residual attention mixes are rows too, read
+    once where a kernel runs two. V4.1's last MoE output, which its next kernel adds, is
+    left out, a lower bound."""
     moved, kinds = 0, {p.kind for p in m.parts}
     for p in m.parts:
         if p.kind == "moe":
@@ -357,6 +358,7 @@ def _traffic(m: Module, view: BatchView, tokens: int, sampled: int) -> float:
         ends = 4
     elif not streams and m.kind != "mono_layer":
         ends = 3
+    ends += max((p.mixed[0] for p in m.parts if p.mixed), default=0)
     return moved + tokens * ends * width * ELEMENT_BYTES[ACT]
 
 

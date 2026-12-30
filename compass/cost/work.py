@@ -411,6 +411,9 @@ class Module:
     `live` whether it runs a decode's own rows alone, not its graph's pad rows, `steps`
     counting requests so, and no decode that samples (`BatchView.samples`).
     `eager` is one a compiled step fuses into another module's kernel.
+    `mixed` holds, for the `norm` that scores a residual attention's mix, the stored
+    blocks the mix reads a token, each a row of the norm's width, the ranks that share
+    the rows of an uncompiled step, 1 where none do, and the fewest tokens of such a step.
     `launches` adds V4.1's rotation of its replayed last layer's query, and
     an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
@@ -474,6 +477,7 @@ class Module:
     quantized: tuple[float, ...] = ()
     saves: float = 0
     eager: bool = False
+    mixed: tuple[int, ...] = ()
 
 
 #: The fields that place a module in a Mono kernel, as one ATOM launches holds them.
@@ -658,6 +662,10 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         if len(d) > 1:  # the part it writes in fp8, for the product it feeds
             moved -= tokens * d[1] * (ELEMENT_BYTES[m.fmt] - ELEMENT_BYTES["fp8"])
         moved += fused * sum_tokens(view.requests)
+        if m.mixed:
+            blocks, ranks, least = m.mixed
+            whole = tokens < least or view.graph_rows or view.graph_tokens
+            moved += blocks * (tokens if whole else -(-tokens // ranks)) * d[0] * act
         join = allgather if m.gathers else allreduce
         apart = 2 * (0 != m.chunk < tokens)
         return Work({}, moved, launches=apart) + join(m.ranks, width * act)
