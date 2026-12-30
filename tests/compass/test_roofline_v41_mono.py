@@ -160,6 +160,7 @@ COLUMNS, TAPS = {(WIDE, 8): 1}, {(3 * WIDE, 1): 1}
 @pytest.mark.parametrize(
     "name,rows,launched,us",
     [
+        ("unwritten", 8, COLUMNS | TAPS, 3.468),
         ("tp8", 8, COLUMNS | TAPS, 3.468),
         ("tp8", 39, COLUMNS | TAPS, 3.732),
         ("tp8", 40, {(4 * WIDE, 8): 1}, 4.284),
@@ -167,7 +168,6 @@ COLUMNS, TAPS = {(WIDE, 8): 1}, {(3 * WIDE, 1): 1}
         ("tp8", 48, {(4 * WIDE, 8): 1}, 4.952),
         ("tp8", 49, {}, 0),
         ("fp8 pool", 8, COLUMNS, 1.714),  # one launch writes the draft's context
-        ("unwritten", 8, COLUMNS | TAPS, 3.468),
         ("fp4", 48, COLUMNS, 1.944),  # no taps
         ("tp4", 11, {(WIDE, 4): 1}, None),
         ("tp4", 12, {(WIDE, 4): 1}, None),

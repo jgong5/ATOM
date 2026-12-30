@@ -549,8 +549,8 @@ def _v41_gathers(plan, deploy, hidden: int, context) -> tuple:
     """What `plan`'s runner launches after its last kernel, by the rows it does at: the
     gather of every row of a token-parallel step, the DSpark taps' with it, or of every
     column of a sharded one, whose taps the kernels push. Those are then landed by a
-    launch of their own, but where one launch writes the draft's `context` from them
-    (`V41MonoDecodeRunner.write_context`)."""
+    launch of their own, but where one launch writes the draft's context from them, as
+    it does into fp8 windows alone (`V41MonoDecodeRunner.write_context`)."""
 
     def launch(runs, vectors, **group):
         at = [(s, "gather" if runs(s) else None) for s in range(1, plan.max_rows + 1)]
