@@ -4,9 +4,11 @@
 # Copyright (c) 2026 ATOM Project Contributors
 #
 # The serve and the aiperf load mvp.sh's simulated run and mvp_compare.sh's
-# real one share, the warm-up of that one and of vllm_laws.sh's recording serve,
-# and the prefill-decode pair behind atomesh of `mvp.sh pd`.
-# Sourced on the docker host (mvp_width, mvp_gpu, mvp_smi, mvp_image) and in the engine's container.
+# real one share, the warm-up of that one and of the recorded serves of vllm_laws.sh
+# and sglang_laws.sh, the prefill-decode pair behind atomesh of `mvp.sh pd`, and those
+# two scripts' stages.
+# Sourced in the engine's container and on the docker host, where mvp_width is used and
+# mvp_gpu and what follows it.
 
 # mvp_width ENGINE CONFIG: sets width, the engine's flags for CONFIG, and dp
 # and tp; exits 2 with the caller's usage for a pair it does not name. vLLM is
@@ -61,6 +63,29 @@ mvp_aiperf() {
             --random-seed 20260707 --scenario inferencex-agentx-mvp --unsafe-override --streaming \
             --use-server-token-count --extra-inputs ignore_eos:true --no-server-metrics --no-gpu-telemetry \
             --ui none --trajectory-start-min-ratio 0 --trajectory-start-max-ratio 0)
+}
+
+# mvp_loops MODEL PORT SEED OUT: the closed loops of 1, 8 and 32 streams that follow an
+# SGLang serve's conversation under LAWS: one client run, on the clock of the run
+# ATOM_COMPASS_RUN names, if any. OUT gets a line a request.
+mvp_loops() { python3 "$(dirname "${BASH_SOURCE[0]}")/sglang_laws.py" loops "127.0.0.1:$2" "$1" "$3" "$4"; }
+
+# mvp_small_copy ENGINE GPU: builds on HIP's GPU the kernels SGLang copies inputs by.
+# SGLang copies a prefill's inputs by a Triton kernel built for each kind of token
+# count, batch size (1, a multiple of 16, neither) and KV slot offset (even, odd) at
+# its first use. Which ones a warm-up meets depends on how requests batch, so all are
+# built here, into the disk cache the servers read.
+mvp_small_copy() {
+    [ "$1" != sglang ] || HIP_VISIBLE_DEVICES=$2 python3 -c 'from itertools import product
+import torch
+from sglang.kernels.ops.memory.small_copy import try_small_copy
+def zeros(n): return torch.zeros(n, dtype=torch.int64, device="cuda")
+for tokens, batch, slot in product((1, 64, 65), (1, 2, 16), (0, 1)):
+    sizes = [tokens] * 3 + [batch] * 2
+    srcs = [zeros(n) for n in sizes]
+    srcs[2] = zeros(slot + tokens)[slot:]
+    assert try_small_copy([zeros(n) for n in sizes], srcs), (tokens, batch, slot)' >small_copy.log 2>&1 ||
+        { echo "mvp: building SGLang's input-copy kernels failed, see small_copy.log in $PWD" >&2; exit 1; }
 }
 
 # mvp_side ENGINE prefill|decode PORT: for the server on PORT, sets side, the
@@ -223,3 +248,61 @@ mvp_smi() {
 }
 # mvp_image CONTAINER: prints the digest of the image CONTAINER runs.
 mvp_image() { docker inspect -f '{{.Config.Image}}' "$1" | grep -o 'sha256:[0-9a-f]*$'; }
+
+# For vllm_laws.sh and sglang_laws.sh, which set `here` and `root`:
+# mvp_laws ENGINE STAGES STAGE...: sets out, model, rec, gpu and at from the environment
+# ENGINE_laws.sh's head tells of, and makes the container rec when absent. A STAGE that
+# is not of the word list STAGES exits 2 with that head's.
+# shellcheck disable=SC2034 # read by the caller
+mvp_laws() {
+    laws=$1_laws
+    local engine=$1 stages=$2 stage
+    shift 2
+    : "${MODEL:?MODEL names Qwen3-8B's directory, weights included}" "${TRACES:?TRACES names cc-traces-256k's traces.jsonl}"
+    : "${GPUS:?GPUS names the card, as HIP_VISIBLE_DEVICES}" "${OUT:?OUT names the directory of the results}"
+    [[ $GPUS =~ ^[0-9]+$ ]] || { echo "$laws: GPUS=$GPUS is not one card" >&2; exit 2; }
+    for stage; do
+        [[ " $stages " == *" $stage "* ]] || { sed -n "/^# $laws.sh \[/,/^#\$/s/^# //p" "$0" >&2; exit 2; }
+    done
+    model=$(readlink -f -- "$MODEL")
+    mkdir -p "$OUT"
+    out=$(cd "$OUT" && pwd)
+    export MVP_CONTAINER=${MVP_CONTAINER:-compass_mvp_$engine}
+    rec=${MVP_CONTAINER}_rec
+    mvp_mounts "$engine" "$rec"
+    gpu=$(mvp_smi "$rec" python3 "$here/vllm_laws.py" gpu "$GPUS")
+    at=(--host "$(hostname)" --image "$(mvp_image "$rec")")
+}
+# mvp_mounts ENGINE CONTAINER: makes CONTAINER with the GPUs and `out` when absent.
+mvp_mounts() {
+    local rocm
+    rocm=$(readlink -f /opt/rocm)
+    mvp_gpu "$1" "$2" "$model" -v "$rocm:$rocm:ro" -v "$out:$out" && docker exec "$2" test -d "$out" ||
+        { echo "$laws: $2 was not made, or does not mount $out" >&2; exit 2; }
+}
+# mvp_beside ENGINE: mvp_compare.sh under out's laws. The card's and the host's state is
+# read beside its real serve, whose container alone shows the engine's processes; the
+# recorder writes the recorded one's.
+mvp_beside() {
+    local real=${MVP_GPU_CONTAINER:-${MVP_CONTAINER}_gpu} rc=0
+    mvp_mounts "$1" "$real"
+    mvp_smi "$real" python3 "$here/vllm_laws.py" card "$gpu" "$out/card.json" &
+    LAWS=$out/laws OUT=$out/compare "$here/mvp_compare.sh" "$1" tp1 || rc=$?
+    docker exec "$real" pkill -f "vllm_laws.py card $gpu $out/card.json"
+    wait $! && return $rc
+}
+# mvp_stages STAGE...: runs the caller's functions of these names, each into its log.
+# Exits with the first exit code that is not 0, or with mvp_compare.sh's 3 past its bar
+# once the stages after `compare` ran: a miss is reported with its split.
+mvp_stages() {
+    local stage rc missed=0
+    for stage; do
+        echo "$laws: $stage, $(date -u +%FT%TZ)"
+        rc=0
+        "$stage" > >(tee "$out/$stage.log") 2>&1 || rc=$?
+        docker exec "$rec" chown -R "$(id -u):$(id -g)" "$out"
+        [ "$stage $rc" != "compare 3" ] || missed=3 rc=0
+        [ $rc = 0 ] || { echo "$laws: $stage exited $rc, see $out" >&2; exit $rc; }
+    done
+    exit $missed
+}
