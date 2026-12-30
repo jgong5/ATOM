@@ -191,10 +191,11 @@ def keyed_entry(config) -> dict | None:
     (``custom_all_gather``); a DSpark draft caching its KV in fp8, which mono
     never routes (``draft_kv_fp8``, where it does). The plans' widths follow
     from these, the engine config and ATOM's source, which the key holds too,
-    so a key states no width and imports no kernel. None where mono does not
-    serve the deployment, or for a config that is not a whole V4.1 engine
+    so a key states no width and imports no kernel. ``hi`` where the hi
+    monokernels serve it, and mono the decodes they do not. None where mono does
+    not serve the deployment, or for a config that is not a whole V4.1 engine
     config (a test's); on the arch the config was resolved for (`arch_of`)."""
-    if not _v41(config) or refusal(config, arch_of(config)) is not None:
+    if not _v41(config) or (why := refusal(config, arch_of(config))) not in (None, HI):
         return None
     from atom.utils import envs
 
@@ -203,6 +204,8 @@ def keyed_entry(config) -> dict | None:
         entry["custom_all_gather"] = bool(envs.ATOM_USE_CUSTOM_ALL_GATHER)
     if _dspark(config) and _draft_kv_fp8(config):
         entry["draft_kv_fp8"] = True
+    if why == HI:
+        entry["hi"] = True
     return entry
 
 
@@ -437,7 +440,7 @@ V41_PARTS = (
 V41_DRAFT_HEAD = ("head", "markov", "norm", "confidence_head")
 
 
-def v41_kernels(tree, drafted, found: list) -> list:
+def v41_kernels(tree, drafted, found: list, rest=False) -> list:
     """`found`, the walk of DeepSeek-V4.1's `tree` and its drafter, with the kernel its
     mono decode runs each module in at each row count, as ATOM's plan and runner place
     them, and the `dims` it runs it at; `found` itself where ATOM's own modules serve it.
@@ -460,18 +463,16 @@ def v41_kernels(tree, drafted, found: list) -> list:
     then gathers from the others are left out, a lower bound.
 
     Where the hi monokernels serve the deployment, `_v41_hi` places the verifies they
-    run, and every other step's modules run alone."""
+    run, and `Module.other` holds a target's module as ATOM's own plan places it on the
+    `rest` of the decodes. The draft's passes stay hi's after those too."""
     from atom.config import get_current_atom_config
     from atom.models.deepseek_v41.mono.config import MAX_ROWS
     from atom.mono.runtime.consensus import MonoUnsupported
 
     config, steps = get_current_atom_config(), ANY
-    if hi := (why := refusal(config, arch_of(config))) == HI:
-        from atom.models.deepseek_v41.mono.hi_compose import REQ_ROWS, ROWS
-
-        steps = tuple((rows // REQ_ROWS, REQ_ROWS) for rows in ROWS)
-    elif why is not None:
+    if (why := refusal(config, arch_of(config))) not in (None, HI):
         return found
+    hi = why == HI and not rest
     if any(m.kind == UNCLASSIFIED for m in found):  # no step of it is priced
         return found
     try:
@@ -479,7 +480,7 @@ def v41_kernels(tree, drafted, found: list) -> list:
         from atom.models.deepseek_v41.mono import dispatch, runner, weights
         from atom.models.deepseek_v41.mono.kernels.dims import Dims
     except ImportError as error:
-        return _unread("DeepSeek-V4.1", MAX_ROWS, found, error, steps=steps)
+        return _unread("DeepSeek-V4.1", MAX_ROWS, found, error, steps=ANY)
     plan, deploy = _target(config)
     try:  # as `V41MonoDecodeRunner._bind`
         runner.refuse_mixed_moe(tree.layers)
@@ -489,7 +490,8 @@ def v41_kernels(tree, drafted, found: list) -> list:
         return found
     # `compress_launch` writes this index alone; the model's compressor any other.
     launched = deploy.index_layout == FP4_MFMA
-    standalone = dispatch._standalone_indexer(config, plan.dp)
+    # A hi deployment has none, so leaves it no width (`HiDecodeModel`).
+    standalone = not rest and dispatch._standalone_indexer(config, plan.dp)
     model = SimpleNamespace(_plan=plan, _standalone_indexer=standalone)
     spans = SimpleNamespace(plan=plan, _run_spans={})
     kernels = collections.defaultdict(list)
@@ -509,7 +511,7 @@ def v41_kernels(tree, drafted, found: list) -> list:
     context = draft and deploy.kv_fp8 and plan.draft_ctx_key(1) is not None
     context = context and runner.MonoDraftContext._refusal(draft) is None
     if hi:
-        draft, sliced, split = _v41_hi(tree, config, deploy, draft, kernels)
+        draft, sliced, split, steps = _v41_hi(tree, config, deploy, draft, kernels)
         context = draft
     else:
         draft = draft and _v41_draft(config, deploy, draft, kernels)
@@ -581,7 +583,13 @@ def v41_kernels(tree, drafted, found: list) -> list:
             mono_dims=() if own == d else own,
         )
 
-    return [placed(m) for m in found]
+    if not hi:
+        return [placed(m) for m in found]
+    others = v41_kernels(tree, None, found, rest=True)
+    return [
+        replace(m, other=other) if other.mono and not m.draft else m
+        for m, other in zip(map(placed, found), others)
+    ]
 
 
 def _v41_hi(tree, config, deploy, drafted, kernels) -> tuple:
@@ -590,8 +598,8 @@ def _v41_hi(tree, config, deploy, drafted, kernels) -> tuple:
     for a `drafted` pass one a stage and one for its head; the launch that builds its
     first state stays apart. With the build plan of that draft, whether a rank folds
     the streams' columns it owns alone at any width, as it is then taken to at each, a
-    lower bound, and the `sparse_attention` dims that share a long request's index
-    keys over the ranks."""
+    lower bound, the `sparse_attention` dims that share a long request's index keys
+    over the ranks, and the `Module.steps` they serve."""
     from atom.models.deepseek_v41.mono import hi_compose, hi_gate, hi_plan
     from atom.models.deepseek_v41.mono.hi.v41 import recipe, schedules
 
@@ -613,7 +621,8 @@ def _v41_hi(tree, config, deploy, drafted, kernels) -> tuple:
             kernels[-1, part] = ["mono_head"] * len(widths)
     columns = "sharded" in {recipe.residual_layout(deploy.tp, rows=s) for s in widths}
     knobs = schedules.knobs(schedules.KV1, widths[0], tokens=hi_gate.MAX_CTX)
-    return draft, columns, (0, deploy.tp, knobs["IDX_PCAP"])
+    steps = tuple((rows // hi_compose.REQ_ROWS, hi_compose.REQ_ROWS) for rows in widths)
+    return draft, columns, (0, deploy.tp, knobs["IDX_PCAP"]), steps
 
 
 def _v41_gathers(plan, deploy, hidden: int, context) -> tuple:

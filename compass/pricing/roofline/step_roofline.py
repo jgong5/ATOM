@@ -544,7 +544,10 @@ class StepRooflineBackend(CostBackend):
         if key not in self.served:
             kernels, alone, said = {}, Counter(), ""
             for placed, m in held:
-                at = _kernel(placed, wrote if m.draft == CONTEXT else step, peer)
+                on = wrote if m.draft == CONTEXT else step
+                if placed.other and on not in placed.steps:
+                    placed = placed.other
+                at = _kernel(placed, on, peer)
                 if at == m.kind:
                     lone = dataclasses.replace(m, ranks=1, fused=False)
                     alone.update(placed.apart or (lone,))

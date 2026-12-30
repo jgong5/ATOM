@@ -586,20 +586,49 @@ def test_a_hi_launch_moves_what_its_rank_reads_and_writes(tp):
     moves(drafts, "mono_head", step, 2 * (vocab + 5) * (hidden + 256))
 
 
-def test_only_a_verify_the_hi_path_serves_moves():
+def _apart(prices: dict) -> tuple[dict, dict]:
+    """`prices` but the draft's passes, and those."""
+    drafts = {k: s for k, s in prices.items() if "draft r" in k}
+    return {k: s for k, s in prices.items() if k not in drafts}, drafts
+
+
+def test_a_decode_the_hi_path_leaves_runs_in_ordinary_mono():
+    """Where Mono's plan serves it, by its rows; the draft's pass, for as many requests,
+    is the hi path's after either."""
     (served, off, unread), ordinary = _walks("hi"), _walks("hi off")[0]
     assert off == [dataclasses.replace(m, **NATIVE) for m in served]
-    query = (6, 1024, True)
-    other = [_step((5, 1024, True)), _decode(1), _decode(6), _step(*[query] * 9)]
-    other += [_step((512, 1024, False)), _step(query, (5, 1024, True))]
-    for step in other:
-        now, was = _seconds(served, step), _seconds(off, step)
-        assert {k: s for k, s in now.items() if "draft r" not in k} == {
-            k: s for k, s in was.items() if "draft r" not in k
-        }
-    one = _step(query)
-    assert _seconds(unread, one) == _seconds(off, one)
-    for walked, us in (served, [821.935, 64.991]), (ordinary, [830.268, 63.273]):
-        cost = StepRooflineBackend(_machine(), walked).price(one)
+    assert all(m.mono for m in served if m.other)
+    query, five = (6, 1024, True), (5, 1024, True)
+    prefill = _step((512, 1024, False))
+    for step in _step(five), _decode(1), _decode(6), _decode(48), _step(query, five):
+        target, drafts = _apart(_seconds(served, step))
+        assert target == _apart(_seconds(ordinary, step))[0]
+        verify = _step(*[query] * len(step.requests))
+        assert drafts == _apart(_seconds(served, verify))[1]
+    for step in _step(*[query] * 9), _decode(49), prefill:
+        assert _apart(_seconds(served, step))[0] == _apart(_seconds(off, step))[0]
+    for step, said in (_step(query), True), (_decode(1), True), (_decode(49), False):
+        assert _seconds(unread, step) == _seconds(off, step)
+        terms = StepRooflineBackend(_machine(), unread).price(step).terms
+        assert said == any("do not import" in t.provenance.detail for t in terms)
+    kinds = collections.Counter()
+    for m, count in _held(StepRooflineBackend(_machine(), served), _decode(1), 1):
+        kinds[m.kind] += count
+    # Four runs of layers 3-7, 9-13, 15-19 and 21-23, three of 25-27, 29-31 and 33-35,
+    # and thirteen layers alone: those that select or tap, and 0 and 1.
+    assert (kinds["mono_layer"], kinds["mono_engram"]) == (20, 2)
+    for walked, step, us in (
+        (served, _step(query), [821.935, 64.991]),
+        (ordinary, _step(query), [830.268, 63.273]),
+        (served, _decode(1), [402.738, 64.991]),
+        (served, _step(five), [747.663, 64.991]),
+    ):
+        cost = StepRooflineBackend(_machine(), walked).price(step)
         both = [sum(t.seconds for t in part) for part in (cost.terms, cost.draft_terms)]
         assert [s * 1e6 for s in both] == pytest.approx(us, abs=0.001)
+
+
+def test_a_hi_deployment_leaves_ordinary_mono_the_widths_of_the_standalone_indexer():
+    for name, mono in ("hi tp2", True), ("tp2 fp4", False):
+        own = _apart(_seconds(_walks(name)[0], _decode(40)))[0]
+        assert any("roofline.mono_k" in k for k in own) == mono

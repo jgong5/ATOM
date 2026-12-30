@@ -412,6 +412,8 @@ class Module:
     alike; `mono_fp8` how many of a linear's weight rows it reads in fp8, the rest at `fmt`;
     `live` whether it runs a decode's own rows alone, not its graph's pad rows, `steps`
     counting requests so, and no decode that samples (`BatchView.samples`).
+    `other` is the module as another placement has it on the decodes `steps` leaves out,
+    None where it runs alone on those.
     `eager` is one a compiled step fuses into another module's kernel.
     `residual` is the bf16 values an element a `norm` moves beside its input and output:
     the residual and the shared expert's output it reads and adds, and the sum it writes.
@@ -475,6 +477,7 @@ class Module:
     mono_dims: tuple[int, ...] = ()
     mono_fp8: int = 0
     live: bool = False
+    other: Module | None = None
     launches: tuple[int, ...] = ()
     latent_act: str = ""
     most: int = 0
@@ -489,7 +492,7 @@ class Module:
 
 #: The fields that place a module in a Mono kernel, as one ATOM launches holds them.
 UNPLACED = {"mono": (), "steps": (), "again": (), "apart": ()}
-UNPLACED |= {"mono_dims": (), "mono_fp8": 0, "live": False}
+UNPLACED |= {"mono_dims": (), "mono_fp8": 0, "live": False, "other": None}
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
