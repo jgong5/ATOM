@@ -475,7 +475,9 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
 
     Where the hi monokernels serve the deployment, `_v41_hi` places the verifies they
     run, and `Module.other` holds a target's module as ATOM's own plan places it on the
-    `rest` of the decodes. The draft's passes stay hi's after those too."""
+    `rest` of the decodes. The draft's passes stay hi's after those too. A step of a
+    6-row and a 5-row verify is one of the rest, 4% to 6% low: ATOM pads it to 12 rows
+    and runs them on the hi path."""
     from atom.config import get_current_atom_config
     from atom.models.deepseek_v41.mono.config import MAX_ROWS
     from atom.mono.runtime.consensus import MonoUnsupported
