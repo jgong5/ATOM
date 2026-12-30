@@ -246,8 +246,8 @@ def test_a_k3_gqa_draft_launches_each_k_and_v_write_apart(tmp_path):
 
 def test_the_k3_gqa_draft_runs_each_tapped_layers_mixture_once_more(built, tmp_path):
     # Its taps: the embedding, which has no mixture, and layers 0 and 1, whose
-    # mixtures are the next layers': layer 1's seam runs in its K1, its tap in no
-    # mono kernel.
+    # mixtures are the next layers', over one stored block each: layer 1's seam
+    # runs in its K1, its tap in no mono kernel.
     tapped = {**GQA["dflash_config"], "target_layer_ids": [-1, 0, 1]}
     modules = _walked(tmp_path, {**GQA, "dflash_config": tapped}, (1, 2), "1")
     taps = [m for m in modules if m.name.endswith(", tapped")]
@@ -266,7 +266,7 @@ def test_the_k3_gqa_draft_runs_each_tapped_layers_mixture_once_more(built, tmp_p
     ]
     assert seconds(modules) - seconds([m for m in modules if m not in taps]) == (
         pytest.approx(
-            2 * _module(Work({}, elementwise(8 * 7168).bytes), spec)
+            2 * _module(Work({}, elementwise(8 * 7168, reads=2).bytes), spec)
             + 2 * _module(gemm(8, 1, 7168), spec)
         )
     )
