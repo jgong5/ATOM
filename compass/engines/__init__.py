@@ -153,6 +153,7 @@ QK_NORMS = {
 GATES = {
     "sglang.srt.models.minicpm.MiniCPMAttention": "o_gate",
     "sglang.srt.models.muse_glimmer.MuseGlimmerAttention": "output_gate_proj",
+    "vllm.model_executor.models.afmoe.AfmoeAttention": "gate_proj",
     "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention": "output_gate_proj",
 }
 
