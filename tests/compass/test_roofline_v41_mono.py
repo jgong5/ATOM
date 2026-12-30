@@ -184,7 +184,7 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
     once and copied out one by one, or the hidden state's columns of a sharded one,
     whose taps may take a launch more."""
     walked, step = _walks(name)[0], _decode(rows, 8 * rows if name == "dp8" else None)
-    without = [dataclasses.replace(m, apart=()) for m in walked]
+    without = [m if m.draft else dataclasses.replace(m, apart=()) for m in walked]
     ran, bare = (
         collections.Counter(dict(_held(StepRooflineBackend(_machine(), w), step, rows)))
         for w in (walked, without)
@@ -198,6 +198,7 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
 
 
 LAST, TAP, BLOCK = "layers.39.streams", ".tap", "drafter.streams"
+STATE = "drafter.state"
 PROMPT = _step((512, 1024, False))
 CHUNK = dataclasses.replace(PROMPT, produces_output=False)  # of a longer prompt
 PASS = dataclasses.replace(_decode(1, 8), draft_group_bs=1)  # over a DP group
@@ -235,6 +236,15 @@ _dummy = functools.partial(dataclasses.replace, dp_dummy=True)
         ("unfused", BLOCK, _decode(8), 1.785, 1.954),
         ("tp8", BLOCK, _decode(9), 1.982, 1.982),
         ("dp8 draft", BLOCK, PASS, 1.722, 1.722),
+        # A block's first state: a request's anchor read, and of each of its five rows
+        # written the four streams and pre-mix, or one stream from the peers' shards.
+        ("tp8", STATE, _decode(1), 1.707, 1.714),
+        ("tp8", STATE, _decode(8), 1.754, 1.879),
+        ("tp8", STATE, _decode(9), 1.904, 1.904),
+        ("tp8", STATE, PROMPT, 1.707, 1.714),
+        ("tp8", STATE, CHUNK, 0, 0),
+        ("dp8 draft", STATE, PASS, 1.714, 1.714),
+        ("dp8 draft", STATE, IDLE, 0, 0),
     ],
 )
 def test_the_streams_are_reduced_once_by_a_kernel_or_a_launch(
@@ -319,7 +329,7 @@ def test_a_step_mono_does_not_serve_prices_its_modules_alone():
         _seconds(served, _decode(1))
 
 
-HEAD = {"streams", "head", "markov", "mtp.2.norm", "mtp.2.confidence_head.proj"}
+HEAD = {"state", "streams", "head", "markov", "mtp.2.norm", "mtp.2.confidence_head.proj"}
 
 
 def _drafts(name: str) -> list:
@@ -355,6 +365,8 @@ def test_atoms_draft_plan_places_a_drafts_modules(name, requests, k1, k2, head):
             stages[stage].add(part)
         elif part == "streams" and name in ("sampled", "fp4 sampled", "unfused"):
             kernel = "mono_layer.mtp.2"  # which hands its columns to their gather
+        elif part == "state":  # a launch of its own, from the peers' shards
+            kernel = k1 and name[:2] != "dp" and "hc_mix" or None
         assert _at(m, requests * m.draft) == kernel, m.name
     assert len(stages) == 3 and all(p <= K1 | K2 for p in stages.values())
 
@@ -367,7 +379,7 @@ def test_a_served_draft_pass_prices_each_kernel_as_one_launch(name, requests):
     block = dataclasses.replace(block, **routed) if dp > 1 else block
     ran, price = collections.defaultdict(list), collections.Counter()
     for m in _drafts(name):
-        if kernel := _at(m, rows):
+        if (kernel := _at(m, rows)) and kernel != m.kind:
             m = dataclasses.replace(m, dims=m.mono_dims or m.dims, quantized=())
             ran[kernel].append(m)
     for kernel, held in ran.items():
@@ -377,7 +389,8 @@ def test_a_served_draft_pass_prices_each_kernel_as_one_launch(name, requests):
     step = dataclasses.replace(step, draft_group_bs=requests if dp > 1 else None)
     own = {k: s for k, s in _seconds(_walks(name)[0], step).items() if "draft r" in k}
     assert {k: s for k, s in own.items() if ".mono_" in k} == pytest.approx(dict(price))
-    assert dp > 1 or own.keys() == price.keys()  # nothing runs apart
+    apart = {"draft roofline.hc_mix"}  # its first state alone
+    assert dp > 1 or own.keys() - price.keys() == apart
 
 
 def test_a_kernel_moves_its_weights_its_kv_and_the_streams_it_takes_and_hands_on():

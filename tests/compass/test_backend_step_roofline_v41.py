@@ -975,14 +975,15 @@ def test_a_v41_layer_rotates_its_output_back_in_a_launch_but_where_fused(built, 
     their rope lanes in place where it runs in bf16; none for a target's layer whose
     attention's kernel does it. The streams' reductions are of the same kind, 4 copies
     and the row owed to one: on the rows the last layer hands on, on the window's
-    before each of the 3 layers the draft taps, and on the draft's own."""
+    before each of the 3 layers the draft taps, and on the draft's own; and so is the
+    launch that writes a request's 5 rows' 4 streams and fp32 pre-mix."""
     spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
     dims = [16 * 64] * 2 if case == "bf16-out" else [16 * 512, 16 * 256]
     layers = [[0, 0, dims]] * 20 + [[0, 1, dims]] + [[0, 128, dims]] * 19
     fused = case == "fp8-fused"
     mean = [5 * 5120, 5120]
     found = layers * (not fused) + [[0, 1, mean]] + [[0, 128, mean]] * 3
-    found += [[5, 0, dims]] * 3 + [[5, 0, mean]]
+    found += [[5, 0, dims]] * 3 + [[5, 0, mean], [5, 0, [5120, 5 * 4 * 5122, 1]]]
     assert sorted(built[1]["backs"][case]) == sorted(found)
 
     def back(rows):
@@ -992,6 +993,9 @@ def test_a_v41_layer_rotates_its_output_back_in_a_launch_but_where_fused(built, 
     def reduced(rows):
         return rows and _module(Work({}, rows * 2 * 6 * 5120), spec)
 
+    def state(requests):
+        return requests and _module(Work({}, requests * 2 * (5120 + 20 * 5122)), spec)
+
     priced = built[1]["rotary"][case]
     for step, target, blocks, rows, tapped in (
         ("verify-16", 40 * back(16 * 6), 16, 16 * 6, 16 * 6),
@@ -999,7 +1003,7 @@ def test_a_v41_layer_rotates_its_output_back_in_a_launch_but_where_fused(built, 
         ("middle", 20 * back(4096), 0, 0, 0),
     ):
         got = [priced[step].get(f"{n}roofline.hc_mix", 0) for n in ("", "draft ")]
-        drafts = blocks and 3 * back(blocks * 5) + reduced(blocks * 5)
+        drafts = blocks and 3 * back(blocks * 5) + reduced(blocks * 5) + state(blocks)
         means = reduced(rows) + 3 * reduced(tapped)
         assert got == pytest.approx([target * (not fused) + means, drafts])
 

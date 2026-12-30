@@ -451,7 +451,8 @@ def v41_kernels(tree, drafted, found: list) -> list:
     A DSpark block's stages run as the target's layers do, each launched alone, and what
     follows them in one launch where the block is greedy, as every one is taken to be
     but under `ATOM_SPEC_LOSSLESS_SAMPLING`, whose sampled block launches it apart, a
-    sharded one after a gather of its columns.
+    sharded one after a gather of its columns. A block's first state is a launch of its
+    own, which writes one stream a row where it reads the peers' embedding shards.
     The write of the draft's KV after a target's step it serves runs in one launch where
     `MonoDraftContext` takes the draft and the windows are fp8. The columns each rank
     then gathers from the others are left out, a lower bound."""
@@ -526,8 +527,8 @@ def v41_kernels(tree, drafted, found: list) -> list:
         }.get(name, ())
         if m.draft and (name or layer).startswith(V41_DRAFT_HEAD):
             layer, part, own = -1, "head", (*d, 1) if m.kind == "markov" else ()
-        elif m.draft and layer == "streams":
-            layer, part = -1, "streams"
+        elif m.draft and layer in ("state", "streams"):
+            layer, part = -1, layer
         elif m.kind == "mhc":
             part = "k2" if layer in seams else "k1"
             seams.add(layer)
@@ -550,6 +551,8 @@ def v41_kernels(tree, drafted, found: list) -> list:
             columns = {"gathers": True, "ranks": built.tp, "fused": True}
             gather = Module("", "norm", d[1:], mono=left, draft=m.draft, **columns)
             m = replace(m, apart=(gather,))
+        if m.draft and part == "state":
+            m = replace(m, apart=(replace(m, dims=(d[0], rows * d[0], 1)),))
         steps = () if m.draft else ANY
         return replace(m, mono=mono, steps=steps, mono_dims=() if own == d else own)
 
@@ -628,6 +631,9 @@ def _v41_draft(config, deploy, drafted, kernels):
         kernels[-1, "head"].append(head)
         # The last stage's reduction, as its layer's above has it, but in the head.
         kernels[-1, "streams"].append(head or kernels[f"{n}", "streams"][-1])
+        # As `V41MonoDecodeRunner._bind_embedding` binds the peers' shards.
+        peers = plan.tp > 1 and plan.dp == 1
+        kernels[-1, "state"].append("hc_mix" if peers else None)
     return plan
 
 

@@ -293,8 +293,8 @@ V4.1 ships it. Its modules carry its block width (`Module.draft`), and the
 pass that writes its KV over the target's rows is marked apart (`CONTEXT`):
 the stages' KV projections, one fp8 product, their norms and rotation, one
 launch, window writes, and the first stage's `main_proj` and `main_norm`.
-`DraftAttention` rotates its block's Q and KV, and attends that and the window
-before it; the block's LM head, the target's, runs on its vocabulary
+A launch builds the block's first state (`hc_mix`). `DraftAttention` rotates its
+block's Q and KV, and attends that and the window before it; the block's LM head, the target's, runs on its vocabulary
 shard, and the Markov sampler on that shard, once a position.
 
 DeepSeek-V4's DSpark, whose weights also ship with the target's, is built
@@ -2336,8 +2336,10 @@ def _dspark(module, name):
     """DSpark's work outside its blocks: the pass over the target's rows that
     writes each stage's KV, one fp8 product of the stages' KV projections, one
     launch of their norms and rotation (`fused_draft_kv_tail`), which writes fp8
-    windows too, and a bf16 window's write a stage; the reduction of the streams the
-    block's last stage hands on; its LM head, the target's, on this rank's vocabulary
+    windows too, and a bf16 window's write a stage; the launch that builds the block's
+    first state, every stream of a row and its fp32 pre-mix, from its request's anchor
+    (the noise row they share left out, a lower bound); the reduction of the streams
+    the block's last stage hands on; its LM head, the target's, on this rank's vocabulary
     shard; and the Markov sampler over it."""
     from atom.config import get_current_atom_config
 
@@ -2348,11 +2350,14 @@ def _dspark(module, name):
     bf16 = get_current_atom_config().kv_cache_dtype == "bf16"
     writes = (_v41_write(name, len(stages)),) if bf16 else ()
     tail = Module(f"{name}.context_tail", "rotary", kv[:1] if bf16 else kv[:1] * 2)
-    markov = (vocab, module.mtp[-1].markov_head.rank, module.block_size)
-    streams = ((module.config.hc_mult + 1) * hidden, hidden)
+    hc_mult, width = module.config.hc_mult, module.block_size
+    markov = (vocab, module.mtp[-1].markov_head.rank, width)
+    state = (hidden, width * hc_mult * (hidden + 2), 1)
+    streams = ((hc_mult + 1) * hidden, hidden)
     return (
         Module(f"{name}.context_kv", "gemm", kv, "fp8", act="fp8", draft=CONTEXT),
         *(dataclasses.replace(m, draft=CONTEXT) for m in (tail, *writes)),
+        Module(f"{name}.state", "hc_mix", state),
         Module(f"{name}.streams", "hc_mix", streams),
         Module(f"{name}.head", "gemm", (vocab, hidden)),
         Module(f"{name}.markov", "markov", markov, ranks=tp),
