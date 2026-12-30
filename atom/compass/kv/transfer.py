@@ -1082,7 +1082,9 @@ class NicPS:
             t = nxt
             # no end by `horizon`: every end lies past it. Strictly past: at t == horizon a flow whose bytes rounded to
             # 0 or below at this boundary ends at exactly t, which settle_ps takes before an event at `horizon` (te <= tq)
-            if t > horizon:  # the walk kept to go on from
+            # (not where a clone's taken answer is being checked, `PROJ_CHECK`: that walk runs whole and is compared below;
+            # a run without the check returns the taken answer at the key's first test and never walks here)
+            if t > horizon and inherited is None:  # the walk kept to go on from
                 self._ne_walk = (key, t, fl)
                 if _PROJ_CHECK:
                     self._ne_horizon_check(horizon, None)
