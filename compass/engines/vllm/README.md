@@ -98,7 +98,7 @@ many heads of K as of Q. A norm that follows the rope (Llama 4) or takes several
 In the other modes each norm and each plain rope costs its own.
 Each attention also costs the write of its KV cache. MiniCPM3's costs two launches more,
 the pad of V and the cut of its output, each its bytes and at least a launch floor. Where
-Inductor gets the attention and the cache write in one graph, the pad is written twice:
+Inductor gets the attention and the cache write in one graph, it pads V twice, priced once:
 `mode` 1 or 2, or the default mode with `use_inductor_graph_partition` or with
 `splitting_ops` that name neither op. Empty `splitting_ops` turn the default
 `cudagraph_mode` into `FULL`, which the worker refuses, so set another with them. Where
@@ -120,13 +120,16 @@ into them. There and where eager these cost at least a launch floor each:
 - The additions a decoder layer runs over its hidden states outside its modules, as Muse
   Glimmer's two and Granite's two. Where eager Granite's two scalings are launches too.
 
-InternLM2's costs a copy of V in every mode, written twice where MiniCPM3's pad is. Over
+InternLM2's costs a copy of V in every mode, priced once where Inductor makes two. Over
 several TP ranks it also costs an all-gather of Q, K and V, the copy that joins them by
 rank, and a launch floor for the copy the gather ends in, which one row does not make.
 With one KV head it costs none of these copies.
 Each norm of K2 Horizon over several groups costs three launch floors more: the addition
 of the residual, which the first norm has not, the fill of a weight of ones, and the
 scaling. In the default mode Inductor writes that sum twice, which is waste and not priced.
+Where that mode leaves the graph uncut, Inductor also reads earlier outputs again, which is not
+priced: an 8192-token Qwen3-8B prefill on MI355X is charged 91.28 ms, and with those reads
+would be about 92.80 ms, which is computed, not measured.
 Each norm of Q and K its `query_key_norm` turns on costs the fill, that scaling and a copy
 into heads. A step of one row makes no copy in `mode` 1 or where eager.
 MiniCPM costs the division of its last norm's output in every mode.
