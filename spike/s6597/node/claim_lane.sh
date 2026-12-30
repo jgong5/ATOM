@@ -13,13 +13,15 @@
 #   code known is a killed run, no result: no verdict, the claim given back (a later claim's run sets its directory
 #   aside as RES/TAG.old<stamp>). A task whose warm try left no post (stopped at STOPAT or HARD after its cold
 #   one, or never run) is given back: its claim removed for another socket, and never claimed by this lane again. A
+#   claim "done" whose post has P's OFFLOAD_PROFILE in the other state, or none recorded, for its tree's runs
+#   (node/profile.sh: want_profile, KEEP_PROFILE_TREES) is not done: one lane alone reopens it (TAG.profile.<pid>). A
 #   claim without "done" whose job is no longer in squeue is stale: renamed TAG.stale.<pid> (one lane alone can) and
 #   claimed anew (ident.sh's alive; an unknown answer counts as alive). Every task passed over is logged with why. On
 #   TERM, INT or exit the claim in hand is marked done when its warm try has posted a result, else given back (a trap).
 #   A task is claimed only when twice its estimate (est.tsv, as lane.sh reads it: the cold try and the warm one) ends
 #   before STOPAT, once with TASK_TRIES=1 (a merged store, node/store_pack.sh: its points warm from the start; a try
 #   rules.py still judges cold runs again as before); one that does not fit here is left for another socket.
-# Environment: as lane.sh's (L, V, RES, STOPAT, IMG, CTR_MEM, CELL, STORE, SOCKCPUS, MINE, OTHER_SAME), and TASK_JOB.
+# Environment: as lane.sh's (L, V, RES, STOPAT, IMG, CTR_MEM, CELL, STORE, SOCKCPUS, MINE, OTHER_SAME, KEEP_PROFILE_TREES), and TASK_JOB.
 set -u
 LANE=$1 CPUS=$2 SIBS=$3 OTHER=$4 OURS=$5 TASKS=$6
 : "${L:?}" "${V:?}" "${RES:?}" "${STOPAT:?}"
@@ -29,6 +31,7 @@ TRIES=${TASK_TRIES:-2}  # the tries a task's claim gate counts: 2 (a cold one, t
 KILL_CAP=${TASK_KILL_CAP:-3}  # the kills of a task's runs (every job's) that give it up: done, saying so
 [[ $KILL_CAP =~ ^[1-9][0-9]*$ ]] || { echo "claim_lane: TASK_KILL_CAP is a whole number from 1" >&2; exit 2; }
 mkdir -p "$CL"
+. "$V/node/profile.sh"  # want_profile, post_profile: P's OFFLOAD_PROFILE a tree's run has, and a post's
 log() { echo "$(date -u +%FT%TZ) claim $LANE: $*" >> "$L/claim_$LANE.log"; }
 est() {  # POINT TREE: minutes, as lane.sh's est
   local m; m=$(awk -v p="$1" -v c="$([[ $2 == hpsn[abdefghjkmnpqrvw]* || $2 == hps[am][0-9]T ]] && echo 4 || { [[ $2 == hpsn* ]] && echo 3; } || echo 2)" '$1 == p {print $c}' "$V/est.tsv")
@@ -108,6 +111,15 @@ while :; do
   while read -r -u 3 kind point tree tag to rest; do
     [[ -z ${kind:-} || $kind == \#* || $kind != timed ]] && continue
     [[ $given == *" $tag "* ]] && { log "$tag passed over: this lane gave it back"; continue; }
+    if [ -e "$CL/$tag/done" ]; then  # done, unless its post has P's OFFLOAD_PROFILE in the other state, or none recorded,
+      # for this tree's runs (lane.sh's done_before alike): then one lane alone reopens it, its done claim set aside
+      p=$RES/$tag/post.json; [ -s "$RES/$tag/post.v8.json" ] && p=$RES/$tag/post.v8.json
+      [ -s "$p" ] || continue
+      ps=$(post_profile "$p") pw=$(want_profile "$tree" timed)
+      [ "$ps" = "$pw" ] && continue
+      mv -T "$CL/$tag" "$CL/$tag.profile.$$" 2> /dev/null || { log "$tag passed over: another lane reopened it first"; continue; }
+      log "$tag: done with OFFLOAD_PROFILE $ps, this tree's runs have it $pw: reopened, its done claim set aside as $tag.profile.$$"
+    fi
     if [ -d "$CL/$tag" ]; then
       [ -e "$CL/$tag/done" ] && continue
       cj= ch= cl=; read -r cj ch cl _ < "$CL/$tag/by" 2> /dev/null  # none without its "by" (a claim being made)

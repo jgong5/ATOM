@@ -6,8 +6,9 @@
 # code of the run's own (1) is a result: claim done, saying so, its verdict written. A run with rc [0, 0] or a non-zero
 # code ends as before (claim done, its verdict written). The trap (TERM) ends the claim in hand alike, before or after
 # a post; an earlier run's post is named as such; a TERM between a give-back and its end never gives back another lane's
-# fresh claim; a task's kills are counted (RES/claims/TAG.kills) and the TASK_KILL_CAP-th gives it up (done, saying so).
-# Prints one line a check, "N/N pass".
+# fresh claim; a task's kills are counted (RES/claims/TAG.kills) and the TASK_KILL_CAP-th gives it up (done, saying so);
+# a done claim whose post has P's OFFLOAD_PROFILE in the other state (or none recorded) for its tree's runs is reopened
+# and run again (node/profile.sh, as lane.sh's done_before), else it stays done. Prints one line a check, "N/N pass".
 set -u
 H=$(cd "$(dirname "$0")" && pwd) pass=0 total=0 C=HP_c016_a7t1 dirs=()
 trap 'rm -rf ${dirs[@]+"${dirs[@]}"}' EXIT
@@ -18,10 +19,15 @@ run_case() {  # NAME POST [TIMED_RC]: one task run by the claim lane; sets T. It
   # sends the claim lane TERM (its trap ends the claim in hand); LANE_RC, the stub's exit code; OLD=RC (OLD_TRC), an
   # earlier run's post (and its timed_rc) there before the claim, an hour old; KILLS=N, N kills counted before (as other
   # jobs' lanes count them); TASK_KILL_CAP, as the claim lane reads it; RACE=1, mv and rmdir wrapped so that
-  # once the claim is gone another lane claims it at once and the claim lane gets TERM (inside its give-back)
+  # once the claim is gone another lane claims it at once and the claim lane gets TERM (inside its give-back);
+  # DONE_POST=JSON, the task done before (its claim with "done", RES/TAG/post.json of those fields, counted); DROPS=1,
+  # the tree's cell drops OFFLOAD_PROFILE (cells/HPP.sh from v12b); KEEP_PROFILE_TREES as profile.sh reads it
   T=$(mktemp -d "/tmp/test_claim_lane.$1.XXXX"); dirs+=("$T")
   mkdir -p "$T/V/node" "$T/L" "$T/RES" "$T/home/agent_team/s6597/results/ident" "$T/bin"
-  cp "$H/est.tsv" "$T/V/"; cp "$H/node/claim_lane.sh" "$T/V/node/"
+  cp "$H/est.tsv" "$H/rules.py" "$T/V/"; cp "$H/node/claim_lane.sh" "$T/V/node/"
+  [ -s "$H/node/profile.sh" ] && cp "$H/node/profile.sh" "$T/V/node/"
+  mkdir -p "$T/B/tree/hpsna7/ATOM/spike/cells"
+  [ -n "${DROPS:-}" ] && echo 'if [ -z "${HPP_KEEP_OFFLOAD_PROFILE:-}" ]; then :; fi' > "$T/B/tree/hpsna7/ATOM/spike/cells/HPP.sh"
   {
     echo '#!/bin/bash'
     echo 'read -r kind point tree tag to < "$6"'
@@ -42,6 +48,11 @@ run_case() {  # NAME POST [TIMED_RC]: one task run by the claim lane; sets T. It
     [ -n "${OLD_TRC:-}" ] && echo "{\"timed_rc\": \"$OLD_TRC\"}" > "$T/RES/$C/bst.json"
     touch -d '1 hour ago' "$T/RES/$C"/*
   fi
+  if [ -n "${DONE_POST:-}" ]; then
+    mkdir -p "$T/RES/claims/$C" "$T/RES/$C"; echo "0 other T0 then" > "$T/RES/claims/$C/by"; touch "$T/RES/claims/$C/done"
+    python3 -c 'import json, sys; print(json.dumps({"rc": [0, 0], "verdict": {"counted": True}, **json.loads(sys.argv[1])}))' \
+      "$DONE_POST" > "$T/RES/$C/post.json"
+  fi
   mkdir -p "$T/RES/claims"; for _ in $(seq 1 "${KILLS:-0}"); do echo "0 other T0 then killed 137" >> "$T/RES/claims/$C.kills"; done
   if [ -n "${RACE:-}" ]; then
     touch "$T/race"
@@ -51,7 +62,7 @@ run_case() {  # NAME POST [TIMED_RC]: one task run by the claim lane; sets T. It
       chmod +x "$T/bin/$c"
     done
   fi
-  PATH=$T/bin:$PATH HOME=$T/home L=$T/L V=$T/V RES=$T/RES STOPAT=$(($(date +%s) + 3600)) TASK_JOB=1 \
+  PATH=$T/bin:$PATH HOME=$T/home L=$T/L V=$T/V RES=$T/RES B=$T/B STOPAT=$(($(date +%s) + 3600)) TASK_JOB=1 \
     bash "$T/V/node/claim_lane.sh" T1 0-15 128-143 63 63 "$T/tasks.txt" > /dev/null 2>&1
 }
 back='[ ! -e "$T/RES/claims/$C" ]' done_='[ -e "$T/RES/claims/$C/done" ]'
@@ -113,5 +124,17 @@ check "an earlier run's post with its codes (lane.sh: done before, skipped): don
 check "  the log names the post an earlier run's" "$(logs "done (lane rc 0; its post is an earlier run's (this run wrote none))")"
 RACE=1 run_case race '[null, null]' 137
 check "TERM inside the give-back, another lane's claim made at once: that claim is left whole" '[ "$(cut -d" " -f1 "$T/RES/claims/$C/by" 2> /dev/null)" = OTHER ]'
+ran='[ -s "$T/RES/runs_$C" ]' notrun='[ ! -e "$T/RES/runs_$C" ]'
+DONE_POST='{}' DROPS=1 KEEP_PROFILE_TREES= run_case reopen '[0, 0]' 0
+check "a done task, its post from before the field (on), its tree now off: reopened and run" "$ran && $done_"' && ls -d "$T/RES/claims/$C.profile."* > /dev/null 2>&1'
+check "  the log says why" "$(logs "done with OFFLOAD_PROFILE on, this tree's runs have it off: reopened")"
+DONE_POST='{"offload_profile": null}' DROPS=1 KEEP_PROFILE_TREES= run_case reopen_none '[0, 0]' 0
+check "a done task whose post recorded no state, its tree off: reopened and run" "$ran"
+DONE_POST='{}' DROPS=1 KEEP_PROFILE_TREES=hpsna7 run_case keep '[0, 0]' 0
+check "the same, the tree in KEEP_PROFILE_TREES (on): stays done, not run" "$notrun && $done_"
+DONE_POST='{"offload_profile": "off"}' DROPS=1 KEEP_PROFILE_TREES= run_case same_off '[0, 0]' 0
+check "a done task whose post is off, its tree off: stays done, not run" "$notrun && $done_"
+DONE_POST='{}' KEEP_PROFILE_TREES= run_case old_cell '[0, 0]' 0
+check "a done task, its post on, its tree's cell from before v12b (on): stays done, as before" "$notrun && $done_"
 echo "$pass/$total pass"
 [ "$pass" = "$total" ]

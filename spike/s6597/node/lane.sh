@@ -27,7 +27,7 @@
 # tree bad on this lane: the lane skips the tree's other runs.
 # Environment: L (node-local log dir), V (node-local scripts), RES, STOPAT (epoch s), IMG, CTR_MEM, CELL (default HPP;
 # K2P, #5758's cell over K2's inputs, smokes the flow before the second landing's inputs exist), STORE (B/STORE,
-# default tok6597), OTHER_SAME (1: the other lane is on this lane's socket). Writes L/cur_LANE ("TAG epoch") while a
+# default tok6597), OTHER_SAME (1: the other lane is on this lane's socket), KEEP_PROFILE_TREES (node/profile.sh). Writes L/cur_LANE ("TAG epoch") while a
 # run is up, for the driver's watchdog.
 set -u
 LANE=$1 CPUS=$2 SIBS=$3 OTHER=$4 OURS=$5 PLAN=$6
@@ -46,13 +46,6 @@ est() {  # POINT TREE KIND: minutes
   echo "${m:-60}"
 }
 hm_of() { (HP_MANIFEST_SHA256=none; [ ! -s "$B/in_$1/hppkg.env" ] || . "$B/in_$1/hppkg.env"; echo "$HP_MANIFEST_SHA256"); }
-want_profile() {  # TREE KIND: P's OFFLOAD_PROFILE in this tree's run (rules.offload_profile's on / off): off where the
-  # tree's cell drops it (cells/HPP.sh from v12b, laid in at stage time) unless HPP_KEEP_OFFLOAD_PROFILE reaches the
-  # container (RUN_ENV: untimed kinds only), on with a cell from before (which kept the package's OFFLOAD_PROFILE=1)
-  if grep -q HPP_KEEP_OFFLOAD_PROFILE "$B/tree/$1/ATOM/spike/cells/${CELL:-HPP}.sh" 2> /dev/null; then
-    if [ "$2" != timed ] && [[ " ${RUN_ENV:-} " =~ \ HPP_KEEP_OFFLOAD_PROFILE=[^\ ] ]]; then echo on; else echo off; fi
-  else echo on; fi
-}
 done_before() {  # TAG TREE KIND: RES/TAG's post (post.v8.json, a re-judged one, before post.json) holds it done on the
   # tree's commit and the package now laid out, with P's OFFLOAD_PROFILE as this run would have it (a post of the other
   # state is not done: walls with it on and off are never one cell)
@@ -62,7 +55,7 @@ sys.path.insert(0, sys.argv[6])
 import rules
 d = json.load(open(sys.argv[1])); v = d["verdict"]
 sys.exit(not (d.get("sha") == sys.argv[2] and d.get("hp_manifest_sha256") == sys.argv[4]
-             and rules.offload_profile(d) == sys.argv[5]
+             and str(rules.offload_profile(d)) == sys.argv[5]
              and (v["counted"] if sys.argv[3] == "timed" else d.get("rc") == [0, 0])))' \
     "$p" "$(git -C "$B/tree/$2/ATOM" rev-parse HEAD)" "$3" "$(hm_of "$2")" "$(want_profile "$2" "$3")" "$V" 2> /dev/null &&
     { [ "$3" != trace ] || [ -s "$RES/$1/crit.json" ]; }  # a trace is done once its crit.json is (a stand-in's too)
@@ -78,6 +71,7 @@ small() {  # TAG DEST
   a=$(ls -d "$r"/sim/client-* 2> /dev/null | sort -t- -k2 -n | tail -1); [ -n "$a" ] && cp "$a/summary.json" "$d/client_summary.json"
 }
 . "$V/node/other.sh"
+. "$V/node/profile.sh"  # want_profile, keeps_profile: P's OFFLOAD_PROFILE a tree's run has
 store=0
 while read -r _ _ t _; do [ -n "${t:-}" ] && [ "$(te "$t" HAS_TOKSTORE)" = 1 ] && store=1; done < <(grep -v '^#' "$PLAN")
 if [ $store = 1 ]; then
@@ -112,6 +106,7 @@ while read -r -u 3 kind point tree tag to; do
     [ "$kind" = smoke ] && env+=(-e "SMOKE_S=${SMOKE_S:-120}")
     [ "$kind" = slice ] && env+=(-e "SMOKE_S=${SLICE_S:-300}")
     if [ "$kind" != timed ]; then for w in ${RUN_ENV:-}; do env+=(-e "$w"); done; fi
+    keeps_profile "$tree" && env+=(-e HPP_KEEP_OFFLOAD_PROFILE=1)  # KEEP_PROFILE_TREES: on, timed runs too (profile.sh)
     [ -n "${TASK_SEED:-}" ] && env+=(-e "HP_SEED=$TASK_SEED")  # claim_lane.sh's task seed (cells/HPP.sh's send order)
     nb=0; [ "$ts" = 1 ] && nb=$(find "$TOK/cc.token_ids" -type f | wc -l)
     [ "$kind" = timed ] || other_wait "$tag ($kind)" || { log "$tag: HARD reached while waiting: lane stops"; exit 3; }

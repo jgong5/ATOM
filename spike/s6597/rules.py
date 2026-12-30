@@ -166,6 +166,8 @@ def verdict(r):
         )
     if r.get("offload_profile") == "off" and r.get("offload_profile_lines"):
         bad.append(f"OFFLOAD_PROFILE off in P's words, yet {r['offload_profile_lines']} [OFFLOAD-*] lines in P's logs")
+    elif r.get("offload_profile") == "off" and r.get("offload_profile_lines") is None:
+        bad.append("OFFLOAD_PROFILE off in P's words, unverified: no P log read (RUN/sim/prefill*/)")
     m = r.get("lane_mhz")
     if m is None or not MHZ_BAND[0] <= m <= MHZ_BAND[1]:
         prov.append(f"lane clock {m} MHz outside {MHZ_BAND[0]}-{MHZ_BAND[1]}")

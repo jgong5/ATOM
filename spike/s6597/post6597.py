@@ -16,6 +16,7 @@ sample.json (OUT.sample.json beside FILE); rc, errors, aborts and causality are 
 run's, over both segments, so a segment is never judged cold.
 """
 
+import gzip
 import json
 import shutil
 import subprocess
@@ -68,9 +69,11 @@ def lp_delay(sched):
 def offload_profile(run):
     """(state, lines) of a run's P OFFLOAD_PROFILE: "on" / "off" by P's words, the PREFILL_ENV line timed.sh writes in
     RUN/env.txt (rules.offload_profile_of_words; None without it); and its [OFFLOAD-PERF] / [OFFLOAD-SAVE-PROF] /
-    [OFFLOAD-LOAD-PROF] lines in P's logs (deploy.sh's RUN/sim/prefill*.log and the logs under RUN/sim/prefill*/; a
-    segment's are its server's), counted to 1000 a file: what P really ran with, words in the container's own env
-    included; None where no P log is (a re-judge reads RES's copy, which keeps none)."""
+    [OFFLOAD-LOAD-PROF] lines in P's own logs, the files under RUN/sim/prefill*/ (its server.log, or server.log.gz once
+    gzipped; a segment's are its server's), counted to 1000 a file: what P really ran with, words from the container's
+    own env included. None unless such a file was read (RUN/sim/prefill.log, deploy.sh's command log, is not one): a
+    missing or moved log is never read as no lines. A re-judge of a copy without them (RES's) keeps the count the
+    node's post (RUN/post.json) took."""
     words = None
     env = Path(run) / "env.txt"
     if env.is_file():
@@ -78,17 +81,21 @@ def offload_profile(run):
             if line.startswith("PREFILL_ENV="):
                 words = line[len("PREFILL_ENV="):]
     sim = Path(run) / "sim"
-    logs = sorted(sim.glob("prefill*.log")) + sorted(f for d in sorted(sim.glob("prefill*")) if d.is_dir() for f in d.rglob("*.log"))
+    logs = sorted(f for d in sorted(sim.glob("prefill*")) if d.is_dir() for f in d.rglob("*")
+                  if f.is_file() and (f.name.endswith(".log") or f.name.endswith(".log.gz")))
     lines = None
     for f in logs:
         n = 0
-        with open(f, "rb") as h:
+        with (gzip.open(f, "rb") if f.name.endswith(".gz") else open(f, "rb")) as h:
             for line in h:
                 if rules.OFFLOAD_LINES.search(line):
                     n += 1
                     if n == 1000:
                         break
         lines = (lines or 0) + n
+    if lines is None:
+        earlier = load(Path(run) / "post.json").get("offload_profile_lines")
+        lines = earlier if isinstance(earlier, int) else None
     return rules.offload_profile_of_words(words), lines
 
 
