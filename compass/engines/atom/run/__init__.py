@@ -5319,11 +5319,12 @@ def skip_dry_polls(engine_core) -> None:
     update, reported = scheduler._update_from_kv_xfer_finished, []
 
     def updating(output):
-        # Read before the update: the offload filter clears a milestone it
-        # consumes from the output (`process_completions`).
+        # Read before and after the update: the offload filter clears a
+        # milestone it consumes, and a simulated connector adds its finished
+        # transfers to the same object (`process_completions`).
         report = output is not None and not output.is_empty()
         result = update(output)
-        if report:
+        if report or (output is not None and not output.is_empty()):
             reported.append(True)
         return result
 

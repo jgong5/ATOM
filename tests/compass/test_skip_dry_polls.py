@@ -394,6 +394,38 @@ def test_a_pass_whose_kv_poll_reported_anything_is_followed_by_a_poll(monkeypatc
     assert until(0.2) > 0.2
 
 
+def test_a_send_its_kv_poll_found_done_is_followed_by_a_poll(
+    geometry, monkeypatch, seq_factory  # noqa: F811  the geometry fixture
+):
+    """A simulated worker reports nothing (`SimulatedKVConnector.get_finished`):
+    the poll's output enters the update empty, and the real connector adds the
+    send it finished to that object during the update
+    (`SimulatedKVConnectorScheduler.process_completions`). The pass reported."""
+    monkeypatch.setenv("ATOM_METRICS_UPDATE_INTERVAL_S", "10")  # far past the send
+    pd, x, _ = _pd(geometry, monkeypatch, seq_factory)
+    rt = pd.rt_p
+    (sent,) = pd.rt_d.send_log
+    rt.conn = Grants((KV, 0, sent[2]))
+    monkeypatch.setattr(clock, "_installed", rt)
+    core = SimpleNamespace(
+        scheduler=pd.p,
+        utility_handler=SimpleNamespace(push_metrics=lambda: None),
+        kv_transfer_enabled=True,
+        _is_engine_held=lambda: False,
+    )
+    compass_run.skip_dry_polls(core)
+    core.utility_handler.push_metrics()  # the loop's first, at the clock
+    until, _ = rt.quiet[0]
+    while x.id in pd.p.deferred_free_blocks:
+        clock.idle(lambda: rt.now + STEP)
+        output = KVConnectorOutput()
+        pd.p._update_from_kv_xfer_finished(output)
+
+    assert output.finished_sending, "the send, added by the update"
+    assert until(rt.now) == rt.now, "its idle drain may owe the work the send left"
+    assert until(rt.now) > rt.now, "nothing but the report holds the next poll"
+
+
 def test_a_pass_whose_kv_poll_consumed_a_milestone_is_followed_by_a_poll(monkeypatch):
     """The offload filter consumes a connector milestone and clears it from the
     output (`process_completions`): the pass still reported."""
