@@ -80,11 +80,12 @@ target, it runs once for each request that samples, on that many tokens:
 every decode row, or on a prefill one finishing row, counted as above. Each
 of a block's rows samples, so an `lm_head` there runs on every one. One
 whose `draft` is `CONTEXT` runs on the target's rows, writing the drafter's
-KV, but on no pad of a prefill's graph, and replays as the target's modules do,
-or on the last `most` rows of each request, and of its rows before each
-checkpoint the forward writes, where it has a `most`. On a step that samples, a
-decode step or a prefill that produces output, that pass runs before
-`forward_done_event`, inside the target's time.
+KV, but on no dummy and no pad of a prefill's graph, nor of a decode's where
+its `runs` leaves them out, V4.1's in ATOM's own modules, and replays as the
+target's modules do, or on the last `most` rows of each request, and of its
+rows before each checkpoint the forward writes, where it has a `most`. On a
+step that samples, a decode step or a prefill that produces output, that pass
+runs before `forward_done_event`, inside the target's time.
 
 A module with `passes` is a serial drafter's (MTP or Eagle3), which runs once
 for each draft token, or with `passes` 1, once before them (Eagle3's `fc`,
@@ -126,8 +127,8 @@ kind of its kernels (`_kernels`): Kimi-K3's `roofline.mono_k1` and `roofline.mon
 DeepSeek-V4's those or `roofline.mono_layer`,
 GLM-5.2's and Qwen3.8's `roofline.mono_layer`, DeepSeek-V4.1's all three, and its
 `roofline.mono_compress` and `roofline.mono_engram`; its DSpark draft's passes the
-first three and `roofline.mono_head`; MiniMax-M3's `roofline.mono_layer`,
-`roofline.mono_pre` and `roofline.mono_post`. A term is `declared`, its
+first three and `roofline.mono_head`, its draft-KV pass `roofline.mono_context`;
+MiniMax-M3's `roofline.mono_layer`, `roofline.mono_pre` and `roofline.mono_post`. A term is `declared`, its
 note naming each input, when a spec field one of its modules read for the
 bound that won, or for its collective, is neither from a datasheet nor
 probed, and `analytical` otherwise. Its `by_bound` holds each module's kernel
@@ -367,7 +368,8 @@ def _traffic(m: Module, view: BatchView, tokens: int, sampled: int) -> float:
     width = max(streams or [p.dims[1] for p in m.parts if p.kind == "gemm"])
     # Check a newly placed kernel against its arguments: no branch here refuses it.
     ends = 2
-    if m.kind in ("mono_compress", "mono_head"):  # it writes KV alone, or ids
+    # It writes KV alone, or ids.
+    if m.kind in ("mono_compress", "mono_head", "mono_context"):
         ends = 1
     # MiniMax-M3 and Kimi-K3 hand a layer's output on beside the residual, not added:
     # a row more for the kernel that opens a layer, and for the one that closes it.
@@ -526,19 +528,22 @@ class StepRooflineBackend(CostBackend):
         by = {kernel: p[kernel]} | {k: p[k] for k in COMM if p[k]}
         return (comm[0], p[kernel] + comm[1], comm[2]), notes, by
 
-    def _kernels(self, held, shapes: Counter, step, peer=False) -> tuple[Counter, str]:
+    def _kernels(
+        self, held, shapes: Counter, step, peer=False, wrote=None
+    ) -> tuple[Counter, str]:
         """`shapes`, the target's modules or the drafter's; on a `step` Mono serves
         some of `held`, the same modules, on, those one of its kernels runs are one
         module of its name, priced on their summed work but its own `_traffic`: a
         bandwidth curve's times hold a launch each, so dropping their floors alone would
-        keep them. And what the price says where Mono's kernels do not import."""
+        keep them. And what the price says where Mono's kernels do not import. A drafter's
+        KV pass runs on `wrote`, the target's step."""
         if not held or step is None:
             return shapes, ""
-        key = held is self.blocks, step, peer
+        key = held is self.blocks, step, peer, wrote
         if key not in self.served:
             kernels, alone, said = {}, Counter(), ""
             for placed, m in held:
-                at = _kernel(placed, step, peer)
+                at = _kernel(placed, wrote if m.draft == CONTEXT else step, peer)
                 if at == m.kind:
                     lone = dataclasses.replace(m, ranks=1, fused=False)
                     alone.update(placed.apart or (lone,))
@@ -650,10 +655,10 @@ class StepRooflineBackend(CostBackend):
         idle = self._idle(batch_view)
         drafting = bool(sampled) or batch_view.moe_routed_rows is not None
         held: dict[tuple, list] = {}  # by pass, what one kernel of a drafter runs
-        step = None
+        wrote, step = step, None
         if self.blocks and (decode or _finishing(batch_view)):
             step = self._draft_bs(batch_view), max(m.draft for m, _ in self.blocks)
-        drafted, _ = self._kernels(self.blocks, self.drafted, step)
+        drafted, _ = self._kernels(self.blocks, self.drafted, step, peer, wrote)
         for m, count in ({} if idle else drafted).items():
             sums = kv if samples and m.draft == CONTEXT else drafts
             if m.passes:
@@ -664,8 +669,10 @@ class StepRooflineBackend(CostBackend):
                         self._add(own, count * alike, at, heads, refuse, sums)
                 continue
             # A prefill graph's pad rows are cut before the drafter's KV pass.
-            fed = sum_tokens(rows) if batch_view.graph_tokens else tokens
-            at = self._at(m, batch_view, fed)
+            cut = batch_view.graph_tokens or not m.runs[1]
+            at = self._at(m, batch_view, sum_tokens(rows) if cut else tokens)
+            if m.draft == CONTEXT and batch_view.dp_dummy:
+                at = None  # ATOM writes no context after a dummy
             # Every row of a block samples: a standalone draft's LM head runs
             # on each.
             block = at[1] if at and m.draft > 0 else 0
