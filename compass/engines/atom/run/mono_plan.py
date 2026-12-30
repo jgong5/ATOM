@@ -739,7 +739,7 @@ def mono_layers(tree, drafted, found: list) -> list:
         mark = next((mark for at, mark in marks.items() if name.startswith(at)), {})
         if name == "input_layernorm" and summed:
             # Only the first layer's input is still to sum, in a launch of its own.
-            both = replace(m, dims=m.dims[:1], residual=min(m.residual, 1))
+            both = replace(m, dims=m.dims[:1], residual=0)
             alone = (both,) if m.layer == first[0] else ()
             alone += (replace(m, ranks=1, fused=False, residual=0),) if mark else ()
             mark = {"again": m.dims[:1], "apart": alone} if alone else mark

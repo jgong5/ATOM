@@ -261,20 +261,24 @@ def _arithmetic(layer, name, types: LayerTypes) -> list[Module]:
 def with_add(parent, name) -> bool:
     """Whether `parent` hands its norm at `name` the residual too, which the norm's kernel
     then adds: by a call in its `forward` that holds the norm and two values or more, or
-    a stage of SGLang's. A stack's first input norm is handed none, nor an MTP block's."""
+    a stage of SGLang's whose previous one leaves the addition to it. The norm a stack's
+    first layer, or an MTP block, runs first has no residual yet."""
     last = name.rpartition(".")[2]
-    first = "layers.0." in name or "mtp_block." in name
-    if first and last.startswith(("input", "att")):
-        return False
-    if _is(parent, "sglang.srt.models.exaone4.Exaone4Model"):  # added ahead of it
-        return False
-    for stage in vars(parent).values():
-        read = getattr(getattr(stage, "declaration", None), "read", None)
-        plain = getattr(read, "is_plain_norm", False)
-        if plain and stage.norm is getattr(parent, last):
-            return True
+    final = [*getattr(parent, "layers", ())][-1:]
+    for stage in [s for m in (parent, *final) for s in vars(m).values()]:
+        made = getattr(stage, "declaration", None)
+        if made and stage.norm is getattr(parent, last):
+            before = made.read.is_plain_norm and made.previous
+            return bool(before and before.update.is_plain_add)
+        if made and made.terminal and not made.update.is_plain_add:
+            return False  # the stack's end adds it ahead of the final norm
     norm = f"self.{last}"
     source = textwrap.dedent(inspect.getsource(type(parent).forward))
+    kind = type(getattr(parent, last))
+    norms = "|".join(n for n, c in parent.named_children() if type(c) is kind)
+    first = ".0." in name or "mtp_block." in name
+    if first and re.findall(rf"self\.(?:{norms})\b", source)[:1] == [norm]:
+        return False
     calls = [c for c in ast.walk(ast.parse(source)) if isinstance(c, ast.Call)]
     held = [[ast.unparse(e) for e in (c.func, *c.args)] for c in calls]
     return any(norm in h and len(h) - (h[0] != norm) > 2 for h in held)

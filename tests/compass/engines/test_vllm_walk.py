@@ -490,14 +490,20 @@ def test_a_layers_own_sums_are_launches_where_no_norm_fuses_them():
     assert terms(layer, "cut") == terms(layer, "whole") == bare
 
 
-def _handed(self, h, residual):  # as the layers of most models
-    h, residual = self.input_layernorm(h, residual)
-    h, residual = self.post_attention_layernorm(self.self_attn(h), residual)
+def _handed(self, h, residual):  # Domyn Edge's, whose names are its own
+    if residual is None:
+        residual, h = h, self.pre_attention_norm(h)
+    else:
+        h, residual = self.pre_attention_norm(h, residual)
+    h = self.self_attn(h)
+    if self.training:  # openPangu's, under its `sandwich_norm`
+        h = self.post_attention_layernorm(h)
+    h, residual = self.post_attention_layernorm(h, residual)
     return self.mlp(h), residual
 
 
 def _ends(self, h, residual):
-    for layer in self.layers:
+    for layer in self.h:
         h, residual = layer(h, residual)
     h, _ = self.norm(h, residual)
     return h
@@ -506,18 +512,21 @@ def _ends(self, h, residual):
 @pytest.mark.parametrize("graph", GRAPHS)
 def test_a_norm_handed_the_residual_reads_it_and_writes_the_sum(graph):
     tree = _qwen3_8b()
+    tree.model.h = tree.model._modules.pop("layers")  # EXAONE's name for them
+    for layer in tree.model.h:
+        layer.pre_attention_norm = layer._modules.pop("input_layernorm")
     bare = walk.walk(tree, *GRAPHS[graph])
     assert not [m for m in bare if m.residual]
-    for layer in tree.model.layers:
+    for layer in tree.model.h:
         layer.__class__ = type("Layer", (nn.Module,), {"forward": _handed})
     tree.model.__class__ = type("Model", (nn.Module,), {"forward": _ends})
     walked = walk.walk(tree, *GRAPHS[graph])
     assert {m.name: m.residual for m in walked if m.residual} == {
-        "model.layers.0.post_attention_layernorm": 2,
-        "model.layers.1.input_layernorm": 2,
-        "model.layers.1.post_attention_layernorm": 2,
+        "model.h.0.post_attention_layernorm": 2,
+        "model.h.1.pre_attention_norm": 2,
+        "model.h.1.post_attention_layernorm": 2,
         # Nothing reads its sum, which Inductor drops from a kernel of its own.
-        "model.norm": 1 if graph == "whole" else 2,
+        "model.norm": 1 if graph in ("cut", "whole") else 2,
     }
     assert [dataclasses.replace(m, residual=0) for m in walked] == bare
 
