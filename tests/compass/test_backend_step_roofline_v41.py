@@ -383,6 +383,30 @@ def test_a_dummy_runs_what_its_own_row_runs_with_and_without_a_token_graph(spec)
 
 
 @BOUND
+def test_a_token_graph_copies_what_an_eager_region_returns_new(spec):
+    # An Engram's result on every rank the graph runs on, after an idle one's own copy
+    # of the residual; a decoding rank's attention output too. No graph, no copy.
+    clone = Module("clone", KIND, (8, 8), runs=(False, True, True))
+    copy = Module("copy", KIND, (8, 8), runs=(True, True, False))
+    output = Module("output", KIND, (4, 4), runs=copy.runs, write=(0, 1))
+    chunk, decode = prefill((5, 9)), view((1, 30, True))
+    dummy = BatchView((RequestShape(1, 1, False),), dp_dummy=True, group_rows=(1, 8))
+    one, bucket, out = (
+        _module(Work({}, n * 2), spec) for n in (2 * 8, 8 * 2 * 8, 8 * 2 * 4)
+    )
+    beside = dataclasses.replace(decode, group_prefills=True)
+    for step, eager, graph in (
+        (dummy, one, 2 * bucket),
+        (chunk, 0, bucket),
+        (beside, 0, bucket + out),
+    ):
+        for tokens, seconds in ((None, eager), (8, graph)):
+            on = dataclasses.replace(step, graph_tokens=tokens)
+            got = _cost([TARGET, clone, copy, output], on, spec)
+            assert got.get(f"roofline.{KIND}", 0) == pytest.approx(seconds)
+
+
+@BOUND
 def test_a_prefills_token_graph_runs_its_launches_at_the_bucket(spec):
     # 5 tokens in an 8-token graph, a peer's 6 beside: the projection runs on 8 rows
     # and the MoE moves both ranks' 8. The attention, the experts, the LM head and the
@@ -976,8 +1000,9 @@ def test_a_v41_prefill_that_finishes_a_prompt_gathers_the_rows_it_replays(built)
     found = [(n, *dims) for _, n, kind, dims, *_ in built[1]["modules"] if kind == KIND]
     # On padding alone, each attention's zeros, an Engram's copy of the residual in
     # layers 1 and 14, and the forward's output zeroed again, its bytes counted above.
+    # On a token graph, each Engram's result copied to where the graph reads it.
     idle = [(0, 0, 5120)] * 20 + [(128, 0, 5120)] * 19 + [(1, 0, 5120), (0, 0, 0)]
-    idle += [(0, 4 * 5120, 4 * 5120)] * 2
+    idle += [(0, 4 * 5120, 4 * 5120)] * 4
     assert sorted(found) == sorted([*moves, (0, 0, 5120), *idle])
     # A chunk that finishes no prompt zeroes its output alone.
     zeros = _module(Work({}, 4096 * 2 * 5120), spec)
@@ -1032,7 +1057,9 @@ for mode in "auto", "off":
     os.environ["ATOM_DSV41_A8W4_ATTN"] = mode
     a8w4[mode] = [[[m.dims, m.write] for m in walk(tree) if m.kind == "rotary"],
                   [m.act for m in walk(tree) if m.kind == "sparse_attention"],
-                  [m.dims[-1] for m in walk(tree) if m.kind == "launch"]]
+                  [m.dims[-1] for m in walk(tree) if m.kind == "launch"],
+                  [[m.dims, m.runs, m.write] for m in walk(tree)
+                   if m.name.endswith((".clone", ".copy"))]]
 print(json.dumps({"dp": config.parallel_config.data_parallel_size, "heads": heads,
                   "a8w4": a8w4}))
 """
@@ -1047,12 +1074,19 @@ def test_a_v41_layer_over_an_fp4_pool_takes_atoms_choice_of_q(dep4):
     # MI355X runs A8W4, an MXFP8 Q, unless it is switched off; then a bf16 Q, whose
     # prefill attends a bf16 copy of the KV row, on each of its 40 layers; the last
     # rotates its one query apart. At TP 1 a rank holds all 64 heads.
-    # A8W4 lists its entries in int32, the bf16 Q's attention in int64.
+    # A8W4 lists its entries in int32, the bf16 Q's attention in int64. The latter's
+    # decode returns a new output, copied in each of the 20 layers a token graph holds.
+    # An idle rank clones the residual with and without one, for both Engrams; a token
+    # graph copies their results on every rank.
     for mode, act, query, copy, entry in (
         ("auto", "fp8", 4 * Q_FP8, 0, 4),
         ("off", "bf16", 4 * Q_BF16, 512 * 2, 8),
     ):
-        rotary, acts, lists = dep4["a8w4"][mode]
+        rotary, acts, lists, copies = dep4["a8w4"][mode]
+        held, residual = [True, True, False], [4 * 5120] * 2
+        engrams = [[residual, [False, True, True], [0, 0]], [residual, held, [0, 0]]]
+        outputs = [[[64 * 512] * 2, held, [0, 1]]] * 20 * (mode == "off")
+        assert sorted(copies) == sorted(engrams * 2 + outputs)
         assert acts == [act] * 40 and lists == [entry] * 9
         assert rotary[:-1] == [[[512] * 2, [query, query + copy]]] * 39
         assert rotary[-1] == [[512] * 2, [query, copy]]
