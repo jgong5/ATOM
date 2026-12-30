@@ -418,7 +418,9 @@ class Wire:
     def __init__(self) -> None:
         self._s: list[float] = []
         self._e: list[float] = []
-        self.ver = 0  # changes counted (`add`, `forget_before`): `NicPS.next_end`'s cache reads it
+        # changes counted (`add`, a `forget_before` that drops a span): `NicPS.next_end`'s
+        # cache reads it
+        self.ver = 0
 
     def add(self, start: float, end: float) -> None:
         bisect.insort(self._s, start)
@@ -439,8 +441,9 @@ class Wire:
         # earliest starts are all before it: dropping both leaves every count
         # at floor or later as it was.
         m = bisect.bisect_left(self._e, floor)
-        del self._e[:m], self._s[:m]
-        self.ver += 1
+        if m:  # nothing dropped, nothing changed: the version stays
+            del self._e[:m], self._s[:m]
+            self.ver += 1
 
     def __len__(self) -> int:
         return len(self._e)
