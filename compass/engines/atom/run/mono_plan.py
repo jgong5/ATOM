@@ -506,7 +506,7 @@ def v41_kernels(tree, drafted, found: list) -> list:
     context = draft and deploy.kv_fp8 and plan.draft_ctx_key(1) is not None
     context = context and runner.MonoDraftContext._refusal(draft) is None
     if hi:
-        draft, columns, split = _v41_hi(tree, config, deploy, draft, kernels)
+        draft, sliced, split = _v41_hi(tree, config, deploy, draft, kernels)
         context = draft
     else:
         draft = draft and _v41_draft(config, deploy, draft, kernels)
@@ -529,7 +529,7 @@ def v41_kernels(tree, drafted, found: list) -> list:
         dims, dp, share = built.moe_dims, built.dp, built.moe_dims.sh_inter
         sharded = any(map(built.shard, range(1, built.max_rows + 1)))
         if hi:
-            sharded = columns and not m.draft
+            sharded = sliced and not m.draft
         part = next(part for start, part in V41_PARTS if name.startswith(start))
         own = {
             "attn.index_lists": (0,),  # K1 writes none, and K2 reads none
