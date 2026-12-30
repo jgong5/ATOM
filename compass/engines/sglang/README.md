@@ -307,9 +307,10 @@ out of the host law. It fits every free step of a recording without those readin
 `step_linear` gives a step's device seconds `D`: its products as `operators` states them,
 and a fitted price of its rows. It has a vector for a decode and one for a step with a
 prompt, over [vLLM's columns](../vllm/README.md#step-law-and-host-law) of the same names,
-a prompt step's rows as scheduled. A decode that replays a graph is priced at the graph's
+a prompt step's as plain sums, `k` = 1. A decode that replays a graph is priced at the graph's
 rows, its padding ones last at one token of context, a larger one at its own. `fit` picks
-`slot`'s `k` from two recordings or more, and takes 1 with one, as `slots` in the law says.
+the decode vector's `k` from two recordings or more, and takes 1 with one. `slots` in the law
+says why for both vectors.
 A law fitted before these columns is refused: fit it again. A step priced outside the recorded range logs
 `compass step extrapolated:` and the price's source.
 
@@ -401,6 +402,9 @@ before it sends the output; and the scheduler's advance its rank's scheduler LP.
 A kind the term lacks is charged 0 s, and one warning before the server starts names
 it. A one-row decode outside `tokens` is charged 0 s; the first one warns. SGLang's own
 encodes as its app starts are not charged. Without a term nothing is hooked.
+
+Known gap: the first prompt of 32,768 characters or more costs a server about 210 ms once,
+while SGLang builds its plan for splitting prompts. No term holds it.
 
 No recorder fits `decode_batch`: time it on the host the entry's `key` names, with
 the model's tokenizer, and state it by hand. Time `batch_decode` of 2, 8 and 64 rows of
