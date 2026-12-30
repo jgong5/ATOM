@@ -208,9 +208,10 @@ def test_idle_drain_skips_dispatch_when_the_connector_has_nothing():
     assert proc.runner_mgr.polls == 1  # status is still polled
 
 
-def test_idle_drain_is_paced():
+def test_idle_drain_is_paced(monkeypatch):
     # The busy loops never block, so an unpaced drain would fire one worker
     # RPC round per spin.
+    monkeypatch.setattr(engine_core_mod, "monotonic", lambda: 1.0)
     proc = _engine(connector=FakeConnector(pending=True))
     proc._advance_idle_kv_transfer()
     proc._advance_idle_kv_transfer()
