@@ -288,7 +288,10 @@ def k3_kernels(tree, found: list) -> list:
         at = (k for start, k in kernels[m.layer].items() if name.startswith(start))
         own = rows.get(name, 0)
         read = (own, *m.dims[1:]) if 0 < own < m.dims[0] else ()
-        return replace(m, mono=next(at, ()), mono_dims=read)
+        # One module that K2 runs on every step served.
+        opens = m.layer == min(kernels) and name == "self_attn.o_proj"
+        apart = (OPENS,) if opens else ()
+        return replace(m, mono=next(at, ()), mono_dims=read, apart=apart)
 
     return [placed(m) for m in found]
 
@@ -441,6 +444,11 @@ V41_PARTS = (
 )
 #: What one launch runs after the draft's last stage, two of them that stage's own.
 V41_DRAFT_HEAD = ("head", "markov", "norm", "confidence_head")
+#: What ATOM's own modules launch before the draft's block, and its kernels do without.
+V41_DRAFT_READS = ("windows", "lists", "src_lists")
+#: The launch that opens a step or a draft pass Mono serves, which every kernel of it waits
+#: on: a fence and the words no epoch frees, or Qwen3.8's metadata, a floor's worth.
+OPENS = Module("", "launch")
 
 
 def v41_kernels(tree, drafted, found: list, rest=False) -> list:
@@ -558,13 +566,15 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
             part, own = "verify", (*d, 1, 0) if m.kind == "lm_head" else ()
         elif m.draft and layer in ("state", "streams"):
             layer, part = -1, layer
+        elif m.draft and layer in V41_DRAFT_READS:  # its kernels read the pool
+            layer, part, own = "0", "k1", (0, 0)
         elif m.kind == "mhc":
             part = "k2" if layer in seams else "k1"
             seams.add(layer)
             own = (d[0], d[1] // built.tp) if sharded else ()
             last = not (hi or m.draft) and layer == len(plan.layers) - 1
             if part == "k2" and last:
-                m = replace(m, apart=_v41_gathers(plan, deploy, d[1], context))
+                m = replace(m, apart=_v41_beside(tree, plan, deploy, d[1], context))
         elif part == "engram":
             own = d[0] // plan.tp, d[1]
         elif name == "ffn.experts":
@@ -582,7 +592,12 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
             gather = Module("", "norm", d[1:], mono=left, draft=m.draft, **columns)
             m = replace(m, apart=(gather,))
         if m.draft and part == "state":
-            m = replace(m, apart=(replace(m, dims=(d[0], rows * d[0], 1)),))
+            # As `V41MonoDecodeRunner._bind_embedding` binds the peers' shards.
+            peers = built.tp > 1 and built.dp == 1
+            own = replace(m, dims=(d[0], rows * d[0], 1)) if peers else m
+            # Of an int64 anchor, each row's position, ring row and key range: 28 bytes.
+            meta = Module("", "hc_mix", (4, 14 * rows, 1), draft=m.draft)
+            m = replace(m, apart=(own, replace(OPENS, draft=m.draft), meta))
         return replace(
             m,
             mono=mono,
@@ -653,13 +668,18 @@ def _v41_split(plan, ratio: int) -> tuple:
     return tuple(edges) if any(edges) else ()
 
 
-def _v41_gathers(plan, deploy, hidden: int, context) -> tuple:
-    """What `plan`'s runner launches after its last kernel, by the rows it does at: the
-    gather of every row of a token-parallel step, the DSpark taps' with it, or of every
-    column of a sharded one, whose taps the kernels push. The first are stacked before
-    their gather, but not a hidden state that goes alone, and copied out of it one by
-    one; the taps pushed are landed by a launch of their own, but where one launch
-    writes the draft's context from them, as it does into fp8 windows alone
+def _v41_beside(tree, plan, deploy, hidden: int, context) -> tuple:
+    """What `plan`'s runner launches beside its layers' kernels, by the rows it does at.
+    Before them, its opening launch and the step's metadata (`write_step_meta`): of a
+    row's position and request, its ring row and key range, and each walk plan's 256
+    tasks, one plan a compression ratio whose full layers score an fp4 index. A walk
+    plan's words of a row's share are left out, a lower bound.
+
+    After them, the gather of every row of a token-parallel step, the DSpark taps' with
+    it, or of every column of a sharded one, whose taps the kernels push. The first are
+    stacked before their gather, but not a hidden state that goes alone, and copied out
+    of it one by one; the taps pushed are landed by a launch of their own, but where one
+    launch writes the draft's context from them, as it does into fp8 windows alone
     (`V41MonoDecodeRunner.write_context`)."""
 
     def launch(runs, kind, *dims, **group):
@@ -669,6 +689,13 @@ def _v41_gathers(plan, deploy, hidden: int, context) -> tuple:
     def copy(runs, width):
         return launch(runs, "hc_mix", width, width)
 
+    scored = {
+        spec.ratio
+        for spec, block in zip(tree.topology, tree.layers)
+        if block.attn.indexer is not None and spec.candidate_source is None
+    }
+    walks = len(scored) * deploy.index_fp4
+    meta = Module("", "launch", (6, 10, 2048 * walks))
     taps, group = len(deploy.aux_ids), {"ranks": plan.tp, "fused": True}
     held = (1 + taps) * hidden
     rows = launch(plan.tok_par, "norm", held, gathers=True, **group)
@@ -677,7 +704,7 @@ def _v41_gathers(plan, deploy, hidden: int, context) -> tuple:
     copies += [copy(plan.tok_par, hidden)] * (1 + taps)
     if taps and not context:
         copies.append(copy(plan.pushes_taps, taps * hidden))
-    return rows, columns, *copies
+    return OPENS, meta, rows, columns, *copies
 
 
 def _v41_layer(plan, s, n, first, launched=False, mark="") -> dict:
@@ -725,9 +752,7 @@ def _v41_draft(config, deploy, drafted, kernels):
         kernels[-1, "head"].append(head)
         # The last stage's reduction, as its layer's above has it, but in the head.
         kernels[-1, "streams"].append(head or kernels[f"{n}", "streams"][-1])
-        # As `V41MonoDecodeRunner._bind_embedding` binds the peers' shards.
-        peers = plan.tp > 1 and plan.dp == 1
-        kernels[-1, "state"].append("hc_mix" if peers else None)
+        kernels[-1, "state"].append("hc_mix")
     return plan
 
 
@@ -778,7 +803,8 @@ def m3_kernels(tree, found: list) -> list:
         if m.draft or m.passes:
             return m
         if m.kind == "norm" and m.layer < 0 and m.fused:  # the model's final norm
-            return replace(m, mono=((most, m.kind),))
+            alone = replace(m, ranks=1, fused=False)
+            return replace(m, mono=((most, m.kind),), apart=(alone, OPENS))
         if m.layer < (0 if split else first):
             return m
         if (layer := bound.get(m.layer)) is None:
@@ -939,10 +965,12 @@ def _qwen38(tree, drafted, config) -> dict:
         return {}
     validate_layer(drafted.model.layers[0])  # refused, the target runs native too
     verifies = tuple((n, SPEC) for n in BATCHES)
-    ple = verifies, ("ple.",), {}
+    ple = verifies, ("ple.",)
+    opens = {"attn_hyper_connection.mix": {"apart": (OPENS,)}}  # in any layer's kernel
     passes = verifies + tuple((n, 1) for n in BATCHES)
-    served = {(m.layer_idx, False): ple for m in tree.model.layers}
-    return served | {(0, True): (passes, (), {"mlp": {"head": True}})}
+    served = {(m.layer_idx, False): (*ple, {}) for m in tree.model.layers}
+    served[0, False] = *ple, opens
+    return served | {(0, True): (passes, (), {"mlp": {"head": True}, **opens})}
 
 
 #: By model class, by (layer, the drafter's): `Module.steps`, the names run apart, and

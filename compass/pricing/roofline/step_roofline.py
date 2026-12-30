@@ -669,6 +669,8 @@ class StepRooflineBackend(CostBackend):
                 for own, at, heads, alike in self._serial(m, batch_view, drafting):
                     if k := _kernel(own, _step(*at)):
                         held.setdefault((k, at, heads, alike), []).extend([own] * count)
+                        for apart in own.apart:
+                            self._add(apart, count * alike, at, heads, refuse, sums)
                     else:
                         self._add(own, count * alike, at, heads, refuse, sums)
                 continue
