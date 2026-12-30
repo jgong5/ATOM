@@ -1,0 +1,9 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: splitting batch 7's c256 a VOID_IDENTITY (hpsna7; hpsna4 was
+# IDENTICAL), untimed, one card each, kind letter x (a split run; paired with the timed task of the same tag, t for x):
+# 1 hpsna7 under COMPASS_KV_PROJ_CHECK + STOP_CHECK: a raise means d5 or d6 changed something, none clears them;
+# 2 hpsna6 (hpsna4 + 5a + d5 + d6 + dry_sig, no _lbts fix), STOP_CHECK only;
+# 3 hpsna5 (hpsna4 + 5a alone), STOP_CHECK only: 5a split from d5/d6.
+# Each against the old snapshot's HP_c256_time (identity verdict in verdict6597.json and ident_cmp's A_VS_44 line).
+1 ident c256 hpsna7 HP_c256_a7x1 14400 always COMPASS_KV_PROJ_CHECK=1 COMPASS_KV_STOP_CHECK=1
+2 ident c256 hpsna6 HP_c256_a6x1 14400 always COMPASS_KV_STOP_CHECK=1
+3 ident c256 hpsna5 HP_c256_a5x1 14400 always COMPASS_KV_STOP_CHECK=1

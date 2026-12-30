@@ -48,7 +48,7 @@ TIMING = (
     "start",
     "end",
 )
-TASK = re.compile(r"^HP_c(\d{3})_([a-dghkmnpqr])(\d)([trsky])(\d)$")  # y: a repeat beside a profiler, as s  # t timed; r, s, k repeats (k: on the check trees)
+TASK = re.compile(r"^HP_c(\d{3})_([a-dghkmnpqr])(\d)([trskyx])(\d)$")  # y: beside a profiler; x: a split run  # t timed; r, s, k repeats (k: on the check trees)
 
 
 def version(tree):
@@ -266,7 +266,7 @@ def main():
             for tag in sorted(
                 n
                 for n in names
-                if (m := TASK.match(n)) and m.group(4) in ("t" if k == "t" else "rsky") and m.group(1) != "160"
+                if (m := TASK.match(n)) and m.group(4) in ("t" if k == "t" else "rskyx") and m.group(1) != "160"
             ):
                 m = TASK.match(tag)
                 v = {"a": "e", "b": "f"}.get(m.group(2), m.group(2)) if m.group(4) == "k" else m.group(2)  # k: the check trees
