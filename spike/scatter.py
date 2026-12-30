@@ -78,7 +78,7 @@ def time(prompts, out, passes=15):
         new, p = int(name.split("|")[1]), z[name]
         exits |= {(name, how, "", 0): prompt([(new, len(p) - new)], x) for how, x in (("the serve's order", p), ("in order", order(len(p))))}
     with open(out, "w") as f:
-        for part, make, loads in (("exit", None, None), ("prompt", prompt, PROMPTS), ("decode", decode, DECODES)):
+        for part, make, loads in (("prompt", prompt, PROMPTS), ("decode", decode, DECODES), ("exit", None, None)):
             for name, load in (loads or {"": None}).items():
                 calls = {(name, *key): make(load, p) for key, p in cases(sum(sum(r) if make is prompt else r for r in load)).items()} if make else exits
                 for state, first in (("emptied", big.sum), ("as left", lambda: None)):
