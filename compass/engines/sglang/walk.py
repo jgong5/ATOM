@@ -151,7 +151,8 @@ def _native(m, tree, native, adds, fp32, aiter) -> Module:
     """`m` in SGLang's own PyTorch, a kernel an operator, under `--rl-on-policy-target`
     (`native`) or, for OLMo2's norms of Q and K, always. A Qwen3 then holds the weights
     `fp32`, whose cast to bf16, or their output's for what reads it, is counted here.
-    `adds`: the layers add their residuals themselves. `aiter`: the norms aiter runs."""
+    `adds`: the layers add their residuals themselves. `aiter`: the norms aiter runs whatever the option.
+    """
     at, _, name = m.name.rpartition(".")
     heads = m.kind == "norm" and name in ("q_norm", "k_norm")
     native = native or heads and engines._is(tree.get_submodule(at), OLMO2)
@@ -294,7 +295,6 @@ def walk(
     asked = {(getattr(m, "kv_cache_dtype", ""), attention(m.attn_mqa)) for m in layers}
     dense = gfx95 and backends[0] == "triton" and asked == {("fp8_e4m3", shape)}
     native = any(getattr(m, "_force_native", False) for m in tree.modules())
-    # DeepSeek's norms of its latents run in aiter's kernel whatever the option.
     latents = [m for m in layers if hasattr(m, "q_a_layernorm")]
     aiter = [n for m in latents for n in (m.q_a_layernorm, m.kv_a_layernorm)]
     found = []
@@ -380,10 +380,9 @@ def walk(
                 up = tree.get_submodule(m.name.rpartition(".")[0]).attn_mha
                 m = dataclasses.replace(m, captured=up.tp_q_head_num * up.v_head_dim)
         if fp8:
-            last = mha, dense, fp8_gemm, native
-            quantized = _quantized(m, tree, backends, gfx95, *last)
-            m = dataclasses.replace(m, quantized=quantized)
-            if m.name.endswith("fused_qkv_a_proj_with_mqa") and quantized[0] == inf:
+            own = _quantized(m, tree, backends, gfx95, mha, dense, fp8_gemm, native)
+            m = dataclasses.replace(m, quantized=own)
+            if m.name.endswith("fused_qkv_a_proj_with_mqa") and own[0] == inf:
                 layer = tree.get_submodule(m.name.rpartition(".self_attn.")[0])
                 aiter.append(layer.input_layernorm)  # one kernel with its quantization
         if not m.name.endswith("attn_mha"):
