@@ -13,6 +13,7 @@ import itertools
 import json
 import os
 import pickle
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -30,7 +31,9 @@ from test_roofline_kimi_mono_launches import (
     reached,
 )
 
+from compass.cost.registry import build_backend
 from compass.cost.work import CONTEXT, _work
+from compass.engines.atom.run import deployment
 from compass.pricing import CostRefused
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -771,3 +774,73 @@ def test_a_graphs_pad_rows_count_where_its_index_keys_split(
     assert whole - own == split * rows * 100000 * 64 * 7 / 8
     cost = StepRooflineBackend(_machine(), walked, padded=padded).price(step)
     assert sum(t.seconds for t in cost.terms) * 1e6 == pytest.approx(us, abs=0.002)
+
+
+def _ran(name: str, step, **run) -> tuple[dict, float]:
+    """The prices of `step` as the ATOM deployment `name` runs it under the run file
+    `run`, and the target's seconds, in us."""
+    parallel = SimpleNamespace(data_parallel_size=8 if name[0] == "d" else 1)
+    config = SimpleNamespace(tensor_parallel_size=1, parallel_config=parallel)
+    run["step_roofline"] = True
+    made = deployment(run, config, _machine())
+    made = dataclasses.replace(made, modules=_walks(name)[0])
+    cost = build_backend(run, made).price(step)
+    prices = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
+    return prices, sum(t.seconds for t in cost.terms) * 1e6
+
+
+def _verify(context: int, *queries: int):
+    return _step(*[(n, context, True) for n in queries])
+
+
+@pytest.mark.parametrize(
+    "name,context,us",
+    [
+        ("hi", 1024, 1303.325),
+        ("hi", 200000, 1305.807),
+        ("hi tp2", 100000, 4669.061),
+    ],
+)
+def test_the_hi_path_runs_a_verify_short_at_its_end_alone_whole(name, context, us):
+    """Its program computes six rows a request, a pad row on its request's context."""
+    prices, target = _ran(name, _verify(context, 6, 5))
+    assert target == pytest.approx(us + 2 * 1.4575, abs=0.002)
+    whole = _step((6, context, True), (6, context + 1, True))
+    assert prices == _ran(name, whole)[0]
+    # ATOM refuses one short before its end, which stays at its own rows.
+    refused = _verify(context, 5, 6)
+    assert _ran(name, refused)[0] == _seconds(_walks(name)[0], refused)
+
+
+@pytest.mark.parametrize(
+    "queries,bs,context,us",
+    [
+        # As on the graph of 48 rows, and as a graph's keys split by its pad rows too.
+        ((1,) * 33, 48, 1024, 2881.565),
+        ((1,) * 12, 16, 200000, 1416.914 - 3 * 10.609),
+        ((4,) * 3, 4, 200000, 1322.345),
+        # 1555.734 at 15 rows, which split no keys: 16 read 22.4 MB less at each of three
+        # layers, 3.58 us, and the pad row takes 0.63 us, most of it in the head.
+        ((4, 4, 4, 3), None, 200000, 1545.625),
+    ],
+)
+def test_an_eager_decode_runs_its_batch_at_its_longest_query(queries, bs, context, us):
+    step = dataclasses.replace(_verify(context, *queries), target_bs=bs)
+    assert _ran("hi off", step)[1] == pytest.approx(us, abs=0.002)
+    own = _seconds(_walks("hi off")[0], _verify(context, *queries))
+    assert _ran("hi off", step, padding="none")[0] == own
+
+
+def test_no_other_step_runs_a_pad_row():
+    six, prompt = (6, 1024, True), (512, 1024, False)
+    pads = functools.partial(dataclasses.replace, target_bs=8)
+    peer = functools.partial(
+        pads, group_prefills=True, moe_routed_rows=96, draft_group_bs=2
+    )
+    for name, step, run in (
+        ("hi", _step(prompt), pads),
+        ("hi", _step(prompt, six), pads),
+        ("dp8 draft", _step(six, (5, 1024, True)), peer),
+    ):
+        bare = run(step, target_bs=None)
+        assert _ran(name, run(step))[0] == _seconds(_walks(name)[0], bare)

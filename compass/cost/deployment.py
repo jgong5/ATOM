@@ -37,7 +37,8 @@ class Deployment:
     - `drafts` and `block_drafter`: the drafter's draft width and whether it
       is a block drafter.
     - `side`: the P/D side, ``"P"`` or ``"D"``, None off prefill-decode.
-    - `padded`: whether a replayed graph is priced at the rows it pads to.
+    - `padded`: whether a step is priced at the rows the engine pads it to; `rectangular`,
+      whether that is every request at the longest one's query on an eager decode too.
     - `kv`: the KV cache dtype; `split_send_recv`, whether the expert
       all-to-all sends and receives apart (low latency).
     - `graphs`: the op-graph lookup the store answers; `price_list`, the
@@ -68,6 +69,7 @@ class Deployment:
     block_drafter: bool = False
     side: str | None = None
     padded: bool = True
+    rectangular: bool = False
     kv: str | None = None
     split_send_recv: bool = False
     graphs: Callable | None = None
