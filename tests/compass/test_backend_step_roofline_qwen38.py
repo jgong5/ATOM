@@ -426,3 +426,25 @@ def test_above_tp_1_a_model_that_shards_its_tokens_is_refused_by_name(
     assert drafted == why
     with pytest.raises(CostRefused, match=r"unclassified modules: Qwen4ExpModel"):
         StepRooflineBackend(MACHINE, found).price(step)
+
+
+@pytest.mark.parametrize(
+    "fused, tuned, one_row, launches",
+    [(1, 0, 1, 0), (1, 0, 0, 1), (1, 1, 1, 1), (0, 0, 1, 1)],
+    ids=["its own", "no kernel", "gfx942", "shared apart"],
+)
+def test_the_top_k_is_left_out_where_a_lone_rows_experts_pick_their_own(
+    monkeypatch, fused, tuned, one_row, launches
+):
+    """`moe_decode_single_token` routes in its first kernel, on one row; the walk
+    does not know a step's rows."""
+    from compass.engines.atom.run import modules
+
+    monkeypatch.setattr(modules, "_moe", lambda _, name, __: Module(name, "moe"))
+    block = _stub("Qwen4ExpSparseMoeBlock", "atom.models.qwen4_exp")
+    block.fuse_shared, block.use_gfx942_tuned_moe = bool(fused), bool(tuned)
+    block._single_token_supported = lambda: bool(one_row)
+    experts = _stub("FusedMoE", "atom.model_ops.moe")
+    found = modules._classify(experts, "experts", block)
+    found = [found] if isinstance(found, Module) else found[:-1]
+    assert [m.kind for m in found] == ["launch"] * launches + ["moe"]

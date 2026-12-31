@@ -152,6 +152,7 @@ def next_pass(rows, sampled: int, tokens: int = 0) -> float:
         # The router and the shared expert's gate in one product, 513 rows
         # padded to 528 (`MergedReplicatedLinear(output_row_alignment=16)`).
         gemm(t, -(-(experts + 1) // 16) * 16, h),
+        Work(),  # the launch that picks each row's experts
         Work(flops.flops_by_format, moved) + allreduce(TP, t * h * 2),  # experts
     ]
     if sampled:

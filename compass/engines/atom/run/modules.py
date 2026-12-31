@@ -147,7 +147,9 @@ DeepSeek-V4's modules, each priced and then gone into:
   the fp8 batched GEMM. Before it a launch rotates the attention's output back
   (`_unrotated`).
 - `Expert` (the shared expert): its activation, between its two linears.
-- `FusedMoE`, not gone into: the routed experts, at the activation format
+- `FusedMoE`, not gone into: the top k that picks each row's experts, a kernel that
+  reads the gate's output and writes the ids and weights the experts read, and so
+  a launch of its own; then the routed experts, at the activation format
   its quant method runs them at, and the exchange around them: the
   data-parallel group's gather and reduce-scatter, MoRI's dispatch and
   combine under expert parallelism, at the formats MoRI sends, or the
@@ -239,8 +241,8 @@ Muse Spark Open's (`atom.models.muse_spark`), its residual stream in fp32:
   written and gathered at bf16's bytes, a lower bound.
 
 The weightless norms of the embedding and of each attention sub-layer's
-output, the casts between the fp32 stream and bf16, the routing's sigmoid
-and top k, and the logits' softcap, tensor operations in forwards and no
+output, the casts between the fp32 stream and bf16, the routing's
+sigmoid, and the logits' softcap, tensor operations in forwards and no
 module's, are left out of this lower bound.
 
 On a prefill that replays its decoder (`replay`), its layers after the first
@@ -1802,9 +1804,16 @@ def _classify(module, name, parent):
         return Module(name, "act", (_in_width(module.w2),)), DESCEND
     if _is(module, OPS + "moe.FusedMoE"):
         found = _moe(module, name, parent)
-        if found and _is(parent, MUSE_MOE):
+        if not isinstance(found, Module):
+            return found
+        if _is(parent, MUSE_MOE):
             found = _muse_experts(found, parent)
-        return found
+        # Qwen4-Exp's kernels for a lone row pick its experts too: its top k is left out
+        # on every step, a lower bound.
+        own = _is(parent, QWEN_MOE) and parent.fuse_shared
+        if own and not parent.use_gfx942_tuned_moe and parent._single_token_supported():
+            return found
+        return Module(f"{name}.topk", "launch"), found, NOTHING
     if _is(module, OPS + "embed_head.ParallelLMHead"):
         return fmt and Module(name, "lm_head", tuple(weight.shape), fmt, module.tp_size)
     if _is(module, OPS + "embed_head.ReplicatedEmbedding"):

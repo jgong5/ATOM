@@ -129,6 +129,7 @@ def test_the_v4_pro_dspark_at_tp8_classifies_every_module(built):
     assert draft["norm", (1536, 1536), "bf16", "bf16", 1] == 3  # Q, written fp8
     assert draft["norm", (512,), "bf16", "bf16", 1] == 3
     assert sum(n for k, n in draft.items() if k[0] == "moe") == 3
+    assert draft["launch", (), "bf16", "bf16", 1] == 3  # each stage's top k
     # The last stage's reduction and norm on every block row, the target's
     # embedding and LM head, an eighth of the vocabulary a rank, the sampler
     # over the whole of it, and the confidence head.
@@ -142,13 +143,14 @@ def test_the_v4_pro_dspark_at_tp8_classifies_every_module(built):
     assert draft["hc_mix", (16 * 512, 16 * 512 // 2), "bf16", "bf16", 1] == 3
     # A list of the window's 128 slots and the block's 5 a row, an int32 each.
     assert draft["launch", (2 * (128 + 5), 4), "bf16", "bf16", 1] == 1
-    assert sum(draft.values()) == 52
+    assert sum(draft.values()) == 55
 
 
 @pytest.mark.parametrize("kv", ["tp8", "bf16"])
 def test_a_v4_block_writes_its_rows_index_lists_in_one_launch(built, kv):
     spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
     prompt = RequestShape(512, 1024, False)
+    modules = [m for m in built[kv] if not m.name.endswith(".topk")]
     # 540 bytes a row of 5 a request: 2,700 lie under a launch's floor.
     for rows, produces, written in (
         ((RequestShape(6, 1024, True),) * 8, True, 21600),
@@ -157,7 +159,7 @@ def test_a_v4_block_writes_its_rows_index_lists_in_one_launch(built, kv):
         ((prompt,), False, 0),  # a chunk drafts nothing
     ):
         step = BatchView(rows, produces_output=produces)
-        terms = StepRooflineBackend(spec, built[kv]).price(step).draft_terms
+        terms = StepRooflineBackend(spec, modules).price(step).draft_terms
         lists = sum(t.seconds for t in terms if t.name == "draft roofline.launch")
         want = _module(Work({}, written), spec) if written else 0
         assert lists == pytest.approx(want)

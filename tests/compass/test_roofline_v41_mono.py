@@ -114,7 +114,7 @@ def _at(m, rows: int):
 K1 = {"seam 0", "attn.qk_norm", "attn.rotary_emb", "attn.index_lists"}
 K1 |= {f"attn.{s}" for s in ("window_write", "wqkv_a", "wq_b")}
 SCORER = {"attn.indexer.wq_b", "attn.indexer.weights_proj"}
-MOE = {"gate", "experts", "shared_experts", "shared_sum"}
+MOE = {"gate", "experts.topk", "experts", "shared_experts", "shared_sum"}
 MOE |= {"shared_experts.gate_up_proj", "shared_experts.w2"}
 K2 = {"attn", "attn.wo_a", "attn.wo_b", "attn.wo_inverse_rope", "seam 1"}
 K2 |= {f"ffn.{s}" for s in MOE}
@@ -989,11 +989,11 @@ BY_REQUEST = {f"roofline.{k}" for k in SHARED}
 @pytest.mark.parametrize(
     "name,queries,bs,ran,us,off",
     [
-        # At its own five rows 4069.549 and 6310.255: a peer's verify is of six.
-        ("dp8 fp4 draft", (5,), 1, 6, 4071.328, 6314.525),
-        # At 16 of its longest 4250.238, past Mono's 48 rows.
-        ("hi off", NINE, 16, 24, 2069.641, 3837.875),
-        ("hi off", (6, 5), 2, 12, 1233.516, 2732.227),  # on a graph 11 rows' 1232.899
+        # At its own five rows 4069.549 and 6368.560: a peer's verify is of six.
+        ("dp8 fp4 draft", (5,), 1, 6, 4071.328, 6372.830),
+        # At 16 of its longest 4308.543, past Mono's 48 rows.
+        ("hi off", NINE, 16, 24, 2069.641, 3896.180),
+        ("hi off", (6, 5), 2, 12, 1233.516, 2790.532),  # on a graph 11 rows' 1232.899
     ],
 )
 def test_a_decode_runs_the_rows_its_view_states(name, queries, bs, ran, us, off, width):
