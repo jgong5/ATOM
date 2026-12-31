@@ -676,9 +676,10 @@ def _v41_split(plan, ratio: int, cap: int) -> tuple:
 
     keys, edges = np.arange(plan.index_bound_max // ratio + 2), []
     splits = not cap and index.splits(plan.tp, ratio)
-    for s in range(1, plan.max_rows + 1):
-        split = (keys > index.SPLIT_FROM) & index.split_gains(keys, plan.tp, s)
-        split &= splits and plan.post_key(s).index_split
+    steps = np.arange(1, plan.max_rows + 1)[:, None]  # one tree walk for them all
+    gains = (keys > index.SPLIT_FROM) & index.split_gains(keys, plan.tp, steps)
+    for s, split in enumerate(gains, 1):
+        split = split & (splits and plan.post_key(s).index_split)
         cuts = tuple(np.flatnonzero(np.diff(split)).tolist())
         edges.append(None if plan.tok_par(s) else cuts)
     return tuple(edges) if any(e != () for e in edges) else ()
