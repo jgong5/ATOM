@@ -64,6 +64,8 @@ DEPLOYED["fp8 pool"] = (*DEPLOYED["tp8"], "--kv-cache-dtype=fp8")
 FP8_DRAFT = '--dspark-config={"draft_kv_dtype":"fp8"}'
 DEPLOYED["fp8 draft"] = (*DEPLOYED["fp8 pool"], FP8_DRAFT)
 DEPLOYED["dp8 fp8 pool"] = (*DEPLOYED["dp8 draft"], "--kv-cache-dtype=fp8")
+DEPLOYED["dp8 fp4"] = (*DP, *DEPLOYED["fp4"][2:])
+DEPLOYED["dp4 fp4"] = (4, *DEPLOYED["dp8 fp4"][1:])  # Mono serves its indexer alone
 DEPLOYED["tp2 fp4"] = (2, *DEPLOYED["fp8 pool"][1:], *DEPLOYED["fp4"][2:])
 DEPLOYED["sampled"] = (8, "gfx950", *DSPARK)  # its block draws from its q
 DEPLOYED["fp4 sampled"] = (*DEPLOYED["fp4"], *DSPARK)  # hi serves it unsampled
@@ -148,7 +150,7 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
     step, walked = _decode(rows, group), _walks(name)[0]
     ran, price = collections.defaultdict(list), collections.Counter()
     for m in walked:
-        if not m.draft and (kernel := _at(m, rows)):
+        if not m.draft and (kernel := _at(m, rows)) not in (None, m.kind):
             m = dataclasses.replace(m, dims=m.mono_dims or m.dims, quantized=())
             ran[kernel].append(m)
     for kernel, held in ran.items():
@@ -160,6 +162,7 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
 
 
 WIDE = 5120  # the hidden size
+PEER = dataclasses.replace(_decode(13, 104), group_prefills=True)
 
 
 def _opens(m, *kinds) -> tuple:
@@ -196,7 +199,9 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
     once and copied out one by one, or the hidden state's columns of a sharded one,
     whose taps may take a launch more."""
     walked, step = _walks(name)[0], _decode(rows, 8 * rows if name == "dp8" else None)
-    without = [dataclasses.replace(m, apart=_opens(m, "launch")) for m in walked]
+    without = [
+        dataclasses.replace(m, apart=_opens(m, "launch", "embedding")) for m in walked
+    ]
     ran, bare = (
         collections.Counter(dict(_held(StepRooflineBackend(_machine(), w), step, rows)))
         for w in (walked, without)
@@ -220,15 +225,30 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
         ("dp8", _decode(13, 104), 0),
         ("tp8", _step((512, 1024, False)), 0),
         ("tp8", _step((1, 1024, True), (3, 1024, True)), 2.915),
+        # The indexer alone: 9,760, 16,352, 9,472, 8,608 and 8,224 bytes.
+        ("fp4", _decode(49), 1.572),
+        ("fp4", _decode(255), 1.573),
+        ("fp4", _decode(256), 0),  # a plan holds 255 requests' pieces
+        ("fp4", _step((512, 1024, False)), 0),
+        ("hi off", _step(*[(6, 1024, True)] * 64), 0),  # a lower bound
+        ("hi off", _step(*[(6, 1024, True)] * 9, (5, 1024, True)), 1.572),
+        ("hi", _decode(49), 0),
+        ("tp2 fp4", _decode(40), 1.572),
+        ("dp8 fp4", _decode(13, 104), 1.572),
+        ("dp8 fp4", PEER, 0),
+        ("dp8 fp4", _decode(193, 8 * 193), 0),
+        ("dp4 fp4", _decode(1, 4), 1.572),
     ],
 )
-def test_a_served_decode_opens_in_two_launches(name, step, us):
-    """One that every kernel waits at, a floor, and one that writes the step's metadata:
-    12 bytes read and 20 written a row, and for each compression ratio whose full layers
-    score an fp4 index, 4,096 bytes of tasks."""
+def test_a_decode_opens_in_the_launches_atom_writes_its_state_in(name, step, us):
+    """One that every kernel of a layer waits at, a floor, and one that writes the step's
+    metadata, for those kernels or for the indexer alone: 12 bytes read and 20 written a
+    row, and for each compression ratio whose full layers score an fp4 index, 4,096 bytes
+    of tasks."""
     walked = _walks(name)[0]
     without = [
-        dataclasses.replace(m, apart=_opens(m, "norm", "hc_mix")) for m in walked
+        dataclasses.replace(m, apart=_opens(m, "embedding", "norm", "hc_mix"))
+        for m in walked
     ]
     more = sum(_seconds(walked, step).values()) - sum(_seconds(without, step).values())
     assert more * 1e6 == pytest.approx(us, abs=0.001)
@@ -370,8 +390,12 @@ def test_a_step_mono_does_not_serve_prices_its_modules_alone():
     prefill, decode = (512, 1024, False), (1, 1024, True)
     uneven = _step(decode, (3, 1024, True))
     peer = dataclasses.replace(_decode(1), group_prefills=True)
-    for step in _decode(49), _step(prefill), _step(prefill, decode), peer:
+    for step in _decode(256), _step(prefill), _step(prefill, decode), peer:
         assert _seconds(served, step) == _seconds(off, step)
+    # But for the launch its indexer opens in.
+    own, bare = _seconds(served, _decode(49)), _seconds(off, _decode(49))
+    more = own.pop("roofline.launch") - bare.pop("roofline.launch")
+    assert more * 1e6 == pytest.approx(1.572, abs=0.001) and own == bare
     cost = StepRooflineBackend(_machine(), served)  # one backend, both steps
     alone, fused = (cost.price(s).terms for s in (peer, _decode(1)))
     assert not any(".mono_" in t.name for t in alone)
@@ -602,6 +626,7 @@ def test_the_hi_path_launches_a_verify_once_a_layer_and_a_draft_once_a_stage():
             "mono_engram": 1,
             "mono_layer": 40,
             "mono_head": 1,
+            "launch": 2,  # what opens the verify, and what accepts its drafts
         }
     names = {_at(m, 5 * 8) for m in walked if m.draft > 0}  # None: its first state
     assert names == {None, "mono_head", *(f"mono_layer.mtp.{n}" for n in range(3))}
@@ -677,9 +702,10 @@ def test_a_decode_the_hi_path_leaves_runs_in_ordinary_mono():
     # and thirteen layers alone: those that select or tap, and 0 and 1.
     assert (kinds["mono_layer"], kinds["mono_engram"]) == (20, 2)
     # Ordinary Mono opens a target step in a floor and its metadata launch, 1.572 us for
-    # 4,096 bytes of each of its two ratios, and a draft pass in two floors.
+    # 4,096 bytes of each of its two ratios, and a draft pass in two floors. The hi path
+    # opens a verify and accepts its drafts in a floor each.
     for walked, step, us in (
-        (served, _step(query), [821.935, 64.991]),
+        (served, _step(query), [821.935 + 2 * 1.4575, 64.991]),
         (ordinary, _step(query), [830.268 + 3.030, 63.273 + 2 * 1.4575]),
         (served, _decode(1), [402.738 + 3.030, 64.991]),
         (served, _step(five), [747.663 + 3.030, 64.991]),
