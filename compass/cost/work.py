@@ -732,9 +732,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     moved += held * state + written
     if m.fmt == "fp32":  # an image inside a row stores its fp32 state once more
         moved += len(_rerun(view)) * state
-    # The chunked kernel multiplies in bf16, a decode's in fp32 (`_kda`'s alike).
-    fmt = ACT if view.prefill else "fp32"
-    return Work({fmt: 4 * real * vh * dk * dv}, moved)
+    # A decode's kernel multiplies its state in fp32; its bytes bound it at either rate.
+    return Work({ACT: 4 * real * vh * dk * dv}, moved)
 
 
 def held_bytes(m: Module, view: BatchView, tokens: int, sampled: int) -> float:
@@ -842,7 +841,8 @@ def _kda(m: Module, view: BatchView) -> Work:
     else:
         moved += real * state
     # A lower bound: the triangular inverse is left out.
-    return Work({ACT if view.prefill else "fp32": flops}, moved)
+    # A decode's kernel multiplies its state in fp32; its bytes bound it at either rate.
+    return Work({ACT: flops}, moved)
 
 
 def _pairs(rows) -> int:

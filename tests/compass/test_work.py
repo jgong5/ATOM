@@ -50,9 +50,8 @@ def machine(curve=True, **compute):
     device = written["device"]
     device["compute"].update(bf16_flops=344e12, fp8_flops=688e12, **compute)
     device["compute"]["derate"] = {"bf16": 0.7, "fp8": 0.7}
-    for fmt, share in (("fp4", 0.6), ("fp32", 0.9)):
-        if f"{fmt}_flops" in compute:
-            device["compute"]["derate"][fmt] = share
+    if "fp4_flops" in compute:
+        device["compute"]["derate"]["fp4"] = 0.6
     if curve:
         device["memory"]["bandwidth_curve"] = CURVE
     device["kernel_floor_s"] = FLOOR
@@ -60,7 +59,7 @@ def machine(curve=True, **compute):
     return MachineSpec.from_mapping(written)
 
 
-SPEC = machine(fp32_flops=43e12)
+SPEC = machine()
 
 
 def test_each_primitive_matches_a_hand_count():
@@ -175,7 +174,7 @@ def test_a_format_the_spec_lacks_is_refused_by_name():
     with pytest.raises(SpecRefusal, match="fp4_flops"):
         price(gemm(8, 64, 64, "fp4", "fp4"), SPEC)
     with pytest.raises(SpecRefusal, match="fp32_flops"):
-        price(gemm(8, 8, 8, "fp32", "bf16"), machine())
+        price(gemm(8, 8, 8, "fp32", "bf16"), SPEC)
     with pytest.raises(ValueError, match="'int4'"):
         gemm(8, 8, 8, "int4", "bf16")
     fp4 = machine(fp4_flops=1e15)

@@ -36,8 +36,7 @@ def _priced(bf16, priced, step):
     document = copy.deepcopy(ROOFLINE)
     document["device"]["kernel_floor_s"] = 1e-12
     document["device"]["memory"]["bandwidth_curve"] = [[1, 1e12], [2**40, 1e12]]
-    document["device"]["compute"].update(bf16_flops=bf16, fp32_flops=bf16 / 8)
-    document["device"]["compute"]["derate"]["fp32"] = 0.90
+    document["device"]["compute"]["bf16_flops"] = bf16
     backend = StepRooflineBackend(MachineSpec.from_mapping(document), priced)
     return {t.name: t.seconds for t in backend.price(step).terms}
 
@@ -89,8 +88,7 @@ def test_a_decode_step_writes_a_snapshot_a_position_or_records_by_hand(bf16, rec
     by_name = _priced(bf16, layer, step)
     # 4 real tokens; both rows read their state. The fused kernel writes it
     # after each of the 4 tokens; the replay kernel writes each token's k and
-    # u in bf16 and g in fp32 instead, 2 heads of 4 each. Either multiplies
-    # in fp32.
+    # u in bf16 and g in fp32 instead, 2 heads of 4 each.
     moved = 4 * TOKEN + ONCE + 2 * STATE
     moved += 4 * 2 * 4 * (2 + 2 + 4) if records else 4 * STATE
     # The norm runs on the 4 tokens and the graph's 2 pad rows of 3: its
@@ -99,7 +97,7 @@ def test_a_decode_step_writes_a_snapshot_a_position_or_records_by_hand(bf16, rec
 
     assert moved == (888 if records else 1144)
     assert by_name["roofline.kda"] == pytest.approx(
-        max(moved / 1e12, 4 * PRODUCTS / (bf16 / 8 * 0.90))
+        max(moved / 1e12, 4 * PRODUCTS / (bf16 * 0.70))
     )
     assert by_name["roofline.gated_norm"] == pytest.approx((bf16_out + fp8_out) / 1e12)
 
