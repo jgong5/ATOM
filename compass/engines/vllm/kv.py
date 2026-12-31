@@ -30,6 +30,7 @@ from compass.core import runtime as clock
 from compass.cost.kv_transfer import Link, Scope, TransferModel
 from compass.cost.spec.machine import MachineSpec
 from compass.engines.vllm.topology import KV_READ_DONE, engines, width
+from compass.pricing.step import serve_laws
 
 CONNECTOR = "MoRIIOConnector"
 #: The environment variable that names this server's side, ``P`` or ``D``, to
@@ -130,20 +131,8 @@ def serve_side(run: dict, args) -> None:
 
 
 def pick_laws(run: dict) -> None:
-    """Replace each law `run` lists an entry a side of by the one fitted under this
-    process's side, as ATOM picks a stage's; refused where not exactly one was."""
-    for law, key in (("step_linear", "vllm_key"), ("host", "key")):
-        listed = run.get(law)
-        if not isinstance(listed, list):
-            continue
-        roles = [(entry.get(key) or {}).get("kv_role") for entry in listed]
-        own = [e for e, role in zip(listed, roles) if ROLES.get(role, "") == side(run)]
-        if len(own) != 1:
-            raise ValueError(
-                f"{law}: side {side(run)} takes the one entry fitted under its own "
-                f"kv_role, and the run file's were fitted under {roles}"
-            )
-        run[law] = own[0]
+    """`serve_laws.pick_side` of this process's side."""
+    serve_laws.pick_side(run, "vllm_key", "kv_role", ROLES, side(run))
 
 
 def install() -> None:

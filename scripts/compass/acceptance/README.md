@@ -401,17 +401,15 @@ One draw decides DP2's row: the order of the first sends alone moves its simulat
 | DP2 ([#6963](https://github.com/jgong5/ATOM/issues/6963), [#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.3%, **+80.9%** | -2.6%, **-49.9%** | +0.6%, -6.4% |
 | prefill-decode ([#6962](https://github.com/jgong5/ATOM/issues/6962)) | +0.2%, **+13.0%** | +6.6%, **+19.2%** | -3.5%, **-12.1%** |
 
-## `sglang_laws.sh [record|fit|tokenizer|compare|stamped|split]...`
+## `sglang_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|stamped|split]...`
 
 ```
 GPUS=0 OUT=<directory> DURATION_S=130 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl> \
   scripts/compass/acceptance/sglang_laws.sh
 ```
 
-`vllm_laws.sh` for SGLang: the same card, container, inputs and exit code, with
-`SGLANG_LAWS_RC=<rc>` as its last line. It times no operator: `OUT` must hold `operators.json`,
-which `python -m compass.engines.sglang.operators` writes on that card, with the servers'
-`--context-length 262144` among its server arguments.
+`vllm_laws.sh` for SGLang: the same layouts, cards, container, inputs and exit code, with
+`SGLANG_LAWS_RC=<rc>` as its last line.
 
 - `record` serves the load `drive` in `sglang_laws.py` draws under SGLang's recorder, once for
   each seed of `SEEDS` (`6203 6204`): completions of 250 to 4,000 prompt tokens, alone and in
@@ -419,12 +417,14 @@ which `python -m compass.engines.sglang.operators` writes on that card, with the
   ones to past the largest graph, and prompt steps up to SGLang's limit, some beside a running
   decode. Their contexts are cached prompts cut at a few fixed lengths, so that the prefix tree
   stays shallow. Last come 240 lone prompts of 256 to 3,072 new tokens behind 25,000 to 120,000 cached,
-  every other one timed; the recordings below are from before these;
+  every other one timed; the recordings below are from before these. At `dp2` each DP rank gets a
+  load of its own;
+- `operators` is `vllm_laws.sh`'s;
 - `fit` fits both laws once on all the recordings into `OUT/laws`, prints their held-out errors,
   and the step law's on the prompt steps whose requests all have one new token;
 - `tokenizer` is `vllm_laws.sh`'s, on the tokenizer calls SGLang makes: an encode, one in pieces
   for a prompt over 10,000 tokens, and the decode of a batch's new tokens;
-- `compare` runs `mvp_compare.sh sglang tp1` under them into `OUT/compare`: the conversation, then
+- `compare` runs `mvp_compare.sh sglang` at the layout under them into `OUT/compare`: the conversation, then
   closed loops of 1, 8 and 32 streams of 1,000 new prompt tokens and 64 to 192 output tokens. It
   prints the card's and the host's state while they ran, from `OUT/card.json` and `OUT/host.jsonl`.
   `mvp.sh`'s unequal streams come last.

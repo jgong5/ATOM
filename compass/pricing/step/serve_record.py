@@ -17,7 +17,7 @@ import re
 import statistics
 import subprocess
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
@@ -213,6 +213,21 @@ def _lines(file: Path) -> list[dict]:
     return [json.loads(line) for line in lines if line.endswith("\n")]
 
 
+def _rows(files: Sequence[Path]) -> Iterator[tuple[dict, ...]]:
+    """The lines of one DP rank's workers, each with its other TP ranks', which write
+    none for an idle pass."""
+    first, *others = map(_lines, files)
+    launched = (row for row in first if row.get("kind") != "idle")
+    joined = zip(launched, *others)
+    for row in first:
+        if row.get("kind") == "idle":
+            yield (row,)
+        elif (rows := next(joined, None)) is None:
+            return
+        else:
+            yield rows
+
+
 def _step(
     dp: int, engine: dict, ranks: tuple[dict, ...], free_at: float, after: dict
 ) -> dict:
@@ -222,9 +237,10 @@ def _step(
     worker = ranks[0]
     requests = tuple(RequestShape(*row) for row in engine["requests"])
     tokens = sum(r.query_tokens for r in requests)
-    if (engine["step"], tokens) != (worker["step"], worker["tokens"]):
+    told = engine["step"], *[tokens for _ in ranks]
+    if told != (worker["step"], *[rank["tokens"] for rank in ranks]):
         raise ValueError(
-            f"DP rank {dp}'s files are of different steps: {engine}, {worker}"
+            f"DP rank {dp}'s files are of different steps: {engine}, {ranks}"
         )
     step = {"dp": dp, "step": worker["step"], "requests": requests}
     step["logprobs"] = engine.get("logprobs", False)  # an older record says nothing
@@ -278,7 +294,7 @@ def read(out) -> dict:
     bursts = [(r["at"] - r["s"], r["at"]) for r in rows if r["busy"] > BURST]
     for dp in range(len(list(out.glob("worker-dp*-0.jsonl")))):
         files = sorted(out.glob(f"worker-dp{dp}-*.jsonl"))
-        (head, *others), *ranks = zip(*map(_lines, files))
+        (head, *others), *ranks = _rows(files)
         key = head["keys"][Kind.HOST_LAWS.value]
         tp, apart = key["tensor_parallel_size"], key.get("executor") == "mp"
         if len(files) != tp:

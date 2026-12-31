@@ -165,20 +165,24 @@ def off_default(server_args, idle: Collection[str] = IDLE) -> dict:
     return given
 
 
-def key(server_args, platform: dict) -> Key:
-    """The key of the memory readings of `server_args`, SGLang's resolved
-    arguments, on `platform`. The settings are the operator's, off SGLang's
-    defaults: what SGLang resolves follows them, the model and the platform. The
-    environment's are those off what SGLang's ROCm image or launch sets."""
+def sizing(server_args) -> dict[str, str]:
+    """`measure.sizing_env` off what SGLang's ROCm image or launch sets."""
     try:
         # `userHomeDir` of RCCL 2.27's misc/param.cc, which does not read HOME.
         home = pwd.getpwuid(os.getuid()).pw_dir
     except KeyError:
         home = None
-    engine = {"engine": "sglang"} | measure.sizing_env(
+    return measure.sizing_env(
         server_args.tp_size, home, NCCL_MIN_NCHANNELS="112", NCCL_CUMEM_ENABLE="0"
     )
-    engine |= off_default(server_args)
+
+
+def key(server_args, platform: dict) -> Key:
+    """The key of the memory readings of `server_args`, SGLang's resolved
+    arguments, on `platform`. The settings are the operator's, off SGLang's
+    defaults: what SGLang resolves follows them, the model and the platform. The
+    environment's are `sizing`."""
+    engine = {"engine": "sglang"} | sizing(server_args) | off_default(server_args)
     return Key.of(
         Kind.MEMORY_READINGS,
         model=_file_digest(server_args.model_path, "config.json"),

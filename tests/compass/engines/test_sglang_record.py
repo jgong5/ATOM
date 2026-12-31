@@ -29,7 +29,8 @@ from compass.pricing.step import serve_fit, serve_record, step_linear_fit
 def resolved(decode="full", prefill="disabled", bs=(1, 2, 4), overlap=True, **moved):
     graphs = NS(decode=NS(bs=[*bs], backend=decode), prefill=NS(backend=prefill))
     asked = {"disable_overlap_schedule": not overlap, "disable_cuda_graph_padding": 0}
-    stated = dict.fromkeys(laws.RECORDED) | RESOLVED | record.TIMED | asked | moved
+    stated = dict.fromkeys(laws.RECORDED) | RESOLVED | record.TIMED | asked
+    stated |= {"tp_size": 1} | moved
     return NS(**stated, cuda_graph_config=graphs)
 
 
@@ -65,6 +66,20 @@ def test_the_host_laws_key_moves_with_what_the_host_does(
     image = given.pop("image", "sha256:a")
     key = laws.host_key(server_args(**given), resolved(**view), NS(), image)
     assert list(differ(plain, key)) == ([moved] if moved else [])
+
+
+def test_both_keys_state_what_sizes_rccl_where_ranks_connect(monkeypatch):
+    for tp, moved in (1, ["PYTORCH_ALLOC_CONF"]), (
+        2,
+        ["NCCL_BUFFSIZE", "PYTORCH_ALLOC_CONF"],
+    ):
+        start = server_args(tp_size=tp), resolved(tp_size=tp), NS(), "sha256:a"
+        for key in laws.key, laws.host_key:
+            plain = key(*start)
+            with monkeypatch.context() as patch:
+                patch.setenv("NCCL_BUFFSIZE", "8")
+                patch.setenv("PYTORCH_ALLOC_CONF", "a:1")
+                assert sorted(differ(plain, key(*start))) == moved
 
 
 class Event:
@@ -128,7 +143,10 @@ def serve(monkeypatch, tmp_path):
     def tick(ms):
         device.now += ms / 1e3
 
-    def run(batches, overlap=True, hold=True, **moved):
+    def run(batches, overlap=True, hold=True, tp=0, dp=None, **moved):
+        ranks = NS(tp_rank=tp, dp_rank=dp, tp_size=moved.get("tp_size", 1))
+        context = NS(get_parallel=lambda: ranks)
+        monkeypatch.setitem(sys.modules, srt + "runtime_context", context)
         view = NS(resolved_view=lambda args: resolved(overlap=overlap, **moved))
         monkeypatch.setitem(sys.modules, srt + "arg_groups.overrides", view)
         monkeypatch.setenv(plugin.RECORD_ENV, json.dumps(told | {"hold": hold}))
@@ -156,7 +174,8 @@ def serve(monkeypatch, tmp_path):
                 copy_done=done, can_run_cuda_graph=batch.graph, delay_sample_func=None
             )
 
-        scheduler, last = NS(server_args=server_args()), None
+        widths = {"tp_size": ranks.tp_size, "dp_size": 1 if dp is None else 2}
+        scheduler, last = NS(server_args=server_args(**widths)), None
         scheduler.model_worker = NS(model_runner=None)
         for batch in batches:
             ingest(lambda scheduler: tick(2), scheduler)
@@ -238,9 +257,37 @@ def test_a_serve_with_stamps_alone_holds_no_step(serve):
     assert "device_s" not in recorded["steps"][0]
 
 
+def test_each_rank_writes_its_own_file_and_the_first_the_passes(serve, tmp_path):
+    with pytest.raises(ValueError, match="holds 1 of DP rank 0's 2 TP ranks' files"):
+        serve(LOAD, hold=False, tp_size=2)
+    steps = serve(LOAD, hold=False, tp=1, tp_size=2)["steps"]
+    assert [s["kind"] for s in steps].count("idle") == 2
+    worker, engine = tmp_path / "worker-dp0-1.jsonl", tmp_path / "engine-dp0.jsonl"
+    rows = [json.loads(line) for line in worker.read_text().splitlines()[1:]]
+    assert [r["tokens"] for r in rows] == [
+        sum(r.query_tokens for r in s["requests"]) for s in steps if s["requests"]
+    ]
+    assert "idle" not in {r["kind"] for r in rows}
+    assert len(engine.read_text().splitlines()) == 1 + len(steps)
+    ran = [step(6, 6), *LOAD[1:]]  # another batch than the first rank's
+    with pytest.raises(ValueError, match="files are of different steps"):
+        serve(ran, hold=False, tp=1, tp_size=2)
+
+
+def test_each_dp_rank_writes_its_own_files(serve, tmp_path):
+    with pytest.raises(ValueError, match="holds 1 DP ranks' files, not every one's"):
+        serve(LOAD, dp=0)
+    steps = serve(LOAD[:3], dp=1)["steps"]
+    assert {s["dp"] for s in steps} == {0, 1}
+    assert {p.name for p in tmp_path.glob("*-dp1*")} == {
+        "engine-dp1.jsonl",
+        "worker-dp1-0.jsonl",
+    }
+
+
 def test_a_start_or_a_pass_the_recorder_does_not_time_is_refused(serve):
     with pytest.raises(ValueError, match="the recorder times a start of .* not"):
-        serve(LOAD, tp_size=2)
+        serve(LOAD, pp_size=2)
     other = step(8)
     other.graph = False  # as SGLang does with a batch a graph does not fit
     with pytest.raises(ValueError, match="SGLang replayed a graph, or did not"):

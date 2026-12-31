@@ -6,8 +6,9 @@
     python -m compass.engines.sglang.record --gpu G --out D --host H --image DIGEST \\
         [--stamps] -- <server args>
 
-It starts ``sglang.launch_server`` with those arguments on the one GPU `--gpu` names
-and serves until it is stopped; `plugin.general` hooks a `Recorder` into its scheduler.
+It starts ``sglang.launch_server`` with those arguments on the GPUs `--gpu` names and
+serves until it is stopped; `plugin.general` hooks a `Recorder` into each scheduler, one
+a rank.
 `H` is the node's name, `DIGEST` the image's, and ``ROCP_TOOL_LIBRARIES`` names the
 tool ``python -m compass.tools.parity.blocked DIR`` builds. `D`, a new directory, gets
 the files `serve_record.read` joins. What was recorded is printed at the end, a line a
@@ -56,12 +57,9 @@ from compass.pricing.step.serve_record import KINDS, _blocked_s, _event, _evicte
 IDLE_EVERY_S = 0.1
 #: A launch over this many times its kind's median is a slow one.
 SLOW = 1.3
-#: The start whose one scheduler this times.
+#: The start whose schedulers this times.
 TIMED = {
-    "tp_size": 1,
-    "dp_size": 1,
     "pp_size": 1,
-    "disaggregation_mode": "null",
     "attention_backend": "aiter",
     "speculative_algorithm": None,
 }
@@ -91,8 +89,11 @@ class Recorder:
         from sglang.srt.model_executor.runner.base_cuda_graph_runner import (
             get_batch_sizes_to_capture,
         )
+        from sglang.srt.runtime_context import get_parallel
 
         told, server = json.loads(os.environ[RECORD_ENV]), scheduler.server_args
+        ranks = get_parallel()
+        self.tp, dp = ranks.tp_rank, ranks.dp_rank or 0
         resolved = resolved_view(server)
         asked = {name: getattr(resolved, name) for name in TIMED}
         if asked != TIMED:
@@ -110,7 +111,8 @@ class Recorder:
         self.kfd = node.KFD / "proc" / node.kfd_pid()
         self.blocked, self.hold, hold_s = serve_record._blocked(), None, None
         if told["hold"]:
-            self.hold, hold_s = serve_record._size(self.kfd, None)
+            group = ranks.tp_group.device_group if ranks.tp_size > 1 else None
+            self.hold, hold_s = serve_record._size(self.kfd, group)
         settings = {name: getattr(resolved, name) for name in sorted(laws.RECORDED)}
         allowed, self.out = serve_record._allowed(), []
         head = {
@@ -119,13 +121,14 @@ class Recorder:
             "hold_s": hold_s,
             "allowed": allowed,
         }
-        for name, line in ("engine-dp0", allowed), ("worker-dp0-0", head):
+        files = (f"worker-dp{dp}-{self.tp}", head), (f"engine-dp{dp}", allowed)
+        for name, line in files[: 1 if self.tp else 2]:
             self.out.append(Path(told["out"], f"{name}.jsonl").open("w", buffering=1))
             self.out[-1].write(json.dumps(line, default=str) + "\n")
         self.steps, self.since = collections.deque(), KINDS.index("free")
         self.count, self.idled = 0, float("-inf")
 
-    def ingest(self, orig, scheduler):
+    def ingest(self, orig, scheduler, *args, **kwargs):
         """A pass starts here, where the one before it ended."""
         ended = time.monotonic()
         if self.out is None:
@@ -135,7 +138,7 @@ class Recorder:
         # The step this pass launched, and the one whose result it read.
         self.step = self.taken = None
         self.now = time.monotonic()
-        return orig(scheduler)
+        return orig(scheduler, *args, **kwargs)
 
     def _add(self, kind: str, requests=(), **worker):
         """The record's next step."""
@@ -221,8 +224,11 @@ class Recorder:
         return result
 
     def _launched(self, now: float) -> None:
-        """The pass's launches are over at `now`; without any, it was idle until then."""
+        """The pass's launches are over at `now`; without any, it was idle until then,
+        which TP rank 0 alone writes."""
         if (step := self.step) is None:
+            if self.tp:
+                return
             step = self._add("idle", evicted_s=0, exposed=False)
             step.engine |= {"arrived": now, "handed": now}
             step.row |= {"elapsed_s": 0, "blocked_s": 0, "launch_end": now}
@@ -245,7 +251,7 @@ class Recorder:
                 step.row["elapsed_s"] = step.start.elapsed_time(step.end) / 1e3
                 step.row["evicted_s"] += _evicted_s(self.kfd)
             self.steps.popleft()
-            for file, line in zip(self.out, (step.engine, step.row)):
+            for file, line in zip(self.out, (step.row, step.engine)):
                 file.write(json.dumps(line) + "\n")
 
 

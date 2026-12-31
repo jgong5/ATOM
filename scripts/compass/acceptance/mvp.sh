@@ -34,7 +34,7 @@
 # a server has to start, aiperf has past DURATION_S, and each process to leave
 # once aiperf has, default 600) and OUT (default a new temporary directory), which gets each run's
 # directory, run1 and run2, and clock_scan.txt.
-# `tp1`, and vLLM's `tp2`, `dp2` and `pd tp1`, also take LAWS, a directory of
+# `tp1`, `tp2`, `dp2` and `pd tp1` also take LAWS, a directory of
 # <engine>_laws.sh's step_linear.json and host.json, or for `pd` of such a directory for each side,
 # which then price each step and the tokenizer. The engine then serves the closed
 # loops of sglang_laws.py after aiperf, whose requests are in streams.jsonl, and those no
