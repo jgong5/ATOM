@@ -245,8 +245,9 @@ def loops(address: str, model: str, seed: str, out: str, engine: str, pd="") -> 
             # The next batch's first tokens come a prompt step later, over 0.1 s.
             batch = sum(at < min(firsts) + 0.02 for at in firsts)
             print(f"{width} streams: the first prompt batch held {batch}")
+            # A pair answers its first two tokens at once: two asked are no decode here.
             past = [
-                f"{sum(u > n for u in uneven) / len(uneven):.0%} past {n}"
+                f"{sum(u > n for u in uneven) / max(len(uneven), 1):.0%} past {n}"
                 for n in (2, 4)
             ]
             print(
