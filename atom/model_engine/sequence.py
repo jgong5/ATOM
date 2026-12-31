@@ -466,6 +466,8 @@ class Sequence:
         # `1 + accepted` puts it, and there the grid is unreachable — see
         # `BlockManager.checkpointers_at`, which measures spacing from here.
         self.last_checkpoint_pos = 0
+        # A prefill of this request left NaN/inf in its state: publish nothing.
+        self.state_damaged = False
         # The furthest prompt position whose checkpoint was decided when its
         # chunk was scheduled (`BlockManager.checkpoint_when_scheduled`) rather
         # than when it retired. Retire files nothing at or before it: with

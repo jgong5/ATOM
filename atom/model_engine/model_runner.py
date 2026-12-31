@@ -4446,6 +4446,7 @@ class ModelRunner:
                 num_rejected=None,
                 num_bonus=None,
                 draft_token_ids=None,
+                damaged_state=self._damaged_state(batch),
             )
 
         fwd_output = self.postprocess(
@@ -4462,7 +4463,15 @@ class ModelRunner:
         reset_forward_context()
         self._record_forward_vars_event()
         self._record_kv_cache_ready(batch)
+        if isinstance(fwd_output, ScheduledBatchOutput):
+            fwd_output.damaged_state = self._damaged_state(batch)
         return fwd_output
+
+    def _damaged_state(self, batch: ScheduledBatch) -> dict[int, int]:
+        check = getattr(self.state_builder, "damaged_state", None)
+        if check is None or batch.is_dummy_run or not self.config.enable_prefix_caching:
+            return {}
+        return check(batch)
 
     @staticmethod
     def _is_pure_middle_chunk(batch) -> bool:

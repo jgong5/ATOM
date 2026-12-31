@@ -513,6 +513,10 @@ class Qwen4ExpMetadataBuilder(GDNAttentionMetadataBuilder):
             state.unsqueeze(0) for state in self._ple_tensors()
         ]
 
+    def _resumed_planes(self) -> list[torch.Tensor]:
+        conv, ssm, *ple = super()._resumed_planes()
+        return [conv, ssm, *(p[..., : p.shape[-1] - self.num_spec] for p in ple)]
+
     def _decode_image_is_conv_and_ssm(self) -> bool:
         # `_build_decode_images` rebuilds the PLE windows too, so they are not
         # another plane.

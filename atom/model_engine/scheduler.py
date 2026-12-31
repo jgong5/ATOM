@@ -830,8 +830,12 @@ class ScheduledBatchOutput:
         logprobs=None,
         dspark_ell: np.ndarray | None = None,
         constraint_errors: dict[int, str] | None = None,
+        damaged_state: dict[int, int] | None = None,
     ):
         self.req_ids = req_ids
+        # {req_id: slot its state was read from, or -1} for prefill rows whose
+        # state came out of this forward (never a deferred one) with NaN/inf.
+        self.damaged_state = damaged_state or {}
         self.constraint_errors = constraint_errors or {}
         self.token_ids = token_ids
         self.draft_token_ids = self._copy_array_view(draft_token_ids)
@@ -5607,6 +5611,14 @@ class Scheduler:
                 seq = running_by_id.get(request_id)
                 if seq is not None and "embedding_spans" in data:
                     seq.multimodal_cache_ready = True
+        # Before any hashing: a checkpoint of a damaged state would break every
+        # later request with this prefix. Also drop the one it resumed from.
+        for req_id, src in fwd_output.damaged_state.items():
+            logger.error("Request %s: NaN/inf in its state after prefill", req_id)
+            if req_id in running_by_id:
+                running_by_id[req_id].state_damaged = True
+            if src >= 0:
+                self.block_manager.state.invalidate(src)
         num_prefill = int(getattr(batch, "total_seqs_num_prefill", 0))
         prefill_ids = set(batch.req_ids[:num_prefill]) if num_prefill else set()
         # `seqs` is the batch just run (empty for a DP dummy); `batch` may be None.

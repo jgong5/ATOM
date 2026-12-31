@@ -945,6 +945,39 @@ class GDNStateMixin(PoolRowsMixin):
             self.model_runner.mamba_v_cache,
         ]
 
+    def _resumed_planes(self) -> list[torch.Tensor]:
+        """The checkpoint planes, cut to what a resumed prefill reads.
+
+        The last `num_spec` columns of a window are the verify's: a prefill
+        does not write them, so they can hold a former owner's NaN.
+        """
+        conv, *rest = self._checkpoint_plane_tensors()
+        return [conv[:, :, : conv.shape[2] - self.num_spec], *rest]
+
+    def damaged_state(self, batch: ScheduledBatch) -> dict[int, int]:
+        """`ScheduledBatchOutput.damaged_state` of this batch's prefill rows.
+
+        shortcut: waits for the forward and reads this rank only; carry the
+        flag with the deferred output, and reduce it over TP/PP, if either hurts.
+        """
+        rows = [
+            (batch.req_ids[row], slot, src)
+            for row, slot, src in zip(
+                batch.state_rows, batch.state_slots_committed, batch.state_fork_srcs
+            )
+            if row < batch.total_seqs_num_prefill
+        ]
+        if not rows:
+            return {}
+        planes = self._resumed_planes()
+        good = torch.stack(
+            [
+                torch.stack([p[:, slot].isfinite().all() for p in planes]).all()
+                for _, slot, _ in rows
+            ]
+        ).tolist()
+        return {rid: src for (rid, _, src), ok in zip(rows, good) if not ok}
+
     def _checkpoint_num_slots(self) -> int:
         """The slot axis of the state tensors, or 1 before they exist.
 

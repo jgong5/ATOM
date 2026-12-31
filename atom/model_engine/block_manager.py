@@ -2724,7 +2724,7 @@ class BlockManager:
 
         `snapshot_step` reaches `StateCache.checkpoint`; see `hash_decode_blocks`.
         """
-        if not self.enable_prefix_caching:
+        if not self.enable_prefix_caching or seq.state_damaged:
             return
         hbs = self._hash_block_size()
         base = seq.num_cached_tokens if start_tokens is None else start_tokens
@@ -3991,6 +3991,7 @@ class BlockManager:
         # re-validated against the current `state_caches`.
         seq.checkpoint_end_pos = 0
         seq.last_checkpoint_pos = 0
+        seq.state_damaged = False
         seq.scheduled_checkpoint_pos = 0
         # An uncommitted checkpoint describes state in a slot that is about to
         # go back on the free list, so the intent dies with it.
