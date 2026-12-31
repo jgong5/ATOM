@@ -391,6 +391,18 @@ def test_one_of_a_records_cards_times_the_products_of_each_rank(serve):
     assert form["operators"] == OPERATORS
 
 
+def test_each_dp_rank_of_a_serve_is_a_load_the_slots_k_is_held_out_on(serve, capsys):
+    record = serve(880, lone=True)
+    for file in ("engine-dp0.jsonl", "worker-dp0-0.jsonl"):
+        told = (record / file).read_text()
+        told = told.replace('"data_parallel_size": 1', '"data_parallel_size": 2')
+        for dp in ("dp0", "dp1"):
+            (record / file.replace("dp0", dp)).write_text(told)
+    law, *_ = _fit(record, capsys)
+    assert "held_out_p90" in law["slots"]["decode"]
+    assert law["host_fit"]["decode"]["E"]["samples"] == 2 * 880 / 4
+
+
 def test_serves_of_one_card_state_each_ones_clock():
     def record(mhz):
         node = {"host": "n", "cards": [{"bus": "0", "core_mhz": mhz}]}
