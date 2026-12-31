@@ -528,9 +528,9 @@ def _steps(record: Path) -> list[dict]:
         if step["requests"]:
             step |= {k: launch[k] for k in ("launched", "blocked_s")}
             if out and not launch["exposed"]:
-                # The step before still ran: its events miss a part of its time.
+                # The host waited for the step before, whose events miss a part of its time.
                 last = out[-1]
-                end = last["end"] = max(end, min(step["launched"], last["arrived"]))
+                end = last["end"] = last["arrived"]
                 last["took"] = end - last["started"], last["took"][1]
             step |= {"handed": passed["handed"], "before": end}
             # A graph's own seconds start with its launch, and hold the wait.

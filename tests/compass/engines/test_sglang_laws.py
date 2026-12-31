@@ -508,8 +508,9 @@ def test_split_replays_a_serve_by_the_laws_as_a_worker_charges_them(
     first, *others = split._steps(tmp_path / "record")
     alone = [s for s in others if "W_graph" in s and not s["graph_rows"]]
     steps = [first | {"D": D}, first | {"D": D, "now": first["launch_end"]}]
-    # Two prompt steps on an idle card: the law prices one past its launch, not the other.
-    steps += [alone[0] | {"D": 0.1}, alone[1] | {"D": None}]
+    # Two prompt steps on an idle card, past their launch: the law prices one of them.
+    refused = {"D": None, "took": (0.1, alone[1]["W_graph"])}
+    steps += [alone[0] | {"D": 0.1}, alone[1] | refused]
     assert split._priced(steps, tmp_path) == 1
     rows = len(first["requests"])
     s = serve_laws.seconds(HOST, "graph_decode", rows, rows)
@@ -520,11 +521,11 @@ def test_split_replays_a_serve_by_the_laws_as_a_worker_charges_them(
         returned, end = serve_laws.charge(read, s["W_launch"], D, end, s["W_graph"])
         handed.append(end + s["W_post"])
     assert not idle
-    for before, step, D in zip(steps[1:], alone, (0.1, alone[1]["elapsed_s"])):
+    for before, step in pairwise(steps[1:]):
         tokens = sum(r.query_tokens for r in step["requests"])
         s = serve_laws.seconds(HOST, "prefill", tokens, len(step["requests"]))
         pause = step["now"] - before["handed"]
-        handed.append(handed[-1] + pause + s["E"] + s["W_graph"] + D + s["W_post"])
+        handed.append(handed[-1] + pause + s["E"] + s["W_graph"] + 0.1 + s["W_post"])
     replayed = split._replay(steps, lambda s: s["D"], lambda s: s["law"])
     assert replayed == pytest.approx(handed, rel=1e-12)
 
@@ -562,7 +563,7 @@ def test_split_finds_the_card_idle_only_where_the_worker_did(
     assert [s["step"] for s in steps if s["before"] < s["launched"]] == [0, 3]
     for last, step in pairwise(steps):
         end = last["started"] + last["elapsed_s"]  # what no launch says is late
-        end = end if step["step"] == 3 else step["launched"]
+        end = end if step["step"] == 3 else last["arrived"]
         want = end, end, end - last["started"]
         assert (step["before"], last["end"], last["took"][0]) == want
 
