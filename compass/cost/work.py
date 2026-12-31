@@ -605,7 +605,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         ids = (rows - requests) * d[0]
         if m.kind == "ratio_draw":
             # A filter leaves a row one tile of 4,096 ids at the fewest: the last, short.
-            ids = (requests - view.filtered) * d[0]
+            ids = (view.draws - view.filtered) * d[0]
             ids += view.filtered * (d[0] % 4096 or 4096)
         return Work({}, ids * act) if ratio else None
     if m.kind == "sampler" and ratio and len(d) > 1:

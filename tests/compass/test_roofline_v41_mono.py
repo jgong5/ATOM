@@ -315,8 +315,8 @@ IDLE = dataclasses.replace(IDLE, moe_routed_rows=512, moe_tokens=512)
 BESIDE = dataclasses.replace(_decode(1, 8), draft_group_bs=1, group_dummies=1)
 _dummy = functools.partial(dataclasses.replace, dp_dummy=True)
 VERIFY = _step((6, 1024, True))
-DRAWN = dataclasses.replace(VERIFY, draws=True)  # at a temperature
-MIXED = dataclasses.replace(_step((6, 1024, True), (2, 1024, True)), draws=True)
+DRAWN = dataclasses.replace(VERIFY, draws=1)  # at a temperature
+MIXED = dataclasses.replace(_step((6, 1024, True), (2, 1024, True)), draws=1)
 DP_VERIFY = dataclasses.replace(VERIFY, moe_routed_rows=48, moe_tokens=48)
 DP_VERIFY = dataclasses.replace(DP_VERIFY, draft_group_bs=1)
 DP_PROMPT = dataclasses.replace(PROMPT, moe_routed_rows=512, moe_tokens=512)
@@ -391,14 +391,15 @@ PADDED = dataclasses.replace(_decode(5, 64), graph_rows=8)
         ("dp8 draft", "accept", DP_VERIFY, 1.458, 1.458),
         ("dp8 draft", "accept", _dummy(DP_VERIFY), 0, 0),
         # By the probability ratio, 258,560 bytes a row: the rows its drafts are held to,
-        # then a row a request.
+        # then a row a request that draws, and none of a greedy one's.
         ("sampled", "ratio_stats", DRAWN, 1.831, 1.831),
         ("sampled", "ratio_draw", DRAWN, 1.714, 1.714),
         ("sampled", "ratio_stats", MIXED, 1.861, 1.861),
-        ("sampled", "ratio_draw", MIXED, 1.759, 1.759),
+        ("sampled", "ratio_draw", MIXED, 1.714, 1.714),
+        ("sampled", "ratio_draw", dataclasses.replace(MIXED, draws=2), 1.759, 1.759),
         ("sampled", "accept", DRAWN, 1.458, 1.458),
         ("sampled", "ratio_stats", VERIFY, 0, 0),
-        ("sampled", "ratio_draw", dataclasses.replace(_decode(8), draws=True), 0, 0),
+        ("sampled", "ratio_draw", dataclasses.replace(_decode(8), draws=8), 0, 0),
         ("tp8", "ratio_stats", DRAWN, 0, 0),
         # The sampler, of a rank that holds the whole vocabulary: 258,560 bytes read of
         # each real row, and an id written.
