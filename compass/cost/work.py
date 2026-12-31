@@ -1715,7 +1715,8 @@ def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
 
     Each holds its real rows alone, a lower bound, or one pad row where it has none:
     it launches every kernel all the same. Beside a pad row, which routes to no
-    expert, `moe_tokens` is the fewest real rows the group can run there.
+    expert, `moe_tokens` is the fewest real rows the group can run there, as long as
+    each rank's verifies have one length: a rank of unlike ones can run fewer.
     """
     own, split = sum_tokens(view.requests), view.micro_batch_tokens
     pairs = list(zip(*split))
@@ -1740,7 +1741,7 @@ def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
         if r.query_tokens > first:
             rest = r.query_tokens - first
             halves[1].append(RequestShape(rest, r.context_tokens, r.decode))
-    real = view.moe_tokens
+    real = own if len(split[0]) == 1 else view.moe_tokens
     pad = 0 if real is None else sum(map(sum, split)) - real
     a, b = (
         BatchView(
@@ -1748,7 +1749,8 @@ def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
             moe_routed_rows=sum(t),
             moe_tokens=max(sum(t) - most, sum_tokens(h)) if pad > 0 else None,
         )
-        # A rank fills its first micro-batch first: at most half its pad rows are there.
+        # A rank fills its first micro-batch first: with verifies of one length, at most
+        # half its pad rows are there.
         for h, t, most in zip(halves, split, (pad // 2, pad))
     )
     return a, b

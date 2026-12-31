@@ -119,7 +119,7 @@ prices it, and runs no drafter module: a producer's drafter never proposes,
 and a dummy run writes no draft KV.
 
 Two-batch overlap. A step the data-parallel group split (`BatchView.micro_batch_tokens`) runs
-this rank's tokens as two micro-batches, cut at the first one's token count,
+this rank's tokens as two micro-batches, cut as `micro_batches` cuts them,
 a cut request's second part attending the first as history. Each layer's
 modules are priced per micro-batch and laid on one compute and one comm
 stream in ATOM's order (`overlap`); the finish time is the `roofline.tbo`
