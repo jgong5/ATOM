@@ -88,7 +88,9 @@ launch floor in every mode, eager too, and is a view where one row is sampled.
 `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`, `FULL_DECODE_ONLY`,
 `PIECEWISE` or `NONE`.
 LongRoPE's rotary embedding costs a launch floor a kernel where vLLM runs
-eagerly or its compile backend is `eager`. Compiled in any mode it costs one where a rank
+eagerly or its compile backend is `eager`. It joins the rotated Q and K each with the part of
+the head left as it was, which is empty where the whole head rotates. vLLM could skip these
+two joins there, so they are not priced. Compiled in any mode it costs one where a rank
 has as many heads of K as of Q, else two, as read off the code Inductor generates for
 MiniCPM3-4B and for MiniCPM4.1-8B.
 In the default mode one kernel turns Q and another K, each with its norm inside, so the
@@ -347,6 +349,13 @@ its `elapsed_s` as vLLM's iteration log times it, any KV read included. A reques
 asks for output logprobs has a fourth value, the top tokens it asks for, -1 for the whole
 vocabulary. A step priced outside the range its law was fitted on also logs
 `compass step extrapolated:` and the price's source.
+
+**Past 131,072 tokens of context a decode's price is far too low.** On an MI308X it takes
+501 ms and is priced at 19, outside the 10% bar. There `ROCM_ATTN` leaves its own attention
+kernel for a slower one, for every one-token row of a step whose longest context is past that,
+and no law is fitted on such a step. The first one a worker prices by the laws logs a warning,
+`compass step priced far too low`. To refuse such requests, serve with `--max-model-len 131072`,
+which needs memory readings measured at that length.
 
 A step law has no term for the GPU work of output logprobs. A run with one refuses a
 request that asks for them with HTTP 400, and the server keeps serving. `fit` refuses a

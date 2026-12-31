@@ -431,6 +431,10 @@ class StageSends:
         self.slot_free = [-math.inf] * SLOTS  # each slot's release, device side
         self.acks = 0  # the acks read
         self.aux_in = -math.inf  # the rest of the input last received
+        # `host_rest.HOST_REST` (`rest_by`; None: unset): the stage's law, what it is
+        # to tell the worker of its next forward, and when its last one left.
+        self.rest = self.work = None
+        self.left = -math.inf
         # EVENT_SYNC: this stage's sends' and releases' interprocess events.
         self.cadence = None
         if self.ipc and event_sync_on():
@@ -573,6 +577,8 @@ class StageSends:
         host and its first `IPC_LEAD` tensors' copy the device; the slot is
         freed at the forward's end, then the output is sent, its copy waiting
         for the input's rest as well as the device work."""
+        if self.rest is not None:
+            args[0].compass_rest = self._work(args[0])
         if self.data_in:
             args[0].compass_pp_host, release = self._ipc_receive(args[0])
             args[0].compass_pp_release = release
@@ -600,7 +606,50 @@ class StageSends:
             self._ipc_send(max(t0 + ready_s, self.aux_in), parts)
             if post_s > 0:
                 self.rt.advance_to(self.rt.now + post_s)
+        self.left = self.rt.now
         return reply
+
+    def rest_by(self, law, engine) -> None:
+        """`host_rest.HOST_REST`: price the stage's host work outside its launches by
+        `law`. The head's works ``done_s`` on each completion that `engine` takes
+        from the last stage, before it does anything with it, and counts the clock
+        time of its scheduler's own calls."""
+        from compass.engines.atom.kv.host_rest import Work
+
+        self.rest, self.work = law, Work()
+        if law.head is None:
+            return
+        take, schedule = engine.pp_transport.recv_completion, engine.scheduler.schedule
+
+        def recv_completion(*args, **kwargs):
+            got = take(*args, **kwargs)
+            if got is not None and self.rt.in_run:
+                done_s = law.done[got[1] is not None]
+                self.work.closed += done_s
+                self.rt.advance_to(self.rt.now + done_s)
+            return got
+
+        def timed(*args, **kwargs):
+            t = self.rt.now
+            try:
+                return schedule(*args, **kwargs)
+            finally:
+                self.work.asked += self.rt.now - t
+
+        engine.pp_transport.recv_completion = recv_completion
+        engine.scheduler.schedule = timed
+
+    def _work(self, batch):
+        """`host_rest.HOST_REST`: what the worker is told of `batch`'s forward, called
+        now (`host_rest.Work`); the next one is told of what follows."""
+        from compass.engines.atom.kv.host_rest import Work, handed
+
+        work, self.work = self.work, Work(gave=batch.produces_output())
+        work.idle = self.rt.now - self.left
+        if self.rest.head is not None:
+            meta = getattr(batch, "connector_meta_output", None)
+            work.loads, work.loaded, work.saves = handed(meta)
+        return work
 
     def _hold_in(self) -> dict:
         """`HOLD`: what this forward's runner prices its reaps with: the two
@@ -712,9 +761,11 @@ def install(engine, spec) -> None:
     """Put `StageSends` in front of a pipeline stage's runner calls, and make
     the stage's bounded polls essential while it holds a send or KV work.
     Under `PP_QUIET` a later stage's empty bounded poll is quiet
-    (`_quiet_polls`)."""
+    (`_quiet_polls`). A serving stage's work outside its launches is priced by its
+    law of it, where one is set (`StageSends.rest_by`)."""
     from compass.core import runtime as clock
     from compass.core.clock.authority import PP_QUIET
+    from compass.engines.atom.kv.connector import host_rest_law
 
     rt = clock.installed()
     mgr = engine.runner_mgr
@@ -727,6 +778,8 @@ def install(engine, spec) -> None:
         gloo_wake(spec),
     )
     mgr.call_func = sends
+    if (law := host_rest_law()) is not None:
+        sends.rest_by(law, engine)
     rt.holds_work = lambda: sends.pending is not None or engine.has_pending_kv_work()
     transport = getattr(engine, "pp_transport", None)
     if engine.pp_rank > 0 and transport is not None:

@@ -19,6 +19,9 @@
     "p10": 1554126330363429.0,
     "p90": 1637450305008140.0
    },
+   "device.compute.attainable_flops.fp32": {
+    "origin": "assumed"
+   },
    "device.compute.attainable_flops.fp4": {
     "origin": "probed",
     "record": "fc8520e4b8e5, aa205c8060b2",
@@ -144,9 +147,10 @@
     "p90": 4.8811719701413954e-05
    }
   },
-  "notes": "folded from the probe records of two nodes, fc8520e4b8e5 and aa205c8060b2"
+  "notes": "folded from the probe records of two nodes, fc8520e4b8e5 and aa205c8060b2 | fp32: added by hand on 2026-12-31, since neither record holds an fp32 GEMM: the datasheet's 157.3 TFLOPS of matrix FP32 times 0.9792090679993891, the share the device probe's best fp32 GEMM reached on card 0 of an MI355X node (PTL disabled, 2026-12-31)"
  },
  "device.compute.attainable_flops.bf16": 1599694369898335.0,
+ "device.compute.attainable_flops.fp32": 154029586396303.9,
  "device.compute.attainable_flops.fp4": 5532301448702806.0,
  "device.compute.attainable_flops.fp8": 3320669321980422.0,
  "device.kernel_floor_s": 1.5126747488975523e-06,

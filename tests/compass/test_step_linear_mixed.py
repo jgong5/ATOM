@@ -113,14 +113,14 @@ LASTS = [(1, 9, False), (1, 5, False), *UNEVEN[2:]]
     "order, rows, graph, k, key, counts",
     [
         # Every second row's sum, twice the larger: 1 + 36 + 16 over 1 + 4 + 9.
-        (SCHEDULED, UNEVEN, None, 4, "prefill", (17, 6, 106, 88, 30, 34)),
+        (SCHEDULED, UNEVEN, None, 4, "prefill", (17, 6, 106, 88, 30, 0, 34)),
         # By N_Q: 1, 1, 2, 3, 4, 6, the ones weighing nothing: 9 + 36 over 4 + 16.
         (BY_TOKENS, UNEVEN, None, 4, "prefill_ones", (17, 6, 90, 78, 18, 5, 12, 34)),
         # The same with two prompts' last tokens for the decode rows.
         (BY_TOKENS, LASTS, None, 4, "prefill_ones", (17, 6, 90, 78, 18, 5, 12, 34)),
         (BY_TOKENS, UNEVEN[2:], None, 2, "prefill", (15, 4, 90, 78, 18, 5, 30)),
         # Four contexts, 9, 5, 10 and 2, in a graph of six rows: 9 + 10 + 1 a side.
-        (SCHEDULED, [9, 5, 10, 2], 6, 4, "eager", (6, 28, 32, 40, 600)),
+        (SCHEDULED, [9, 5, 10, 2], 6, 4, "graph", (6, 28, 32, 40, 600)),
         (BY_TOKENS, [9, 5, 10, 2], None, 2, "eager", (4, 26, 14, 38, 400)),
     ],
 )
@@ -354,9 +354,9 @@ def _no_longest_context(law):
 
 
 def _two_orders(law):
-    _no_longest_context(law)
-    law["prefill"].update(order=SCHEDULED)
-    law["prefill"]["hull"]["facets"] = [[1] * 5 + [-1e9]]
+    stated = law["prefill"]["coefficients"]
+    stated["longest_excess"] = stated.pop("longest_cached")
+    law["prefill"].update(order=SCHEDULED, at_once=1)
 
 
 def _old_decode(law):

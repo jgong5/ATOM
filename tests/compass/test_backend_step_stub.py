@@ -171,7 +171,9 @@ class TestPerRequestSums:
         `logprobs`, what the sampler computes on every row once one asks, and
         `checkpoint_offsets`, where in it the forward saves a request's state, and
         `replayssm`, the records a decode reads back and the states it stores, and
-        `samples`, whether any row draws at a temperature or asks for logprobs.
+        `samples`, whether any row draws at a temperature or asks for logprobs, and
+        `draws`, the first alone; `decode_tokens`, the rows ATOM pads a decode to, and
+        `draft_blocks`, the blocks its group drafts at the fewest.
         """
         assert [f.name for f in fields(BatchView)] == [
             "requests",
@@ -206,6 +208,9 @@ class TestPerRequestSums:
             "checkpoint_offsets",
             "replayssm",
             "samples",
+            "draws",
+            "decode_tokens",
+            "draft_blocks",
         ]
         assert [f.name for f in fields(RequestShape)] == [
             "query_tokens",

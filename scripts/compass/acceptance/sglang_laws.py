@@ -59,6 +59,9 @@ CHUNK = 16384
 #: The recording's completions, one after another and then as bursts, each sent once the
 #: one before has ended: the prompt tokens of each, whose bodies `http_intake` is fitted on.
 LONE, BURSTS = (250, 500, 1000, 2000, 4000) * 15, [8] * 16 + [32] * 10
+#: The recording's last prompts, each alone: LAST behind each of DEEP texts cut at DEEP_CUTS
+#: places. BEHIND and ALONE: the cached and new tokens. The recorder times every other one.
+DEEP, DEEP_CUTS, LAST, BEHIND, ALONE = 3, 6, 80, (25000, 120000), (256, 3072)
 #: The tokens `tokenizer` times: of prompts, eight of each length, which SGLang encodes
 #: whole under SPLIT and in pieces from there, cut where a message ends: the first is
 #: long and the REST short, as in cc-traces; and of one answer's decode, of new ids.
@@ -389,6 +392,14 @@ def drive(address: str, model: str, seed: str, log: str) -> None:
                 time.sleep(0.5)
             new = sum(new for *_, new in rows)
             done(f"{len(beside)} beside {len(rows)} rows, {new} new tokens")
+        for _ in range(DEEP):
+            slot, (low, high) = draw(BEHIND[1]), BEHIND
+            parts = [(i + rng.random()) / DEEP_CUTS for i in range(DEEP_CUTS)]
+            places = [round(low * (high / low) ** part) for part in parts]
+            send([slot], 1)
+            for _ in range(LAST):
+                send([slot[: rng.choice(places)] + draw(_spread(rng, *ALONE))], 3)
+        done(f"{DEEP * LAST} prompts alone behind long contexts")
 
 
 def _law(laws: str):
@@ -534,6 +545,11 @@ def _steps(record: Path) -> list[dict]:
     for step, passed, launch in zip(ran, engine, worker):
         if step["requests"]:
             step |= {k: launch[k] for k in ("launched", "blocked_s")}
+            if out and not launch["exposed"]:
+                # The host waited for the step before, whose events miss a part of its time.
+                last = out[-1]
+                end = last["end"] = last["arrived"]
+                last["took"] = end - last["started"], last["took"][1]
             step |= {"handed": passed["handed"], "before": end}
             # A graph's own seconds start with its launch, and hold the wait.
             wait = 0.0 if step.get("graph_rows") else step.get("W_graph", 0.0)
@@ -620,8 +636,6 @@ def _priced(steps: list[dict], laws: str) -> int:
         step["late"], step["lost"] = (
             max(0, min(step["blocked_s"], step["launch_end"] - at)) for at in ready
         )
-        idle = step["before"] < step["launched"] and _kind(step) == "graph_decode"
-        step["D but idle"] = step["took" if idle else "D"]
     return refused
 
 
@@ -635,7 +649,6 @@ def split(sim: str, stamped: str, laws: str) -> None:
     replays = {
         "itself": ("took", "real"),
         "step law": ("D", "real"),
-        "but idle": ("D but idle", "real"),
         "host law": ("D", "law waiting"),
         "no wait": ("D", "law"),
     }
@@ -676,7 +689,6 @@ def split(sim: str, stamped: str, laws: str) -> None:
             "stamped serve": m["real"],
             "gap": less("sim", "real"),
             "  the step law": less("step law", "itself"),
-            "    graph decodes on an idle card, in it": less("step law", "but idle"),
             "  the host law": less("host law", "step law"),
             "  the launch's wait, unpriced": less("no wait", "host law"),
             "  the replay itself": less("itself", "real"),

@@ -566,6 +566,7 @@ def test_a_block_drafters_batch_view_states_the_groups_running_batch():
         running_tokens=8,
         use_cudagraph=True,
         running_bs=4,
+        max_seqlen_q=2,
     )
     r.drafter = SimpleNamespace(is_block_drafter=True, mtp_k=5)
     view = projection.batch_view(decode(3), mode, r)

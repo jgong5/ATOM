@@ -55,6 +55,23 @@ K3_PREP += ("self_attn.q_a_layernorm", "self_attn.kv_a_layernorm", "self_attn.q_
 HI = "the hi monokernels serve it"
 
 
+def ratio_rule(config) -> bool:
+    """Whether `config`'s DSpark drafter, of a draft that can sample, arms the sampled
+    block and the probability-ratio verify `ATOM_SPEC_LOSSLESS_SAMPLING` asks for, as
+    `DSparkLossless.arm` decides."""
+    from atom.kv_transfer.disaggregation import kv_config_has_producer
+    from atom.utils import envs
+
+    return envs.ATOM_SPEC_LOSSLESS_SAMPLING and not (
+        config.pipeline_parallel_size > 1
+        or config.prefill_context_parallel_size > 1
+        or config.sequence_parallel_size > 1
+        or kv_config_has_producer(config.kv_transfer_config)
+        or config.enable_rapidserve
+        and not config.disagg_is_decode
+    )
+
+
 def refusal(config, arch: str, **widths) -> str | None:
     """Why mono does not serve `config`'s deployment on a device of `arch`, or
     None: ATOM's `install_mono_decode` refusals, in its order, which import
@@ -72,7 +89,6 @@ def refusal(config, arch: str, **widths) -> str | None:
     from atom.models.deepseek_v41.mono import config as mono_config
     from atom.models.deepseek_v41.mono import hi_gate
     from atom.mono.runtime import deployment
-    from atom.utils import envs
 
     folded = _Folded(config)
     with (
@@ -89,7 +105,7 @@ def refusal(config, arch: str, **widths) -> str | None:
             if _dspark(config):
                 model = SimpleNamespace(block_backbone=None)
                 # `DSparkLossless.arm`: a sampler, or none unless asked for.
-                lossless = envs.ATOM_SPEC_LOSSLESS_SAMPLING or None
+                lossless = ratio_rule(config) or None
                 drafter = SimpleNamespace(model=model, lossless=lossless)
             host = SimpleNamespace(uva=True, overlap=True)
             builder = SimpleNamespace(engram=SimpleNamespace(host=host))
@@ -676,9 +692,10 @@ def _v41_split(plan, ratio: int, cap: int) -> tuple:
 
     keys, edges = np.arange(plan.index_bound_max // ratio + 2), []
     splits = not cap and index.splits(plan.tp, ratio)
-    for s in range(1, plan.max_rows + 1):
-        split = (keys > index.SPLIT_FROM) & index.split_gains(keys, plan.tp, s)
-        split &= splits and plan.post_key(s).index_split
+    steps = np.arange(1, plan.max_rows + 1)[:, None]  # one tree walk for them all
+    gains = (keys > index.SPLIT_FROM) & index.split_gains(keys, plan.tp, steps)
+    for s, split in enumerate(gains, 1):
+        split = split & (splits and plan.post_key(s).index_split)
         cuts = tuple(np.flatnonzero(np.diff(split)).tolist())
         edges.append(None if plan.tok_par(s) else cuts)
     return tuple(edges) if any(e != () for e in edges) else ()
@@ -691,8 +708,8 @@ def _v41_metadata(found, tree, config, layers=0, rest=False, runs=True) -> list:
     the steps hi leaves, has not.
 
     The indexer serves the row counts it built before the first step
-    (`MonoIndexer._precompile`), any where it built none, of a step padded to a capture
-    size, or not where another rank prefills (`ForwardMode.decide`).
+    (`MonoIndexer._precompile`), any where it built none: of a step padded to a capture
+    size, or of its own rows where another rank prefills (`ForwardMode.decide`).
 
     It reads a row's position and request, and writes its ring row and key range, and
     each walk plan's 256 tasks, one plan a compression ratio whose full layers score an
@@ -733,8 +750,9 @@ def _v41_metadata(found, tree, config, layers=0, rest=False, runs=True) -> list:
             if fits and layers < bs * q <= most and plan.width(bs * q) in built:
                 # A batch of unlike verifies runs at its longest.
                 steps |= {(n, q), (bs * q, 0)}
-                if plan.width(n * q) not in built:
-                    steps.add((n, q, False))
+        if dp > 1:  # no layer of Mono's runs beside a rank that prefills
+            own = (rows for rows in range(1, most + 1) if plan.width(rows) in built)
+            steps |= {(rows,) for rows in own}
 
     def opens(m):
         apart = {"apart": (m, meta)}
@@ -799,7 +817,6 @@ def _v41_draft(config, deploy, drafted, kernels):
     from atom.models.deepseek_v41.mono import runner, weights
     from atom.models.deepseek_v41.mono.kernels.dims import Dims
     from atom.mono.runtime.consensus import MonoUnsupported
-    from atom.utils import envs
 
     plan, most = _draft(config, deploy)
     held = copy.copy(drafted.config)
@@ -813,7 +830,7 @@ def _v41_draft(config, deploy, drafted, kernels):
     except MonoUnsupported:
         return None
     greedy = drafted.mtp[-1].markov_head.fused_sample
-    greedy = greedy and not envs.ATOM_SPEC_LOSSLESS_SAMPLING
+    greedy = greedy and not ratio_rule(config)
     for rows in range(plan.block_rows, most * plan.block_rows + 1, plan.block_rows):
         for n in range(len(plan.layers)):
             for part, kernel in _v41_layer(plan, rows, n, n, mark="mtp.").items():

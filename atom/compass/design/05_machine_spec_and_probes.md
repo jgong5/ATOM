@@ -353,7 +353,7 @@ mapping so a reader can follow the term into ATOM's code without guessing. The
 | host laws' `tokenizer.*` | admission queue | cc-traces p50 input is **88,768 tokens**; at 2 M tok/s that is ~44 ms, **3x take2's entire admission constant**, and it scales with prompt length while a constant does not |
 | host laws' `http_intake.*` | the frontend event loop's charge per request taken in (`06` D33) | at c=256 first turn the real loop takes a burst in one request at a time over 744 ms; taken in at one instant, step 1 admits 225 against the real 109 ([#1103](https://github.com/jgong5/ATOM/issues/1103)); a lone request waits for its own path alone, and at the burst's `fixed` two of #1328's lone requests join one step late ([#1775](https://github.com/jgong5/ATOM/issues/1775)) |
 | `interconnect.*_latency_s` | **Clock Authority lookahead floors** (doc 01 D3) | a zero lookahead serializes the whole simulation |
-| `compute.fp32_flops` | the roofline (`10` D64) for a product in fp32 | on MI455X SGLang's Triton attention casts part of its products to fp32 ([#6081](https://github.com/jgong5/ATOM/issues/6081)); at the bf16 rate, 16 times the fp32 one there, that part would read as free |
+| `compute.fp32_flops` | the roofline (`10` D64) for a product in fp32 | on MI455X SGLang's Triton attention casts part of its products to fp32 ([#6081](https://github.com/jgong5/ATOM/issues/6081)); at the bf16 rate, 16 times the fp32 one there, that part would read as free. ATOM runs some MoE models' router gates in fp32: at the fp32 rate MiMo-V2.5-Pro's 8k prefill on MI355X is 13% longer ([#6900](https://github.com/jgong5/ATOM/issues/6900)) |
 | `compute.fp4_flops` | the roofline (`10` D64) for an FP4 leaf | DeepSeek-V4-Pro's routed experts are FP4 (`16` D95), and MI455X's dense FP4 peak is twice its FP8 peak ([#504](https://github.com/jgong5/ATOM/issues/504#issuecomment-6080974531)); priced at the FP8 rate they would read twice as slow |
 | `intra_node.domain_devices` | the link a collective group rides (`10` D66) | MI455X's UALoE fabric joins 72 GPUs across compute trays of 4 (#504), so a TP8 or EP8 group spans two trays without touching the NICs; `count_per_node` alone would send it over `inter_node` |
 | `memory.bandwidth_curve` | `BW(M)` in the analytical price (`10` D64) | the attainable bandwidth depends on the bytes moved; one rate would price a small transfer at the large-transfer rate (#1392) |
@@ -371,10 +371,12 @@ run (D26). It is not ATOM's implementation efficiency, which is never an input (
 
 **Precisions and links.** Each `*_flops` is the dense matrix-core peak at one operand
 precision, never a structured-sparsity figure: `fp8_flops` covers OCP FP8 and MXFP8,
-`fp4_flops` is OCP MXFP4. `fp4_flops` and `fp32_flops` are the optional rates. A device
-with no FP4 matrix-core path (gfx942) omits the one, a device whose fp32 GEMM no probe
-has read the other, and a law asked to price such a leaf on that spec refuses by name
-rather than borrowing another precision's rate. `intra_node` is the
+`fp4_flops` is OCP MXFP4. On H100, whose datasheet lists no matrix rate in fp32,
+`fp32_flops` is the vector peak. `fp4_flops` and `fp32_flops` are the optional rates. A
+device with no FP4 matrix-core path (gfx942) omits the one, a device for which no
+datasheet or assumed value gives an fp32 rate the other, and a law asked to price such
+a leaf on that spec refuses by name rather than borrowing another precision's rate.
+`intra_node` is the
 scale-up fabric: it carries TP collectives, the DP group's gather and MORI's all-to-all,
 and `topology` says how it joins its `domain_devices`, `fully_connected` (a link per pair)
 or `switched` (MI455X's UALoE). `inter_node` is the scale-out network, a network file's:

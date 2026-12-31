@@ -16,7 +16,8 @@ Rows. A module that runs per token runs at the rows the step's replayed graph
 pads to, `BatchView.graph_rows` rows of the decode rows' query length or
 `BatchView.graph_tokens` where it replays a prefill's, or at those an eager decode
 does: `BatchView.target_bs` requests, or its own with `rectangular`, of the longest
-one's query length (`_eager`). It runs at the real rows when built with
+one's query length (`_eager`); where the view states a decode's (`BatchView.decode_tokens`),
+at those on either. It runs at the real rows when built with
 `padded=False` (the run file's ``padding: none``), or on a decode DeepSeek-V4's
 Mono serves, whose pad rows run the head's modules alone.
 Attention, a `kv_write` and a recurrence run over the real rows, a pad row holding no
@@ -227,20 +228,27 @@ DRAFT_KV = "draft_kv "
 
 
 def _step(view: BatchView, tokens: int) -> tuple[float, int] | None:
-    """A decode's requests, pad rows too, and the tokens each runs, or, not all alike,
-    its rows and 0; None on another step."""
+    """A decode's requests, pad rows too, and the tokens each runs, or, not all alike or
+    not on as many, its rows and 0; None on another step."""
     each = {r.query_tokens for r in view.requests}
     if view.prefill or not each:
         return None
-    return (tokens / min(each), min(each)) if len(each) == 1 else (tokens, 0)
+    if len(each) > 1 or tokens == view.decode_tokens:
+        return tokens, 0
+    return tokens / min(each), min(each)
+
+
+def _serves(m: Module, step: tuple[float, int], peer: bool) -> bool:
+    """Whether `m`'s `steps` name `step`, beside a rank that prefills by its rows."""
+    return ((step[0] * (step[1] or 1),) if peer else step) in m.steps
 
 
 def _kernel(m: Module, step: tuple[float, int] | None, peer=False) -> str | None:
     """The kernel Mono runs `m` in on `step`, None where alone, "" if unread;
     `peer`, whether another rank prefills, which an `ANY` module's mono refuses."""
-    if step is None or peer and (m.steps == ANY or (*step, False) in m.steps):
+    if step is None or peer and m.steps == ANY:
         return None
-    if m.steps != ANY and not (step in m.steps if m.steps else step[1]):
+    if m.steps != ANY and not (_serves(m, step, peer) if m.steps else step[1]):
         return None
     rows = step[0] * (step[1] or 1)
     return next((name for most, name in m.mono if rows <= most), None)
@@ -257,12 +265,19 @@ def _drafter_group(view: BatchView, block, dp: int, width: int) -> BatchView:
     """A block drafter's pass over a data-parallel group of `dp` ranks: each
     rank runs `draft_group_bs` blocks of `width`, so the MoE gather carries
     that many rows from every rank. Where every rank decodes, the blocks of
-    the group's decode rows are real, `moe_tokens` over this rank's query
-    length a row (DSpark's every row alike); where a rank prefills their
-    count is not known here and every gathered row is taken to route."""
+    the group's decode rows are real, as many as the view states at the fewest
+    (`draft_blocks`), or on an older record's, `moe_tokens` over this rank's longest
+    query a row, or over the group's where the view states its rows; where a rank
+    prefills their count is not known here and every gathered row is taken to
+    route."""
     real = None
     if view.moe_tokens is not None and view.decode and not view.group_prefills:
-        real = view.moe_tokens // max(r.query_tokens for r in view.decode) * width
+        most = max(r.query_tokens for r in view.decode)
+        blocks = view.moe_tokens // most
+        if view.decode_tokens:
+            most = max(most, view.decode_tokens // view.draft_group_bs)
+            blocks = -(-view.moe_tokens // most)
+        real = (view.draft_blocks or blocks) * width
     gathered = dp * view.draft_group_bs * width
     return BatchView(block, moe_routed_rows=gathered, moe_tokens=real)
 
@@ -550,7 +565,7 @@ class StepRooflineBackend(CostBackend):
             kernels, alone, said = {}, Counter(), ""
             for placed, m in held:
                 on = wrote if m.draft == CONTEXT else step
-                if placed.other and on not in placed.steps:
+                if placed.other and not _serves(placed, on, peer):
                     placed = placed.other
                 at = _kernel(placed, on, peer)
                 if at == m.kind:
@@ -630,8 +645,8 @@ class StepRooflineBackend(CostBackend):
         if self.padded and batch_view.graph_rows:
             pad = batch_view.graph_rows - len(decode)
             tokens += pad * max(r.query_tokens for r in decode)
-        if self.padded and batch_view.graph_tokens:
-            tokens = batch_view.graph_tokens
+        if self.padded:
+            tokens = batch_view.graph_tokens or batch_view.decode_tokens or tokens
         # The rows the LM head runs on: a prefill's last ones, or a decode's
         # every row, its pad rows too unless the head runs outside its graph.
         sampled = 0
@@ -723,7 +738,8 @@ class StepRooflineBackend(CostBackend):
                 return view, own  # refused by ATOM, so left at its own rows
             context = last.context_tokens + most - last.query_tokens
             last = RequestShape(most, context, True)
-            view = dataclasses.replace(view, requests=(*earlier, last))
+            requests = (*earlier, last)
+            view = dataclasses.replace(view, requests=requests, decode_tokens=None)
         return view, bs * most
 
     def _idle(self, view: BatchView) -> tuple[str, ...]:

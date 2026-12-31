@@ -20,13 +20,16 @@ TYPES = engines.LayerTypes(
     # LongRoPE's class is no subclass of the plain one. It too reads one table row a
     # token, of the short or the long table, whose scale the build multiplied in.
     # Its kernels are index_select, 2 repeat, and for each of Q and K 2 mul, neg, add
-    # and 2 cat; the long table's positions take full_like and add first.
+    # and 2 cat; the long table's positions take full_like and add first. The last cat of
+    # each adds the part not rotated: where that is empty vLLM could skip it, so no charge.
     # Inductor fuses them all, with the copies into the attention's inputs, into one where
     # Q and K are of one size, as MiniCPM3-4B's, else into two (`_by_q_and_k`).
     rotary={
         LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
         LAYERS + "rotary_embedding.phi3_long_rope_scaled_rope"
-        ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: 15 + 2 * rope.use_long_rope,
+        ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: 15
+        + 2 * rope.use_long_rope
+        - 2 * (rope.rotary_dim == rope.head_size),
     },
     attention=LAYERS + "attention.attention.Attention",
     acts=(LAYERS + "activation.SiluAndMul",),

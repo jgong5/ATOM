@@ -35,7 +35,7 @@ from compass.cost.registry import build_backend
 from compass.cost.work import CONTEXT, _work
 from compass.engines.atom.run import deployment
 from compass.pricing import CostRefused
-from compass.pricing.roofline.step_roofline import StepRooflineBackend
+from compass.pricing.roofline.step_roofline import StepRooflineBackend, _drafter_group
 
 #: The model walked as ATOM serves it, with mono off, and with no kernel to import.
 WALKS = """
@@ -78,6 +78,7 @@ DEPLOYED["hi"] = DEPLOYED["hi off"] = (*DEPLOYED["tp8"], *DEPLOYED["fp4"][2:])
 DEPLOYED["hi 256 experts"] = DEPLOYED["hi"]
 DEPLOYED["hi tp2"] = (2, *DEPLOYED["hi"][1:])
 DEPLOYED["dp8 fp4 draft"] = (*DEPLOYED["dp8 fp4"], *DSPARK)
+DEPLOYED["dp8 fp4 256 experts"] = DEPLOYED["dp8 fp4"]
 DEPLOYED["unfused"] = DEPLOYED["refused"] = DEPLOYED["tp8"]
 DEPLOYED["unwritten"] = DEPLOYED["refused fp8"] = DEPLOYED["fp8 pool"]
 #: One norm of the draft's last stage in a dtype ATOM's `bind_layer` refuses.
@@ -171,7 +172,10 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
 
 
 WIDE = 5120  # the hidden size
-PEER = dataclasses.replace(_decode(13, 104), group_prefills=True)
+_beside = functools.partial(
+    dataclasses.replace, group_prefills=True, moe_routed_rows=1536
+)
+PEER = _beside(_decode(13))
 
 
 def _opens(m, *kinds) -> tuple:
@@ -224,6 +228,9 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
 
 
 UNLIKE = _step((5, 1024, True), *[(6, 1024, True)] * 8)
+FIVES = _step(*[(5, 1024, True)] * 33)
+LONGER = _step(*[(5, 1024, True)] * 32)
+LONGER = dataclasses.replace(LONGER, decode_tokens=192, moe_routed_rows=1536)
 
 
 @pytest.mark.parametrize(
@@ -258,11 +265,24 @@ UNLIKE = _step((5, 1024, True), *[(6, 1024, True)] * 8)
         ("dp8 fp4", _decode(13, 104), 1.572),
         # Beside a rank that prefills a step is not padded: 16 rows were built, 13 not.
         ("dp8 fp4", PEER, 0),
-        ("dp8 fp4", dataclasses.replace(PEER, requests=PEER.requests[:1] * 16), 1.572),
+        ("dp8 fp4", _beside(_decode(16)), 1.572),
+        # Where the batch's 32 rows are no width of a verify's, its own 24 are.
+        ("dp8 fp4 draft", _beside(_decode(18), draft_group_bs=18), 1.572),
+        ("dp8 fp4 draft", _beside(_decode(16), draft_group_bs=16), 0),
+        ("dp8 fp4 draft", _beside(FIVES, draft_group_bs=33), 1.572),
+        ("dp8 fp4", _beside(_decode(129)), 1.572),  # its batch's 256 are too many
+        # The most rows it is built for: 192, on a deployment that drafts.
+        ("dp8 fp4 draft", _beside(_decode(192), draft_group_bs=192), 1.572),
+        ("dp8 fp4 draft", _beside(_decode(193), draft_group_bs=193), 0),
+        # A checkpoint Mono's layers refuse still leaves them its padded rows to 12.
+        ("dp8 fp4 256 experts", _decode(9, 72), 1.572),
+        ("dp8 fp4 256 experts", _decode(8, 64), 0),
         # 16 rows, no width of a verify's.
         ("dp8 fp4 draft", dataclasses.replace(_decode(13, 104), draft_group_bs=13), 0),
         ("dp8 fp4", _decode(193, 8 * 193), 0),
         ("dp4 fp4", _decode(1, 4), 1.572),
+        # 192 rows, a peer's 32 verifies of six.
+        ("dp8 fp4 draft", dataclasses.replace(LONGER, draft_group_bs=32), 1.572),
     ],
 )
 def test_a_decode_opens_in_the_launches_atom_writes_its_state_in(name, step, us):
@@ -295,6 +315,8 @@ IDLE = dataclasses.replace(IDLE, moe_routed_rows=512, moe_tokens=512)
 BESIDE = dataclasses.replace(_decode(1, 8), draft_group_bs=1, group_dummies=1)
 _dummy = functools.partial(dataclasses.replace, dp_dummy=True)
 VERIFY = _step((6, 1024, True))
+DRAWN = dataclasses.replace(VERIFY, draws=True)  # at a temperature
+MIXED = dataclasses.replace(_step((6, 1024, True), (2, 1024, True)), draws=True)
 DP_VERIFY = dataclasses.replace(VERIFY, moe_routed_rows=48, moe_tokens=48)
 DP_VERIFY = dataclasses.replace(DP_VERIFY, draft_group_bs=1)
 DP_PROMPT = dataclasses.replace(PROMPT, moe_routed_rows=512, moe_tokens=512)
@@ -368,6 +390,16 @@ PADDED = dataclasses.replace(_decode(5, 64), graph_rows=8)
         ("hi off", "accept", PROMPT, 0, 0),
         ("dp8 draft", "accept", DP_VERIFY, 1.458, 1.458),
         ("dp8 draft", "accept", _dummy(DP_VERIFY), 0, 0),
+        # By the probability ratio, 258,560 bytes a row: the rows its drafts are held to,
+        # then a row a request.
+        ("sampled", "ratio_stats", DRAWN, 1.831, 1.831),
+        ("sampled", "ratio_draw", DRAWN, 1.714, 1.714),
+        ("sampled", "ratio_stats", MIXED, 1.861, 1.861),
+        ("sampled", "ratio_draw", MIXED, 1.759, 1.759),
+        ("sampled", "accept", DRAWN, 1.458, 1.458),
+        ("sampled", "ratio_stats", VERIFY, 0, 0),
+        ("sampled", "ratio_draw", dataclasses.replace(_decode(8), draws=True), 0, 0),
+        ("tp8", "ratio_stats", DRAWN, 0, 0),
         # The sampler, of a rank that holds the whole vocabulary: 258,560 bytes read of
         # each real row, and an id written.
         ("tp8", "sampler", _decode(8), 0, 0),
@@ -830,24 +862,26 @@ def test_a_graphs_pad_rows_count_where_its_index_keys_split(
 
 @pytest.mark.parametrize("name,key", [("hi off", 64), ("tp8", 128)])
 @pytest.mark.parametrize(
-    "queries,contexts,graph,held",
+    "queries,contexts,graph,ran,held",
     [
-        ((1,) * 40, (100000,) * 40, None, slice(5)),
-        ((6,) * 8, (100000,) * 8, None, slice(1)),
-        ((1,) * 33, (100000,) * 33, 40, slice(5)),  # the pads are the last ranks'
-        ((1,) * 33, (100000,) * 33, 48, slice(6)),
-        ((4,) * 10, (100000,) * 10, None, slice(2)),  # five rows, of two requests
-        ((5,) * 7 + (6,), (100000,) * 8, 8, slice(1)),  # each padded to six rows
-        ((1,) * 40, range(2000, 82000, 2000), None, slice(35, 40)),
+        ((1,) * 40, (100000,) * 40, None, None, slice(5)),
+        ((6,) * 8, (100000,) * 8, None, None, slice(1)),
+        ((1,) * 33, (100000,) * 33, 40, None, slice(5)),  # the pads are the last ranks'
+        ((1,) * 33, (100000,) * 33, 48, None, slice(6)),
+        ((4,) * 10, (100000,) * 10, None, None, slice(2)),  # five rows, of two requests
+        ((5,) * 7 + (6,), (100000,) * 8, 8, None, slice(2)),  # and the next's first
+        ((1,) * 40, range(2000, 82000, 2000), None, None, slice(35, 40)),
+        ((6,) + (2,) * 17, (100000,) * 18, 32, 48, slice(3)),  # six rows, of three
     ],
 )
 def test_a_token_parallel_decodes_rank_reads_the_index_keys_of_its_rows(
-    name, key, queries, contexts, graph, held
+    name, key, queries, contexts, graph, ran, held
 ):
     """At every layer that selects, those over another's candidates too; the price is the
     rank's that reads the most."""
     step = _step(*[(q, c, True) for q, c in zip(queries, contexts)])
-    step, layers = dataclasses.replace(step, graph_rows=graph), []
+    step = dataclasses.replace(step, graph_rows=graph, decode_tokens=ran)
+    layers = []
     for m in _walks(name)[0]:
         if m.kind == "sparse_attention" and m.mono_dims[8:]:
             layers.append(m.layer)
@@ -860,13 +894,15 @@ def test_a_token_parallel_decodes_rank_reads_the_index_keys_of_its_rows(
     assert layers == [2, 8, 14, 20, 24, 28, 32, 36]
 
 
-def test_a_token_parallel_decodes_price_leaves_out_other_ranks_index_keys():
+@pytest.mark.parametrize("name,us", [("hi off", 3262.961), ("tp4", 6063.970)])
+def test_a_token_parallel_decodes_price_leaves_out_other_ranks_index_keys(name, us):
     """Of 3372.080 us, 35 requests' keys of 64 bytes: 112 MB at each of layers 2, 8 and
-    14, 224 MB at layer 20 and 36.7 MB at each that scores 16,384 candidates."""
+    14, 224 MB at layer 20 and 36.7 MB at each that scores 16,384 candidates.
+    Of 6248.833 us at TP4, 30 requests' of 128 bytes: 192, 384 and 62.9 MB."""
     step = _step(*[(1, 100000, True)] * 40)
-    cost = StepRooflineBackend(_machine(), _walks("hi off")[0]).price(step)
+    cost = StepRooflineBackend(_machine(), _walks(name)[0]).price(step)
     target = sum(t.seconds for t in cost.terms) * 1e6
-    assert target == pytest.approx(3262.961, abs=0.001)
+    assert target == pytest.approx(us, abs=0.001)
 
 
 def _ran(name: str, step, **run) -> tuple[dict, float]:
@@ -896,7 +932,8 @@ def _verify(context: int, *queries: int):
 )
 def test_the_hi_path_runs_a_verify_short_at_its_end_alone_whole(name, context, us):
     """Its program computes six rows a request, a pad row on its request's context."""
-    prices, target = _ran(name, _verify(context, 6, 5))
+    padded = dataclasses.replace(_verify(context, 6, 5), decode_tokens=12)
+    prices, target = _ran(name, padded)
     assert target == pytest.approx(us + 2 * 1.4575, abs=0.002)
     whole = _step((6, context, True), (6, context + 1, True))
     assert prices == _ran(name, whole)[0]
@@ -938,3 +975,60 @@ def test_no_other_step_runs_a_pad_row():
     ):
         bare = run(step, target_bs=None)
         assert _ran(name, run(step))[0] == _seconds(_walks(name)[0], bare)
+
+
+NINE = (6,) + (2,) * 8  # 22 rows, of a batch of 16
+#: What a decode of many tokens a request prices apart from as many decodes: the window
+#: and keys its rows share, and the launches of its metadata and its drafts' verdict.
+SHARED = "sparse_attention", "index_keys", "launch", "accept"
+BY_REQUEST = {f"roofline.{k}" for k in SHARED}
+
+
+@pytest.mark.parametrize("width", ["target_bs", "graph_rows"])
+@pytest.mark.parametrize(
+    "name,queries,bs,ran,us,off",
+    [
+        # At its own five rows 4069.549 and 6310.255: a peer's verify is of six.
+        ("dp8 fp4 draft", (5,), 1, 6, 4071.328, 6314.525),
+        # At 16 of its longest 4250.238, past Mono's 48 rows.
+        ("hi off", NINE, 16, 24, 2069.641, 3837.875),
+        ("hi off", (6, 5), 2, 12, 1233.516, 2732.227),  # on a graph 11 rows' 1232.899
+    ],
+)
+def test_a_decode_runs_the_rows_its_view_states(name, queries, bs, ran, us, off, width):
+    """As many decodes of a token on a graph of those rows, in all but what is a
+    request's."""
+    (served, alone, _), step = _walks(name), _verify(1024, *queries)
+    ones = dataclasses.replace(_verify(1024, *[1] * sum(queries)), graph_rows=ran)
+    if name[0] == "d":  # seven peers' verifies of six
+        group = {"moe_routed_rows": 48, "moe_tokens": 47, "draft_group_bs": 1}
+        step, ones = (dataclasses.replace(s, **group) for s in (step, ones))
+    padded = dataclasses.replace(step, decode_tokens=ran, **{width: bs})
+    for walked, price in (served, us), (alone, off):
+        cost = StepRooflineBackend(_machine(), walked).price(padded)
+        target = sum(t.seconds for t in cost.terms) * 1e6
+        assert target == pytest.approx(price, abs=0.002)
+    rows, like = (
+        {k: s for k, s in _apart(_seconds(alone, s))[0].items() if k not in BY_REQUEST}
+        for s in (padded, ones)
+    )
+    assert rows == pytest.approx(like)
+    bare = _ran(name, padded, padding="none")[0]
+    assert _apart(bare)[0] == _apart(_seconds(served, step))[0]
+
+
+@pytest.mark.parametrize(
+    "query,tokens,bs,ran,blocks",
+    [
+        (5, 47, 1, None, 9),  # an older record's line
+        (5, 47, 1, 6, 8),  # seven peers' verifies of six
+        (2, 44, 4, None, 22),
+        (2, 44, 4, 24, 8),
+    ],
+)
+def test_a_groups_draft_blocks_are_counted_at_its_longest_verify(
+    query, tokens, bs, ran, blocks
+):
+    step = dataclasses.replace(_verify(1024, query), moe_tokens=tokens)
+    step = dataclasses.replace(step, draft_group_bs=bs, decode_tokens=ran)
+    assert _drafter_group(step, step.requests, 8, 5).moe_tokens == 5 * blocks
