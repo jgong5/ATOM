@@ -31,7 +31,7 @@ OPERATORS = {
 ROWS = [50_000, 1500, 1500, 1500, 1500]
 FORM = {"form": "mixed", "operators": OPERATORS, "order": SCHEDULED}
 #: Seconds per unit of each feature.
-PREFILL = (9e-3, 4e-6, 2e-4, 4e-9, 5e-9, 6e-7, 1)
+PREFILL = (9e-3, 4e-6, 2e-4, 4e-9, 5e-9, 6e-7, 7e-7, 1)
 DECODE = (1e-3, 5e-6, 5e-8, 3e-8, 6e-8, 1)
 PREFILL = dict(zip(ENGINE_COLUMNS["prefill"], PREFILL))
 DECODE = dict(zip(ENGINE_COLUMNS["eager"], DECODE))

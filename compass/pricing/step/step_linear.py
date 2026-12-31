@@ -14,9 +14,10 @@ An engine that batches prefill and decode rows in one, as vLLM and SGLang do, ha
 a law of the mixed form, whose vectors are over `ENGINE_COLUMNS`, as `engine_counts`
 counts them:
 
-    `prefill`:       [1, Sum N_Q, n, slot(N_Q^2), slot(N_Q.cached), slot(cached), products]
-    `PREFILL_ONES`:  the same, its one-token rows weighing 0 in the slots, and
-                     `ones_context`, their Sum cached, before the products
+    `prefill`:       [1, Sum N_Q, n, slot(N_Q^2), slot(N_Q.cached), slot(cached),
+                     max cached, products]
+    `PREFILL_ONES`:  the same, its one-token rows weighing 0 in the slots and the max,
+                     and `ones_context`, their Sum cached, before the products
     decode, `EAGER`: [1, n, Sum N_KV, n.max N_KV - Sum N_KV, slot(N_KV), products]
 
 n is the step's rows, cached is N_KV - N_Q, and `slot` is `slot(k)` at the vector's
@@ -417,6 +418,7 @@ KDA_CHUNK = 32
 GIVEN = ("products",)
 PREFILL_ONES = "prefill_ones"
 _PROMPT = ("step", "tokens", "rows", "query_square", "query_cached", "history")
+_PROMPT += ("longest_cached",)
 ENGINE_COLUMNS = {
     "prefill": _PROMPT + GIVEN,
     PREFILL_ONES: (*_PROMPT, "ones_context", *GIVEN),
@@ -1126,10 +1128,12 @@ def engine_counts(
     # A one-token row's work is `ones_context`'s where its vector has the column.
     weighs = [r.query_tokens * (key == "prefill" or r.query_tokens > 1) for r in rows]
     cached = [r.cached_tokens for r in rows]
+    history = [c if q else 0 for q, c in zip(weighs, cached)]
     counts = (
         slot([q * q for q in weighs], k),
         slot([q * c for q, c in zip(weighs, cached)], k),
-        slot([c if q else 0 for q, c in zip(weighs, cached)], k),
+        slot(history, k),
+        max(history),
     )
     if key == PREFILL_ONES:
         counts += (sum(c for q, c in zip(weighs, cached) if not q),)
