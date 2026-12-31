@@ -393,6 +393,7 @@ from compass.pricing.step.step_linear import (
     ENGINE_COLUMNS,
     GATHER_COLUMNS,
     GIVEN,
+    GRAPH,
     GRAPH_COLUMNS,
     HISTORY,
     KDA,
@@ -4129,11 +4130,11 @@ def pick_slots(samples, options) -> dict:
             beaten = {k: _beaten(errors, np.array(counts), k) for k in errors}
             k = next(k for k, by in beaten.items() if not by)
             passed = {str(j): by for j, by in beaten.items() if j < k}
-            picked[kind] = {"k": k, "held_out_p90": p90, "beaten": passed}
+            picked[kind] = told | {"k": k, "held_out_p90": p90, "beaten": passed}
         else:
-            told = ", ".join(f"{len(v)} of {load}" for load, v in loads.items())
+            held = ", ".join(f"{len(v)} of {load}" for load, v in loads.items())
             why = f"no two loads of {SLOT_CELL_STEPS} steps price each other: "
-            picked[kind] = {"k": 1, "why": why + (told or "none")}
+            picked[kind] = told | {"k": 1, "why": why + (held or "none")}
     return picked
 
 
@@ -4344,7 +4345,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         solves = [
             (k, list(engine_columns(k, cols["order"])))
             for k in ENGINE_COLUMNS
-            if k != PREFILL_ONES or cols["order"] == BY_TOKENS
+            if (k != PREFILL_ONES or cols["order"] == BY_TOKENS)
+            and (k != GRAPH or k in keys)
         ]
     for key, names in solves:
         steps = [
@@ -4510,7 +4512,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 vector["fit"]["slot"] = evidence
             if slot_vif:
                 vector["fit"]["slot_vif"] = slot_vif
-            if mixed and k != EAGER:
+            if mixed and k not in (EAGER, GRAPH):
                 law[k] = vector | {"order": cols["order"]}
             elif k == "prefill":
                 if blend is not None:

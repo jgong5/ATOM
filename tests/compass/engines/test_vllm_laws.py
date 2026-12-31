@@ -486,6 +486,9 @@ def test_the_worker_warns_once_past_the_context_of_vllms_paged_kernel(load, capl
     roofline = load()
     roofline.backend = NS(price=roofline.backend.price)  # which holds no law
     assert warned(roofline, past) == []
+    second = load()  # another rank of the first's TP group
+    second.rank, second.vllm_config.parallel_config.tensor_parallel_size = 1, 2
+    assert warned(second, past) == []
 
 
 @pytest.mark.parametrize(

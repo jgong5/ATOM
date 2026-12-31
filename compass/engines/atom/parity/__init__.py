@@ -198,7 +198,7 @@ class StepRecord:
         per request, and as the `BatchView` `runner` prices it from: `rows`
         (query tokens, context tokens, decode), `rung`, the graph width the
         step replays or None, and `moe_rows`, the rows the DP group's MoE
-        gather carries, absent at DP width 1, and `draft_moe_rows`, `draft_bs`, `draft_rows`, `target_bs`, `moe_tokens`, `decode_tokens` and `tbo_tokens`, each where the
+        gather carries, absent at DP width 1, and `draft_moe_rows`, `draft_bs`, `draft_rows`, `target_bs`, `moe_tokens`, `decode_tokens`, `draft_blocks` and `tbo_tokens`, each where the
         view has it, `group_needs_eager` where it is true, `kda`, a KDA
         model's state counts (`projection.kda_counts`), `replayssm`, a decode's
         records read back and states stored (`projection.replayed`), and `mono`, the
@@ -325,6 +325,7 @@ class StepRecord:
             "target_bs",
             "moe_tokens",
             "decode_tokens",
+            "draft_blocks",
         ):
             if getattr(view, field) is not None:
                 line[field] = getattr(view, field)

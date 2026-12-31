@@ -265,10 +265,11 @@ def _drafter_group(view: BatchView, block, dp: int, width: int) -> BatchView:
     """A block drafter's pass over a data-parallel group of `dp` ranks: each
     rank runs `draft_group_bs` blocks of `width`, so the MoE gather carries
     that many rows from every rank. Where every rank decodes, the blocks of
-    the group's decode rows are real, `moe_tokens` over this rank's longest
-    query a row, or over the group's where the view states its rows, the fewest
-    there can be; where a rank prefills their count is not known here and every
-    gathered row is taken to route."""
+    the group's decode rows are real, as many as the view states at the fewest
+    (`draft_blocks`), or on an older record's, `moe_tokens` over this rank's longest
+    query a row, or over the group's where the view states its rows; where a rank
+    prefills their count is not known here and every gathered row is taken to
+    route."""
     real = None
     if view.moe_tokens is not None and view.decode and not view.group_prefills:
         most = max(r.query_tokens for r in view.decode)
@@ -276,7 +277,7 @@ def _drafter_group(view: BatchView, block, dp: int, width: int) -> BatchView:
         if view.decode_tokens:
             most = max(most, view.decode_tokens // view.draft_group_bs)
             blocks = -(-view.moe_tokens // most)
-        real = blocks * width
+        real = (view.draft_blocks or blocks) * width
     gathered = dp * view.draft_group_bs * width
     return BatchView(block, moe_routed_rows=gathered, moe_tokens=real)
 

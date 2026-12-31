@@ -527,6 +527,11 @@ def _steps(record: Path) -> list[dict]:
     for step, passed, launch in zip(ran, engine, worker):
         if step["requests"]:
             step |= {k: launch[k] for k in ("launched", "blocked_s")}
+            if out and not launch["exposed"]:
+                # The host waited for the step before, whose events miss a part of its time.
+                last = out[-1]
+                end = last["end"] = last["arrived"]
+                last["took"] = end - last["started"], last["took"][1]
             step |= {"handed": passed["handed"], "before": end}
             # A graph's own seconds start with its launch, and hold the wait.
             wait = 0.0 if step.get("graph_rows") else step.get("W_graph", 0.0)
@@ -613,8 +618,6 @@ def _priced(steps: list[dict], laws: str) -> int:
         step["late"], step["lost"] = (
             max(0, min(step["blocked_s"], step["launch_end"] - at)) for at in ready
         )
-        idle = step["before"] < step["launched"] and _kind(step) == "graph_decode"
-        step["D but idle"] = step["took" if idle else "D"]
     return refused
 
 
@@ -628,7 +631,6 @@ def split(sim: str, stamped: str, laws: str) -> None:
     replays = {
         "itself": ("took", "real"),
         "step law": ("D", "real"),
-        "but idle": ("D but idle", "real"),
         "host law": ("D", "law waiting"),
         "no wait": ("D", "law"),
     }
@@ -669,7 +671,6 @@ def split(sim: str, stamped: str, laws: str) -> None:
             "stamped serve": m["real"],
             "gap": less("sim", "real"),
             "  the step law": less("step law", "itself"),
-            "    graph decodes on an idle card, in it": less("step law", "but idle"),
             "  the host law": less("host law", "step law"),
             "  the launch's wait, unpriced": less("no wait", "host law"),
             "  the replay itself": less("itself", "real"),
