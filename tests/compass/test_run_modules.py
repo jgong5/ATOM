@@ -8,6 +8,7 @@ because the driverless declarations are process-global.
 """
 
 import collections
+import dataclasses
 import json
 import os
 import pathlib
@@ -17,6 +18,11 @@ import sys
 import pytest
 import test_backend_step_roofline_mla as mla
 from test_run_modules_minimax_m3 import M3, MXFP4
+
+from compass.cost.shape import BatchView, RequestShape
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Module
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = pathlib.Path(__file__).with_name("qwen3_5_27b_config.json")
@@ -278,6 +284,12 @@ def show(mark):
                     if n.draft == m.draft and n.name.startswith(block + ".")]
             print(mark, m.passes, _work(m, step, 8, 8).bytes, *sorted({*held} - {end}))
 show("@")
+def launches(flag=None):
+    for m in tree.modules():
+        if hasattr(getattr(m, "quant_method", None), flag or ""):
+            setattr(m.quant_method, flag, True)
+    return {m.kernels for m in walk(tree, drafter(config)) if m.kind == "moe"}
+print("kernels", *launches(), *launches("fp8_activations"), *launches("use_triton"))
 for m in tree.modules():
     if hasattr(m, "_shared_in_expert"):
         object.__setattr__(m, "_shared_in_expert", m)
@@ -321,6 +333,7 @@ V3.update(num_hidden_layers=2, first_k_dense_replace=0)
 GLM4 = {**V3, "architectures": ["Glm4MoeForCausalLM"], "model_type": "glm4_moe"}
 GLM4.update(head_dim=128, partial_rotary_factor=0.5, attention_bias=True)
 APART = {**MXFP4, "exclude": ["*shared_expert*", "*self_attn*"]}
+BF16 = {**APART, "exclude": ["*.experts*", "*self_attn*"]}
 #: A dense layer and two MoE ones.
 M3_MOE = {**M3, "num_hidden_layers": 3, "moe_layer_freq": [0, 1, 1]}
 M3_MOE.update(n_shared_experts=1, use_routing_bias=True, scoring_func="sigmoid")
@@ -331,29 +344,47 @@ M3_MOE["sparse_attention_config"] = {
 
 
 @pytest.mark.parametrize(
-    "config, args, hidden, sums, taken",
+    "config, args, hidden, sums, taken, launches",
     [
-        ({**V3, "quantization_config": APART}, ["4"], 7168, 2, 2),
-        ({**V3, "quantization_config": MXFP4}, ["4"], 7168, 0, 0),
-        ({**GLM4, "quantization_config": APART}, ["4"], 7168, 2, 2),
+        ({**V3, "quantization_config": APART}, ["4"], 7168, 2, 2, "1 2 3"),
+        ({**V3, "quantization_config": MXFP4}, ["4"], 7168, 0, 0, "1 2 3"),
+        ({**GLM4, "quantization_config": APART}, ["4"], 7168, 2, 2, "1 2 3"),
         # A dense layer and an MoE one.
-        ({**GLM5, "quantization_config": APART}, ["4"], 4096, 1, 1),
-        ({**M3_MOE, "quantization_config": APART}, ["1"], 6144, 2, 0),
-        ({**M3_MOE, "quantization_config": APART}, ["4"], 6144, 2, 0),
-        ({**V4, "num_hidden_layers": 2}, ["1"], 4096, 2, 0),
+        ({**GLM5, "quantization_config": APART}, ["4"], 4096, 1, 1, "1 2 3"),
+        ({**M3_MOE, "quantization_config": APART}, ["1"], 6144, 2, 0, "1 2 3"),
+        ({**M3_MOE, "quantization_config": BF16}, ["4"], 6144, 2, 0, "3 3 3"),
+        ({**V4, "num_hidden_layers": 2}, ["1"], 4096, 2, 0, "1 2 3"),
         # The all-reduce sums it.
-        ({**V4, "num_hidden_layers": 2}, ["4"], 4096, 0, 0),
+        ({**V4, "num_hidden_layers": 2}, ["4"], 4096, 0, 0, "1 2 3"),
     ],
     ids=["v3", "v3-fused", "glm4", "glm5", "m3-tp1", "m3", "v4-tp1", "v4"],
 )
 def test_a_shared_expert_run_apart_is_summed_in_one_launch_where_no_kernel_takes_it(
-    config, args, hidden, sums, taken, tmp_path
+    config, args, hidden, sums, taken, launches, tmp_path
 ):
     (tmp_path / "model").mkdir()
     (tmp_path / "model" / "config.json").write_text(json.dumps(config))
-    ran = [x for x in _ran([SHARED, str(tmp_path), *args], {}) if x[:2] in ("@ ", "ta")]
+    out = _ran([SHARED, str(tmp_path), *args], {})
+    # As built, on fp8 rows and in Triton: one FLAT kernel; gate-up and down; a sort and
+    # those two, as each time in bf16.
+    assert f"kernels {launches}" in out
+    ran = [x for x in out if x[:2] in ("@ ", "ta")]
     one = f"0 {8 * hidden * 3 * 2} experts gate shared_experts"
     assert ran == [f"@ {one}"] * sums + [f"taken {one}"] * taken
+
+
+def _experts(mode, config):
+    """`config`'s expert layers walked at `mode`, nothing beside them unclassified, and
+    the kernels of those that walk on a gfx942."""
+    script = mla.BUILD.replace("m.write]", "m.kernels]")
+    script += """
+from aiter.jit.utils import chip_info
+chip_info.get_gfx = lambda: "gfx942"
+print(json.dumps([walked, [m.kernels for m in walk(tree) if m.kind == "moe"]]))
+"""
+    walked, other = json.loads(mla._printed(script, mode, config))
+    assert not [m[0] for m in walked if m[1] == "unclassified"]
+    return [(tuple(m[2]), m[3], m[4], m[8]) for m in walked if m[1] == "moe"], other
 
 
 def test_compressed_tensors_fp8_experts_run_on_fp8_activations():
@@ -364,24 +395,24 @@ def test_compressed_tensors_fp8_experts_run_on_fp8_activations():
     }
     quant = {"quant_method": "compressed-tensors", "format": "float-quantized"}
     quant["config_groups"] = {"group_0": {**fmts, "targets": ["Linear"]}}
-    walked = mla._build("tp4", {**GLM4, "quantization_config": quant})
-    assert not [m.name for m in walked if m.kind == "unclassified"]
+    found, other = _experts("tp4", {**GLM4, "quantization_config": quant})
     # A quarter of each expert's 2048 on a rank, gate, up and down, and an fp32 scale
     # a row of each; the shared one is fused beside the 256 routed.
     held = 3 * 512 * 7168 + 4 * (2 * 512 + 7168)
     moe = (256, 256, 8, 512, 7168, 4, 1, 0, held, 1)
-    found = [(m.dims, m.fmt, m.act) for m in walked if m.kind == "moe"]
-    assert found == [(moe, "fp8", "fp8")] * 2
+    # A sort, the input's quantization and the experts; on one row a gfx942's gate-up
+    # and down need neither.
+    assert found == [(moe, "fp8", "fp8", 3)] * 2
+    assert other == [2, 2]
 
 
 @pytest.mark.parametrize("tp, up_blocks", [(4, 66), (8, 36)])
 def test_packed_2_bit_experts_run_in_fp8_and_hold_a_ranks_slice(tp, up_blocks):
     quant = {"quant_method": "iq2r", "iq2r_layout": "glm53-packed-v1"}
-    quant["iq2r_modules"] = ["model.layers.*.mlp.*experts"]
+    quant["iq2r_modules"] = ["model.layers.1.mlp.*experts"]
     quant["base_quantization_config"] = V3["quantization_config"]
     glm53 = {**V3, "hidden_size": 6144, "quantization_config": quant}
-    walked = mla._build(f"tp{tp}", glm53)
-    assert not [m.name for m in walked if m.kind == "unclassified"]
+    (block, packed), other = _experts(f"tp{tp}", glm53)
     # The codebooks, 4096 bytes each, are whole on each rank. Gate and up: 18 bits
     # each 8 weights, and a byte each 16 columns, in sixes. Down: 3584 bytes each
     # 96 of its 6144 outputs by 128 inputs, and a byte each 16 outputs.
@@ -389,12 +420,25 @@ def test_packed_2_bit_experts_run_in_fp8_and_hold_a_ranks_slice(tp, up_blocks):
     gate = 2 * inter * 6144 // 8 * 18 // 8 + 4096 + up_blocks + 3
     down = 6144 // 96 * inter // 128 * 3584 + 4096 + 6144 // 16 + 3
     moe = (256, 256, 8, inter, 6144, tp, 1, 0, gate + down, 1)
-    found = [(m.dims, m.fmt, m.act) for m in walked if m.kind == "moe"]
-    assert found == [(moe, "fp8", "fp8")] * 2
+    # Route and quantize, gate and up, down: the shared expert is in each. One kernel
+    # runs the first layer's, fp8 in blocks of 128.
+    assert packed == (moe, "fp8", "fp8", 3)
+    assert (block[3], other) == (1, [1])
+    # Where bytes do not bind each launch is a floor; Mono's kernel is one launch.
+    few = Module("", "moe", (*moe[:8], 1), "fp8", act="fp8", kernels=packed[3])
+    machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
+    row = BatchView((RequestShape(1, 64, True),))
+    alone, mono, one = (
+        StepRooflineBackend(machine, [dataclasses.replace(few, **at)]).price(row).terms
+        for at in ({}, {"mono": ((1, "mono_layer"),)}, {"kernels": 1})
+    )
+    floor = machine.value("device.kernel_floor_s")
+    assert alone[0].seconds == pytest.approx(3 * floor)
+    assert mono[0].seconds == one[0].seconds < 2 * floor
     # aiter's kernels run on no other arch than gfx950.
     script = mla.BUILD.replace('"gfx950"', '"gfx942"')
     others = json.loads(mla._printed(script, f"tp{tp}", glm53))
-    experts = "FusedMoE at model.layers.0.mlp.experts"  # each class once
+    experts = "FusedMoE at model.layers.1.mlp.experts"  # each class once
     assert [m[0] for m in others if m[1] == "unclassified"] == [experts]
 
 

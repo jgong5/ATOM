@@ -300,6 +300,8 @@ def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
     attn = layer.self_attn
     if not turns:  # no rope's kernel to fuse the scaling into
         attn.rotary_emb, moved = None, moved if graph == "eager" else [6, 4]
+        if graph == "stock" and rows == 1:  # the norm's kernel scales
+            moved = [6]
     muse = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
     attn.__class__, attn.scale_query_by = _cls(muse), 2.0
     attn.attn.num_heads = HEADS // ranks
