@@ -155,11 +155,11 @@ def _keys(overlap=True):
 PACE = {True: 1, False: 2}
 
 
-def _record(out, overlap=True):
+def _record(out, overlap=True, exposed=False):
     """A record in the directory `out`: a prompt step, a decode in the graph of 4 rows,
     one past it and an idle pass, in turn, whose times are those of `HOST`, at its
     `PACE`, and `_seconds`. The free ones start on an idle card, and so does each graph
-    of the normal schedule."""
+    of the normal schedule or of an `exposed` record."""
     rng, now = np.random.default_rng(1), 100.0
     head = {"keys": _keys(overlap), "settings": {}, "hold_s": 0.1, "allowed": {}}
     engine, worker = [{}], [head]
@@ -180,7 +180,7 @@ def _record(out, overlap=True):
         }
         kind = KINDS[i // 4 % 4] if chunks else "idle"
         graph = name == "graph_decode"
-        idle = kind == "free" or graph and not overlap
+        idle = kind == "free" or graph and (exposed or not overlap)
         first = host.get("W_graph", 0) if idle else 0
         launched = now + host["E"]
         returned = launched + host.get("W_launch", 0)
@@ -239,13 +239,13 @@ def _stamps(bursts):
 @pytest.fixture
 def fitted(sgl, tmp_path):  # noqa: F811
     """The laws fitted on a record of each of `overlaps` and the operators timed at
-    their start but for `moved`, the last one's API server stamped on `bursts`, as a
-    run file states them."""
+    their start but for `moved`, the last one's API server stamped on `bursts` and
+    their graphs `exposed` or not, as a run file states them."""
 
-    def fitted(bursts=(), overlaps=(True,), **moved):
+    def fitted(bursts=(), overlaps=(True,), exposed=False, **moved):
         records = [tmp_path / f"record{i or ''}" for i in range(len(overlaps))]
         for record, overlap in zip(records, overlaps):
-            _record(record, overlap)
+            _record(record, overlap, exposed)
         if bursts:
             (records[-1] / INTAKE_RECORD).write_text(_stamps(bursts))
         key = _keys()[Kind.STEP_LINEAR_LAW.value] | moved
@@ -426,6 +426,8 @@ def test_records_of_both_schedules_give_the_host_law_of_the_first_ones(
     fitted, start, capsys, first
 ):
     run = fitted(bursts=[1] * 24 + [8, 32], overlaps=[first, not first])
+    eager = run["step_linear"]["decode"]["eager"]["fit"]
+    assert eager["samples"] == 100  # both records'
     assert run["step_linear"]["prefill"]["coefficients"] == pytest.approx(PREFILL)
     for name, segments in HOST.items():
         known = {s: PACE[first] * np.dot(c, (1, 9, 9)) for s, c in segments.items()}
@@ -441,10 +443,15 @@ def test_records_of_both_schedules_give_the_host_law_of_the_first_ones(
         start(run, ALONE, overlap=not first)
 
 
-def test_a_normal_schedules_record_alone_asks_for_an_overlap_one(fitted, capsys):
+@pytest.mark.parametrize(
+    "overlaps, last", [([False], "record"), ([False, True], "record1")]
+)
+def test_a_normal_schedules_record_asks_for_an_overlap_one_that_times_a_graph(
+    fitted, capsys, overlaps, last
+):
     with pytest.raises(SystemExit):
-        fitted(overlaps=[False])
-    why = "no graph's step gives its device_s, .* add an overlap record"
+        fitted(overlaps=overlaps, exposed=True)
+    why = f"/{last}: no graph's step gives its device_s, .* add an overlap record"
     assert re.search(why, capsys.readouterr().err)
 
 

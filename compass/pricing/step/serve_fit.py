@@ -323,11 +323,11 @@ def main(
     hosted = [s for rank in timing for _, s in rank if s.host]
     free = [s for s in hosted if s.cut is None]
     graphs = [s for s in samples if s.view and s.view.graph_rows]
-    if alone and own == [*records] and not any(s.device_s for s in graphs or held):
+    if alone and not any(s.device_s for s in graphs or held):
         p.error(
-            f"{', '.join(own)}: no graph's step gives its device_s, as each starts on an "
-            f"idle card under {apart}; add an overlap record: the same server's without "
-            "it, named after these"
+            f"{', '.join(records)}: no graph's step gives its device_s, and under {apart} "
+            "none can, as each starts on an idle card; add an overlap record where one "
+            "starts behind a running step: the same server's without it, named after these"
         )
     for steps, what in ((held, "held step's device_s"), (free, "free step's E")):
         if not steps:
