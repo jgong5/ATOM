@@ -78,6 +78,7 @@ DEPLOYED["hi"] = DEPLOYED["hi off"] = (*DEPLOYED["tp8"], *DEPLOYED["fp4"][2:])
 DEPLOYED["hi 256 experts"] = DEPLOYED["hi"]
 DEPLOYED["hi tp2"] = (2, *DEPLOYED["hi"][1:])
 DEPLOYED["dp8 fp4 draft"] = (*DEPLOYED["dp8 fp4"], *DSPARK)
+DEPLOYED["dp8 fp4 256 experts"] = DEPLOYED["dp8 fp4"]
 DEPLOYED["unfused"] = DEPLOYED["refused"] = DEPLOYED["tp8"]
 DEPLOYED["unwritten"] = DEPLOYED["refused fp8"] = DEPLOYED["fp8 pool"]
 #: One norm of the draft's last stage in a dtype ATOM's `bind_layer` refuses.
@@ -171,7 +172,10 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
 
 
 WIDE = 5120  # the hidden size
-PEER = dataclasses.replace(_decode(13, 104), group_prefills=True)
+_beside = functools.partial(
+    dataclasses.replace, group_prefills=True, moe_routed_rows=1536
+)
+PEER = _beside(_decode(13))
 
 
 def _opens(m, *kinds) -> tuple:
@@ -224,6 +228,7 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
 
 
 UNLIKE = _step((5, 1024, True), *[(6, 1024, True)] * 8)
+FIVES = _step(*[(5, 1024, True)] * 33)
 
 
 @pytest.mark.parametrize(
@@ -258,7 +263,15 @@ UNLIKE = _step((5, 1024, True), *[(6, 1024, True)] * 8)
         ("dp8 fp4", _decode(13, 104), 1.572),
         # Beside a rank that prefills a step is not padded: 16 rows were built, 13 not.
         ("dp8 fp4", PEER, 0),
-        ("dp8 fp4", dataclasses.replace(PEER, requests=PEER.requests[:1] * 16), 1.572),
+        ("dp8 fp4", _beside(_decode(16)), 1.572),
+        # Where the batch's 32 rows are no width of a verify's, its own 24 are.
+        ("dp8 fp4 draft", _beside(_decode(18), draft_group_bs=18), 1.572),
+        ("dp8 fp4 draft", _beside(_decode(16), draft_group_bs=16), 0),
+        ("dp8 fp4 draft", _beside(FIVES, draft_group_bs=33), 1.572),
+        ("dp8 fp4", _beside(_decode(129)), 1.572),  # its batch's 256 are too many
+        # A checkpoint Mono's layers refuse still leaves them its padded rows to 12.
+        ("dp8 fp4 256 experts", _decode(9, 72), 1.572),
+        ("dp8 fp4 256 experts", _decode(8, 64), 0),
         # 16 rows, no width of a verify's.
         ("dp8 fp4 draft", dataclasses.replace(_decode(13, 104), draft_group_bs=13), 0),
         ("dp8 fp4", _decode(193, 8 * 193), 0),
@@ -860,13 +873,15 @@ def test_a_token_parallel_decodes_rank_reads_the_index_keys_of_its_rows(
     assert layers == [2, 8, 14, 20, 24, 28, 32, 36]
 
 
-def test_a_token_parallel_decodes_price_leaves_out_other_ranks_index_keys():
+@pytest.mark.parametrize("name,us", [("hi off", 3262.961), ("tp4", 6063.970)])
+def test_a_token_parallel_decodes_price_leaves_out_other_ranks_index_keys(name, us):
     """Of 3372.080 us, 35 requests' keys of 64 bytes: 112 MB at each of layers 2, 8 and
-    14, 224 MB at layer 20 and 36.7 MB at each that scores 16,384 candidates."""
+    14, 224 MB at layer 20 and 36.7 MB at each that scores 16,384 candidates.
+    Of 6248.833 us at TP4, 30 requests' of 128 bytes: 192, 384 and 62.9 MB."""
     step = _step(*[(1, 100000, True)] * 40)
-    cost = StepRooflineBackend(_machine(), _walks("hi off")[0]).price(step)
+    cost = StepRooflineBackend(_machine(), _walks(name)[0]).price(step)
     target = sum(t.seconds for t in cost.terms) * 1e6
-    assert target == pytest.approx(3262.961, abs=0.001)
+    assert target == pytest.approx(us, abs=0.001)
 
 
 def _ran(name: str, step, **run) -> tuple[dict, float]:

@@ -238,12 +238,17 @@ def _step(view: BatchView, tokens: int) -> tuple[float, int] | None:
     return tokens / min(each), min(each)
 
 
+def _serves(m: Module, step: tuple[float, int], peer: bool) -> bool:
+    """Whether `m`'s `steps` name `step`, beside a rank that prefills by its rows."""
+    return ((step[0] * (step[1] or 1),) if peer else step) in m.steps
+
+
 def _kernel(m: Module, step: tuple[float, int] | None, peer=False) -> str | None:
     """The kernel Mono runs `m` in on `step`, None where alone, "" if unread;
     `peer`, whether another rank prefills, which an `ANY` module's mono refuses."""
-    if step is None or peer and (m.steps == ANY or (*step, False) in m.steps):
+    if step is None or peer and m.steps == ANY:
         return None
-    if m.steps != ANY and not (step in m.steps if m.steps else step[1]):
+    if m.steps != ANY and not (_serves(m, step, peer) if m.steps else step[1]):
         return None
     rows = step[0] * (step[1] or 1)
     return next((name for most, name in m.mono if rows <= most), None)
@@ -559,7 +564,7 @@ class StepRooflineBackend(CostBackend):
             kernels, alone, said = {}, Counter(), ""
             for placed, m in held:
                 on = wrote if m.draft == CONTEXT else step
-                if placed.other and on not in placed.steps:
+                if placed.other and not _serves(placed, on, peer):
                     placed = placed.other
                 at = _kernel(placed, on, peer)
                 if at == m.kind:

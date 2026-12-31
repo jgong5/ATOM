@@ -692,8 +692,8 @@ def _v41_metadata(found, tree, config, layers=0, rest=False, runs=True) -> list:
     the steps hi leaves, has not.
 
     The indexer serves the row counts it built before the first step
-    (`MonoIndexer._precompile`), any where it built none, of a step padded to a capture
-    size, or not where another rank prefills (`ForwardMode.decide`).
+    (`MonoIndexer._precompile`), any where it built none: of a step padded to a capture
+    size, or of its own rows where another rank prefills (`ForwardMode.decide`).
 
     It reads a row's position and request, and writes its ring row and key range, and
     each walk plan's 256 tasks, one plan a compression ratio whose full layers score an
@@ -734,8 +734,9 @@ def _v41_metadata(found, tree, config, layers=0, rest=False, runs=True) -> list:
             if fits and layers < bs * q <= most and plan.width(bs * q) in built:
                 # A batch of unlike verifies runs at its longest.
                 steps |= {(n, q), (bs * q, 0)}
-                if plan.width(n * q) not in built:
-                    steps.add((n, q, False))
+        if dp > 1:  # no layer of Mono's runs beside a rank that prefills
+            own = (rows for rows in range(1, most + 1) if plan.width(rows) in built)
+            steps |= {(rows,) for rows in own}
 
     def opens(m):
         apart = {"apart": (m, meta)}

@@ -406,7 +406,7 @@ class Module:
     does so on, or of a block drafter's pass, the narrowest first (`mono_plan`), None where
     none does, "" where they do not import, a norm's own kind where it launches alone on
     rows the kernel before it reduced, `steps` the decodes' (requests, tokens a
-    request), one more with False where not beside a rank that prefills, () for any whose
+    request), and (rows,) alone for one beside a rank that prefills, () for any whose
     requests run alike, `ANY` for any; `parts` the modules a kernel runs;
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
     `apart` what ATOM launches beside that kernel in place of its own launch, one with `mono`
