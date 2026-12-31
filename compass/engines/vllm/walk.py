@@ -66,7 +66,7 @@ def walk(tree, whole=False, once=False) -> list[Module]:
                 m = replace(m, ranks=layer.tp_size, gathers=True)
         found.append(m)
         if m.kind == "attention":
-            found += _beside(tree, m, whole)
+            found += _beside(tree, m, whole, once)
         if m.kind == "norm":
             found += _in_norm(tree.get_submodule(m.name), m, once)
         if m.kind == "embedding" and _scales(
@@ -174,7 +174,7 @@ def _in_norm(norm, m, once):
         yield Module(f"{m.name}.{name}", "launch", layer=m.layer)
 
 
-def _beside(tree, m, whole):
+def _beside(tree, m, whole, once):
     # `Attention.forward` writes K and V, unless the layer reads another one's cache.
     if tree.get_submodule(m.name).kv_sharing_target_layer_name is None:
         yield replace(m, name=f"{m.name}.kv_write", kind="kv_write")
@@ -208,7 +208,9 @@ def _beside(tree, m, whole):
         copied = [("q", qk * tp), ("k", kv * tp)]
     if engines._is(layer, GLIMMER):
         # The scaling of Q, which Inductor fuses into its rope's kernel, if the layer has one.
-        scale = Module(f"{owner}.scale", "launch", (qk, qk), layer=m.layer)
+        # If not, stock mode's graph of one row fuses it into the norm's.
+        kind = "copy" if whole and not once else "launch"
+        scale = Module(f"{owner}.scale", kind, (qk, qk), layer=m.layer)
         yield replace(scale, eager=layer.rotary_emb is not None)
         # Its norm takes one head a row, which copies Q and K; one head of K is a view.
         # So are both on a step of one row.

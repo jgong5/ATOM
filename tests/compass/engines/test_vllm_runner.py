@@ -437,6 +437,8 @@ READERS = ["vllm::unified_attention_with_output", "vllm::unified_kv_cache_update
         (True, 2, "inductor", None, {"ir_enable_torch_wrap": True}, None),
         (False, 1, "inductor", None, {"rotary_embedding": ["vllm_c", "native"]}, None),
         (True, 2, "inductor", None, {"rotary_embedding": ["vllm_c", "native"]}, None),
+        (True, 3, "inductor", None, {"rotary_embedding": ["vllm_c", "native"]}, None),
+        (True, 3, "inductor", None, {"rms_norm": ["vllm_c", "native"]}, None),
     ],
 )
 def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
@@ -466,9 +468,9 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     # vLLM's own defaults in each mode.
     default = {"splitting_ops": READERS, "use_inductor_graph_partition": False}
     default |= {"ir_enable_torch_wrap": mode == 3 and compiler == "inductor"}
-    default["rotary_embedding"] = ["vllm_c"] * (compiler != "inductor") + ["native"]
     given = default | cuts
-    ops = NS(rms_norm=["native"], rotary_embedding=given.pop("rotary_embedding"))
+    first = ["vllm_c"] * (compiler != "inductor") + ["native"]
+    ops = NS(**{n: given.pop(n, first) for n in ("rms_norm", "rotary_embedding")})
     config.kernel_config = NS(ir_op_priority=ops)
     config.compilation_config.__dict__.update(mode=mode, backend=compiler, **given)
     worker.model_config = config.model_config

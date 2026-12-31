@@ -261,6 +261,7 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
     for the host CPU, changed by `change`."""
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
     monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: MODEL)
+    monkeypatch.setattr(runner, "has_compiled_submodule", lambda model: False)
     attention = NS(name="", kind="attention", dims=(1, 1, 128))  # `MODEL` itself
     monkeypatch.setattr(MODEL, "kv_cache_dtype", "auto", raising=False)
     monkeypatch.setattr(runner.walk, "walk", lambda *_: [attention])
@@ -273,7 +274,6 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
         worker.model_config = worker.vllm_config.model_config
         worker.model_config.__dict__["hf_text_config"] = NS(hidden_size=8)
         cc = worker.vllm_config.compilation_config
-        cc.__dict__["backend"] = "inductor"
         cc.__dict__["resolve_cudagraph_mode_and_sizes"] = lambda *_, **__: None
         worker.machine = MachineSpec.from_mapping(MACHINE)
         engine = worker.vllm_config, machine_platform(worker.machine), WIDTHS["one"]
