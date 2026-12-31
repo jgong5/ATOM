@@ -87,14 +87,19 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
         # What the layer of a norm runs first: a norm, or a block it norms the output of.
         ran = lambda n: engines.called(tree.get_submodule(n.rpartition(".")[0]))[:1]
         after = lambda n: not any(engines._is(c, *TYPES.norms) for c in ran(n))
-        embeds = {m.kind for m in found if m.layer < 0 and (m.eager or m.ranks > 1)}
         found = engines.with_sums(found, after)
-        if {"norm", "embedding"} <= embeds:
-            # The kernel that norms the embedding writes that too, for the sum behind the
-            # attention, at one TP rank in place of the embedding, whose row holds the value.
-            own = [m for m in found if m.kind == "norm" and not m.eager]
-            first = next(m for m in own if m.name.split(".")[-2] == str(m.layer))
-            found[found.index(first)] = replace(first, residual=first.residual + 1)
+        # The first layer's first norm, unless it calls vLLM's kernel, on several groups.
+        module = lambda m: tree.get_submodule(m.name)
+        norms = [m for m in found if m.kind == "norm" and [module(m)] == ran(m.name)]
+        if norms and getattr(module(norms[0]), "n_groups", 1) == 1:
+            # Its kernel looks the embedding up at one TP rank, and runs the embedding's own
+            # norm at any. It writes what it makes there too, for the sum behind the attention.
+            looked = [m for m in found if m.kind == "embedding" and m.ranks == 1]
+            normed = [m for m in found if m.layer < 0 and m.kind == "norm" and m.eager]
+            if looked or normed:
+                first = replace(norms[0], residual=norms[0].residual + 1)
+                found[found.index(norms[0])] = first
+            found = [replace(m, eager=True) if m in looked else m for m in found]
     return _by_q_and_k(tree, found, calls) if once or calls else found
 
 

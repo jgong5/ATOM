@@ -127,8 +127,9 @@ attention, speculative decoding, `SGLANG_RUST_SERVER`, `--grpc-port` or `SGLANG_
 `--enable-lmcache`, `--enable-flexkv`, `--enable-hisparse`,
 `--enable-unified-cache-external-linker`, `--disaggregation-decode-enable-offload-kvcache`
 or `--disaggregation-decode-retraction-backup host_pool`), the attention backend
-`fa3`, whose package SGLang's ROCm image lacks, and prefills of Sarvam's MLA models on the
-attention backend `aiter`, which has no kernel for them, and any but
+`fa3`, whose package SGLang's ROCm image lacks, `--enable-symm-mem` past one TP rank,
+whose allocator links to `libnccl`, which that image lacks too, and prefills of Sarvam's
+MLA models on the attention backend `aiter`, which has no kernel for them, and any but
 an MLA model on a gfx1250 with `aiter`, the default, and runs only with the run file's
 `on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
