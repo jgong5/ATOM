@@ -8,6 +8,7 @@ import importlib.util
 import json
 import re
 import sys
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -530,6 +531,32 @@ def test_split_starts_an_eager_step_on_an_idle_card_after_its_wait(
         wait = 0 if s["graph_rows"] else s["W_graph"]
         want = s["launched"] + wait, s["arrived"], s["elapsed_s"], wait
         assert (s["started"], s["end"], *s["took"]) == pytest.approx(want, rel=1e-9)
+
+
+def test_split_finds_the_card_idle_only_where_the_worker_did(
+    sgl, split, tmp_path  # noqa: F811
+):
+    _record(out := tmp_path / "record")
+    ends, lines = 100.0, []
+    for i in range(6):  # each launched 10 us before the one before ends, or after it
+        exposed = i % 3 == 0
+        launched = ends + (1e-4 if exposed else -1e-5)
+        ends = max(launched, ends) + 1e-3
+        line = {"step": i, "now": launched, "arrived": ends, "handed": ends}
+        line |= {"launched": launched, "launch_end": launched + 5e-4}
+        line |= {"elapsed_s": 1e-3 - 2e-5, "exposed": exposed}  # 20 us are missed
+        lines.append(line)
+    for file in out.glob("*-dp0*.jsonl"):
+        head, first = file.read_text().splitlines()[:2]
+        ran = [json.dumps(json.loads(first) | line) for line in lines]
+        file.write_text("\n".join([head, *ran, ""]))
+    steps = split._steps(out)
+    assert [s["step"] for s in steps if s["before"] < s["launched"]] == [0, 3]
+    for last, step in pairwise(steps):
+        end = last["started"] + last["elapsed_s"]  # what no launch says is late
+        end = end if step["step"] == 3 else step["launched"]
+        want = end, end, end - last["started"]
+        assert (step["before"], last["end"], last["took"][0]) == want
 
 
 @pytest.mark.parametrize("field", ["dtype", "host_cpu"])  # of both keys, of the host's
