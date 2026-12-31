@@ -244,6 +244,8 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
 - It joins the rotated Q and K of a LongRoPE or an M-RoPE each with the part of the head left as it was (#6899), which is
   empty where the whole head rotates. Not priced there: 32 decodes of MiniCPM4-8B at 512 tokens, at TP1 on one MI308X,
   not compiled, would take 112.3 us more (1.9%).
+  The same holds for a plain rotary embedding under `--rl-on-policy-target` (#6907), whose 32 such decodes of Qwen3-8B
+  would take 126.4 us more (1.8%).
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its

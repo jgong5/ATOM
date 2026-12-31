@@ -56,7 +56,8 @@ fitted on its real runs; [ADVICE.md](ADVICE.md) is the reference of `compass adv
 `compass run --step-roofline <flags> --check <side> -- <ATOM args>` lists each input
 its side lacks with the command that makes it, and exits 1 when one is. Apart from
 that list and its exit status, it names each module the roofline leaves unclassified on
-the model those arguments build ([FAQ](#faq)).
+the model those arguments build or, with none, each other reason the roofline refuses
+its steps for, such as a rate the platform does not state ([FAQ](#faq)).
 
 ## The worked case: DeepSeek-V4.1-Flash's P DEP4 and D DEP8
 
@@ -424,6 +425,7 @@ was. Their figures differ by what differs between the runs:
 | Symptom | Cause | What to do |
 |---|---|---|
 | a check prints `the step roofline refuses each step it is asked for, leaving these modules unclassified: <class> at <module> (<why>)` | the roofline has no form for that module (`compass/engines/atom/run/modules.py`), so a run refuses every step and is a coverage report | look its issue up by the class name, `gh issue list --repo jgong5/ATOM --state all --search '<class> unclassified'`, or in titles scoped `compass(run.modules)`: a closed one names the commit that prices it, so run a tree that holds it; an open one is the work in flight; with none, open one quoting the line, the model and its arguments |
+| a check prints `the step roofline refuses steps it is asked for: <kind> reads device.compute.<format>_flops, device.compute.derate.<format>, which the machine spec does not state` | the model multiplies matrices in that format and the platform states no rate for it: its datasheet gives no peak, or its readings no measured rate; a run refuses every step that uses it | give the platform the rate; no module needs classifying: the peak, with its source, in the card's datasheet under `compass/cost/devices/`, the measured rate by `compass measure device` and `compass fit device`. Where the card does not run that format, take another card or another quantization of the model |
 | a check prints `lacking memory readings: stale (ATOM src)`, `recorded '<digest>', this run reads '<digest>'` | the store's readings were taken by a start of another ATOM tree, which can reserve memory otherwise | take them again at this tree, into the new store its `made by:` line names, `cal@<digest>/store` in the current directory, and name that store in `RUN` |
 | a 2P1D or 1P2D start refuses `router_in_s is 6.103515625e-05 and router_s 6.103515625e-05; each hop through the router LP needs a positive lookahead, so 0 < router_in_s < router_s` | a tree before [#4540](https://github.com/jgong5/ATOM/issues/4540): with no host laws, the hop into LP `router` took the router's whole floor | a tree that holds #4540 |
 | `deploy: the prefill instance exited before it answered`, its `server.log` ending `this deployment offloads no KV to a Mooncake Store and the run file has a mooncake_store entry` | `PREFILL_ENV` written over several lines, of which `deploy.sh` reads the first alone ([#4587](https://github.com/jgong5/ATOM/issues/4587)), so `ATOM_KV_OFFLOAD` never reached the prefill | `PREFILL_ENV` on one line, as step 0 writes it |

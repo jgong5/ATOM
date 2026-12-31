@@ -20,9 +20,12 @@ import pytest
 from test_advice_check import starts, stubbed  # noqa: F401  (a fixture)
 from test_advice_roofline import walked  # noqa: F401  (a fixture)
 from test_memory_readings import publish_readings
+from test_run_lacking import A0, B0
 from test_run_step_grid import DOCUMENT
 
 from compass.cost import node
+from compass.cost.artifacts import ArtifactStore
+from compass.cost.spec import MachineSpec
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
 from compass.engines.atom.drive import lacking, reuse, runfile
@@ -221,6 +224,42 @@ def test_a_layout_the_roofline_leaves_unclassified_is_refused_with_its_line(
     for laid in held["sides"].values():
         tp1 = _named(laid)["TP1"]
         assert (tp1["state"], tp1["why"]) == ("refused", [LEFT])
+
+
+@pytest.fixture
+def fp32(resolving):
+    """An fp32 product in the walk; the line refusing it on `A0` and the suite's."""
+    from compass.pricing.roofline.step_roofline import Module
+
+    resolving.walked.modules.append(Module("gemm at b", "gemm", (8, 8), "fp32"))
+    return (
+        "the step roofline refuses steps it is asked for: gemm reads "
+        "device.compute.fp32_flops, device.compute.derate.fp32, which the machine "
+        "spec does not state"
+    )
+
+
+def test_a_layout_the_platform_states_no_rate_for_is_refused_naming_it(
+    tmp_path, stubbed, fp32  # noqa: F811
+):
+    budget_space(tmp_path)
+    publish_readings(tmp_path / "store", tp_alone(stubbed.config, ["-tp", "1"]))
+
+    for laid in listed(tmp_path)["sides"].values():
+        tp1 = _named(laid)["TP1"]
+        assert (tp1["state"], tp1["why"]) == ("refused", [fp32])
+
+
+def test_an_instance_looked_up_on_two_platforms_takes_a_verdict_on_each(tmp_path, fp32):
+    one, seen = {"args": ["--model", str(tmp_path)], "env": {}}, {}
+    said = []
+    for document in (A0, B0):
+        store = ArtifactStore(tmp_path / document["name"])
+        given = store, MachineSpec.from_mapping(document), None, seen, (None,) * 4
+        law, _ = check._judged(*given, True, "server", one)
+        said.append(law["reason"])
+
+    assert said == [fp32, check.CLASSIFIED]
 
 
 def test_under_step_linear_laws_a_layout_lacks_its_law_with_its_side_s_fits(

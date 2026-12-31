@@ -23,7 +23,7 @@
 | 每种实例配置的显存读数 | `--store` 指定的 store | 在它的卡上跑 `compass measure memory`（[第 1 步](#1-显存读数)） |
 | prefill 卸载到 Mooncake Store 时，Store 的计价条目 | `--mooncake-store` | 拟合自这一对的 1P1D 录制，[PD_CONFIG_SEARCH_zh.md 第 3 步](PD_CONFIG_SEARCH_zh.md#3-用-irsw4-校准每一对-pd-两侧) 在这一对的 IRSW4 校准（这一对的设计过的真实 1P1D 录制，用 IRSW4 的工具拟合）之外拟合它 |
 
-`compass run --step-roofline <flags> --check <side> -- <ATOM args>` 列出该侧缺的每项输入以及生成它的命令，缺任何一项时退出码为 1。在这份清单和退出码之外，它还列出 roofline 在这些参数构建的模型上无法归类的每个模块（[FAQ](#faq)）。
+`compass run --step-roofline <flags> --check <side> -- <ATOM args>` 列出该侧缺的每项输入以及生成它的命令，缺任何一项时退出码为 1。在这份清单和退出码之外，它还列出 roofline 在这些参数构建的模型上无法归类的每个模块；没有这样的模块时，列出 roofline 拒绝计价的其他原因，例如平台没有给出的速率（[FAQ](#faq)）。
 
 ## 案例：DeepSeek-V4.1-Flash 的 P DEP4 和 D DEP8
 
@@ -290,6 +290,7 @@ the reuse check at 9a1d55e0105a8b8f296aca1e4140228360a288a1 (origin/feature/atom
 | 现象 | 原因 | 怎么办 |
 |---|---|---|
 | 检查打印 `the step roofline refuses each step it is asked for, leaving these modules unclassified: <class> at <module> (<why>)` | roofline 没有该模块的计价公式（`compass/engines/atom/run/modules.py`），运行会拒绝每一步，成为一份覆盖报告 | 按类名查它的 issue：`gh issue list --repo jgong5/ATOM --state all --search '<class> unclassified'`，或查标题范围为 `compass(run.modules)` 的 issue：已关闭的会写明给它计价的提交，换用包含该提交的树；未关闭的是正在做的工作；查不到就新开一个，附上这一行、模型和参数 |
+| 检查打印 `the step roofline refuses steps it is asked for: <kind> reads device.compute.<format>_flops, device.compute.derate.<format>, which the machine spec does not state` | 模型在该格式上有矩阵乘，而平台没有给出这个格式的速率：数据表没有峰值，或平台读数没有实测速率；运行会拒绝每个用到它的步 | 给平台补上这个速率，不用归类模块：峰值写进 `compass/cost/devices/` 下这张卡的数据表并注明来源，实测速率用 `compass measure device` 和 `compass fit device` 得到。卡不支持这个格式时，换一张卡或换模型的量化格式 |
 | 检查打印 `lacking memory readings: stale (ATOM src)`，`recorded '<digest>', this run reads '<digest>'` | store 里的读数是另一棵 ATOM 树启动时取的，显存预留可能不同 | 在这棵树上重新取，放进它的 `made by:` 行给出的新 store，即当前目录下的 `cal@<digest>/store`，并在 `RUN` 里指定这个 store |
 | 2P1D 或 1P2D 启动时拒绝：`router_in_s is 6.103515625e-05 and router_s 6.103515625e-05; each hop through the router LP needs a positive lookahead, so 0 < router_in_s < router_s` | 树早于 [#4540](https://github.com/jgong5/ATOM/issues/4540)：没有 host law 时，进入 LP `router` 的一跳占满了路由的整个下限 | 换用包含 #4540 的树 |
 | `deploy: the prefill instance exited before it answered`，其 `server.log` 以 `this deployment offloads no KV to a Mooncake Store and the run file has a mooncake_store entry` 结尾 | `PREFILL_ENV` 写成了多行，`deploy.sh` 只读第一行（[#4587](https://github.com/jgong5/ATOM/issues/4587)），`ATOM_KV_OFFLOAD` 没传到 prefill | 把 `PREFILL_ENV` 写在一行里，如第 0 步 |

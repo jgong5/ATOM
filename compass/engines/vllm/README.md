@@ -93,11 +93,12 @@ the head left as it was, which is empty where the whole head rotates. vLLM could
 two joins there, so they are not priced. Compiled in any mode it costs one where a rank
 has as many heads of K as of Q, else two, as read off the code Inductor generates for
 MiniCPM3-4B and for MiniCPM4.1-8B.
-In the default mode one kernel turns Q and another K, each with its norm inside, so the
+Compiled in any mode one kernel turns Q and another K, each with its norm inside, so the
 rope and these norms cost two launch floors together. They cost one where a rank has as
 many heads of K as of Q. A norm that follows the rope (Llama 4) or takes several groups
-(K2 Horizon) costs its own floor beside those. Muse Glimmer's rope and norms cost three.
-In the other modes each norm and each plain rope costs its own.
+(K2 Horizon) costs its own floor beside those. Muse Glimmer's rope and norms cost three,
+where on one TP rank Inductor makes four in `mode` 1 and 2: the worker refuses that model.
+Where eager each norm and each plain rope costs its own.
 Each attention also costs the write of its KV cache. MiniCPM3's costs two launches more,
 the pad of V and the cut of its output, each its bytes and at least a launch floor. Where
 Inductor gets the attention and the cache write in one graph, it pads V twice, priced once:
@@ -107,21 +108,23 @@ Inductor gets the attention and the cache write in one graph, it pads V twice, p
 eager they cost 7 floors at least, with the bytes of the pad's fill and of the 4 copies of
 Q and K.
 Muse Glimmer's and AFMoE's cost their output gate's product, and where eager its sigmoid.
-In `mode` 1 or 2 Inductor leaves vLLM's norm and rotary ops as calls, so it fuses nothing
-into them. There and where eager these cost at least a launch floor each:
+In `mode` 1 and 2 vLLM hands Inductor the code of its norm and rotary ops, not calls of
+them, so Inductor fuses what it does in the default mode. A set `ir_enable_torch_wrap`, or
+an `ir_op_priority` that does not start with `native`, as `+rotary_embedding` in
+`custom_ops` gives the rope, makes them calls Inductor fuses nothing into. The worker
+refuses either in these modes, by name. Where eager these cost at least a launch floor each,
+and compiled Inductor fuses them:
 
-- Muse Glimmer's scaling of Q, which the default mode launches too in a layer with no
-  rope, and its copies of Q and K. A step of one row copies neither,
-  except in `mode` 2, where the code compiled for more rows serves it too.
+- Muse Glimmer's scaling of Q, which a compiled layer with no rope launches too, and its
+  copies of Q and K. A step of one row copies neither.
 - InternLM2's copies of Q and K.
-- Mistral's scaling of Q, with a `llama_4_scaling` whose `beta` is not 0: 8 floors where
-  eager.
-- A Gemma norm's cast of its weight and the addition of 1, which are 2 floors where eager.
+- Mistral's scaling of Q, with a `llama_4_scaling` whose `beta` is not 0: 8 floors.
+- A Gemma norm's cast of its weight and the addition of 1, which are 2 floors.
 - The scaling of K2 Horizon's Q and K after their norms, where a norm takes several groups.
-- A model's scaling of its embedding, unless compiled for one TP rank.
+- A model's scaling of its embedding.
 - Muse Glimmer's norm of its embedding. A serve that takes images, refused, always does so.
 - The additions a decoder layer runs over its hidden states outside its modules, as Muse
-  Glimmer's two and Granite's two. Where eager Granite's two scalings are launches too.
+  Glimmer's two and Granite's two, and Granite's two scalings.
 
 InternLM2's costs a copy of V in every mode, priced once where Inductor makes two. Over
 several TP ranks it also costs an all-gather of Q, K and V, the copy that joins them by
@@ -130,7 +133,7 @@ With one KV head it costs none of these copies.
 Each norm of K2 Horizon over several groups costs three launch floors more: the addition
 of the residual, which the first norm has not, the fill of a weight of ones, and the
 scaling. In the default mode Inductor writes that sum twice, which is waste and not priced.
-Where that mode leaves the graph uncut, Inductor also reads earlier outputs again, which is not
+Where Inductor gets the graph uncut, it also reads earlier outputs again, which is not
 priced: an 8192-token Qwen3-8B prefill on MI355X is charged 91.27 ms, and with those reads
 would be about 92.69 ms, which is computed, not measured.
 Each norm of Q and K its `query_key_norm` turns on costs the fill, that scaling and a copy

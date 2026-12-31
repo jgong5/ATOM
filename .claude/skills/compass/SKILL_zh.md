@@ -210,6 +210,7 @@ Compass 不建模的机制（同一节的第二类）里，多个 API server 算
 | 任意 | `lacking model shard headers: missing` | 模型目录里没有分片头 | 按 [ROOFLINE_zh.md 第 0 步](../../../scripts/compass/ROOFLINE_zh.md#0-准备) 跑 `shard_headers`（CPU） |
 | 1，roofline | `lacking memory readings: missing` | 这一侧的配置没有测过启动 | 用户同意后，跑打印的 `compass measure memory` 命令，带卡和时间 |
 | 1、2，roofline | `the step roofline refuses each step it is asked for, leaving these modules unclassified: ...` | roofline 对模型的某个模块没有计价公式 | ROOFLINE_zh.md 的 [FAQ](../../../scripts/compass/ROOFLINE_zh.md#faq) |
+| 1、2，roofline | `the step roofline refuses steps it is asked for: ... which the machine spec does not state` | 平台没有给出模型用到的某个格式的矩阵速率 | 给平台补上速率，见同一个 [FAQ](../../../scripts/compass/ROOFLINE_zh.md#faq) |
 | 1，law | `lacking step linear law <token>: missing` 或 `stale (<what moved>)` | 这个配置的 key 上没有 law | 走路线 3，逐次给出每次运行 |
 | 2 | 每个候选都 `refused`，`... only the head is supported` | clone 不在 head 上 | ADVICE.md 的 [Traps](../../../scripts/compass/ADVICE.md#traps)，用户自己的树走路线 5 |
 | 3 | `--api-server-count <n> is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/issues/4411)） | 用一个 API server 录制；recipe 用多个的，属于 [Compass 缺的特性](#拒绝以及-compass-还不支持的特性) |
