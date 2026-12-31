@@ -957,7 +957,7 @@ def test_a_longrope_is_priced_at_its_compiled_kernels_in_a_decode_sglang_compile
 ):
     rope = {"__module__": "sglang.srt.layers.rotary_embedding.rope_variant"}
     rope = type("Phi3LongRoPEScaledRotaryEmbedding", (nn.Module,), rope)
-    rope.rotary_dim = 128
+    rope.rotary_dim = rope.head_size = 128
 
     def build(run, d):
         kernels = 1 if d.fuses else d.modules[0].kernels
@@ -980,7 +980,7 @@ def test_a_longrope_is_priced_at_its_compiled_kernels_in_a_decode_sglang_compile
                 return_logprob=False,
             )
         )
-    assert priced == [2, 3, 22, 22]
+    assert priced == [2, 3, 20, 20]
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,7 @@ run builds. This records them where both runs can be read the same way, at the
 model runner's `forward`: one JSON line per call, built before the call runs,
 because a real forward rewrites some batch fields in place. Each line carries
 the batch as the `BatchView` a simulated runner prices it from (`rows`, `rung`,
-and above DP width 1 `moe_rows` and `moe_tokens`, with an MTP drafter `draft_moe_rows` too, `draft_bs` where its later passes pad, `draft_rows` where they run at its rows, `target_bs` where its target pads, on a split step `tbo_tokens`,
+and above DP width 1 `moe_rows` and `moe_tokens`, with an MTP drafter `draft_moe_rows` too, `draft_bs` where its later passes pad, `draft_rows` where they run at its rows, `target_bs` where its target pads, `decode_tokens` where a decode pads to other rows than those say, on a split step `tbo_tokens`,
 `group_needs_eager`, true, on a step an attention backend refuses a graph for,
 and `kda` for a model with KDA layers); a
 real runner settles that view from the `ForwardMode` its own forward settled,
@@ -198,7 +198,7 @@ class StepRecord:
         per request, and as the `BatchView` `runner` prices it from: `rows`
         (query tokens, context tokens, decode), `rung`, the graph width the
         step replays or None, and `moe_rows`, the rows the DP group's MoE
-        gather carries, absent at DP width 1, and `draft_moe_rows`, `draft_bs`, `draft_rows`, `target_bs`, `moe_tokens` and `tbo_tokens`, each where the
+        gather carries, absent at DP width 1, and `draft_moe_rows`, `draft_bs`, `draft_rows`, `target_bs`, `moe_tokens`, `decode_tokens` and `tbo_tokens`, each where the
         view has it, `group_needs_eager` where it is true, `kda`, a KDA
         model's state counts (`projection.kda_counts`), `replayssm`, a decode's
         records read back and states stored (`projection.replayed`), and `mono`, the
@@ -324,6 +324,7 @@ class StepRecord:
             "draft_rows",
             "target_bs",
             "moe_tokens",
+            "decode_tokens",
         ):
             if getattr(view, field) is not None:
                 line[field] = getattr(view, field)

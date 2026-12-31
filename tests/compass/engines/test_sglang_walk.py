@@ -225,7 +225,9 @@ def test_a_head_under_another_name_is_the_only_one_and_an_embedding_model_has_no
     assert [m.name for m in walked if m.kind == "lm_head"] == []
 
 
-def test_an_eager_longrope_is_priced_a_floor_a_kernel():
+# With part of the head not rotated, each rotation of Q and K ends in a join.
+@pytest.mark.parametrize("head, kernels", [(HEAD_DIM, 20), (2 * HEAD_DIM, 22)])
+def test_an_eager_longrope_is_priced_a_floor_a_kernel(head, kernels):
     LongRoPE = _cls(
         L + "rotary_embedding.rope_variant.Phi3LongRoPEScaledRotaryEmbedding"
     )
@@ -234,7 +236,8 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel():
         # Of another model than Qwen3, whose plain one's kernel runs its norms too.
         layer.self_attn.__class__ = _cls("sglang.srt.models.llama.LlamaAttention")
     for layer in tree.model.layers:
-        layer.self_attn.rotary_emb = _with(LongRoPE, rotary_dim=HEAD_DIM)
+        rope = _with(LongRoPE, rotary_dim=HEAD_DIM, head_size=head)
+        layer.self_attn.rotary_emb = rope
     plain = walk.walk(plain, torch.bfloat16)
     eager = walk.walk(tree, torch.bfloat16)
     row = project.batch_view(_extend([_req("a")], [511], [1]))
@@ -242,7 +245,7 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel():
     after = _terms(StepRooflineBackend(MACHINE, eager), row)
     floor = 2 * MACHINE.value("device.kernel_floor_s")
     assert before.pop("roofline.rotary") == pytest.approx(floor)
-    assert after.pop("roofline.rotary") == pytest.approx(22 * floor)
+    assert after.pop("roofline.rotary") == pytest.approx(kernels * floor)
     assert after == before
 
 
@@ -300,7 +303,7 @@ MRope = _cls(L + "rotary_embedding.mrope.MRotaryEmbedding", Rotary)
 
 
 @pytest.mark.parametrize("option", [None, True, False])
-@pytest.mark.parametrize("three, past", [(True, 2), (False, 22)])
+@pytest.mark.parametrize("three, past", [(True, 2), (False, 20)])
 def test_an_mropes_decode_fuses_its_norms_and_write_and_its_prefill_neither(
     option, three, past
 ):
@@ -310,7 +313,8 @@ def test_an_mropes_decode_fuses_its_norms_and_write_and_its_prefill_neither(
     for layer, section in zip(tree.model.layers, ([16, 16, 16], None)):
         attn = layer.self_attn
         attn.q_norm, attn.k_norm = _with(RMSNorm, size), _with(RMSNorm, size)
-        attn.rotary_emb = _with(of, rotary_dim=size, mrope_section=section)
+        rope = {"rotary_dim": size, "head_size": size, "mrope_section": section}
+        attn.rotary_emb = _with(of, **rope)
         attn.attn.head_dim = attn.attn.v_head_dim = size
     # As SGLang asks its model whether to pass three positions a token.
     tree.__dict__.update({"is_mrope_enabled": True} if three else {})
@@ -333,12 +337,14 @@ def test_an_mropes_decode_fuses_its_norms_and_write_and_its_prefill_neither(
     assert _launched(sectioned, "copy", rows=8) == []
 
 
-@pytest.mark.parametrize("three, kernels", [(True, 1), (False, 21)])
-def test_an_mrope_of_one_position_rotates_an_operator_a_kernel(three, kernels):
+@pytest.mark.parametrize(
+    "three, head, kernels", [(True, 128, 1), (False, 128, 19), (False, 256, 21)]
+)
+def test_an_mrope_of_one_position_rotates_an_operator_a_kernel(three, head, kernels):
     layer = _layer()
     layer.self_attn.__class__ = _cls("sglang.srt.models.qwen3_moe.Qwen3MoeAttention")
-    sections = [24, 20, 20]
-    layer.self_attn.rotary_emb = _with(MRope, rotary_dim=128, mrope_section=sections)
+    rope = {"rotary_dim": 128, "head_size": head, "mrope_section": [24, 20, 20]}
+    layer.self_attn.rotary_emb = _with(MRope, **rope)
     layer.is_mrope_enabled = three
     walked = walk.walk(layer, torch.bfloat16)
 
@@ -515,12 +521,13 @@ def test_an_olmo2_norms_q_and_k_an_operator_a_kernel(ranks):
         assert kernels == [own, own, 1, 1]
 
 
-@pytest.mark.parametrize("rope, rotation, own", [(Rotary, 7, 4), (MRope, 19, 5)])
+@pytest.mark.parametrize("rope, rotation, own", [(Rotary, 7, 4), (MRope, 17, 5)])
 def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(
     rope, rotation, own
 ):
     tree = _qwen3_8b()
-    native = {"rotary_dim": HEAD_DIM, "mrope_section": [24, 20, 20]}
+    native = {"rotary_dim": HEAD_DIM, "head_size": HEAD_DIM}
+    native["mrope_section"] = [24, 20, 20]
     for layer in tree.model.layers:
         layer.self_attn.rotary_emb = _with(rope, **native, _force_native=True)
     for m in tree.modules():  # as the option has SGLang build it

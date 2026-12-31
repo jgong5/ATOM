@@ -66,6 +66,9 @@ UNIFIED_ATTENTION = "aiter.ops.triton.unified_attention"
 #: The two ops that read K and V. A graph cut at either holds one reader at most.
 KV_READERS = {"vllm::unified_attention_with_output", "vllm::unified_kv_cache_update"}
 
+#: The longest context in a step that vLLM's `use_rocm_custom_paged_attention` takes.
+PAGED_CONTEXT = 128 * 1024
+
 
 @dataclass(slots=True)
 class Priced(ModelRunnerOutput):
@@ -136,6 +139,7 @@ class Worker(WorkerBase):
     """One rank's worker, eager or with CUDA graphs, at any TP and DP width."""
 
     token = 0  # the id of every sampled token
+    paged = False  # ROCM_ATTN's native decode serves a layer, and no step warned
 
     def init_device(self) -> None:
         plugin.tells(self)
@@ -214,6 +218,8 @@ class Worker(WorkerBase):
                 name == "ROCM_ATTN"
                 and use_rocm_custom_paged_attention(*kernel, **batch)
             )
+            if native and name == "ROCM_ATTN":
+                self.paged = True
             if native and gfx1250:
                 raise ValueError(
                     f"attention backend {name}: its decode has no kernel on a gfx1250; "
@@ -389,6 +395,18 @@ class Worker(WorkerBase):
         beyond = {t.provenance.source for t in cost.terms if t.provenance.extrapolated}
         if logs and beyond:
             logger.info("compass step extrapolated: %s", ", ".join(sorted(beyond)))
+        longest = max(row.context_tokens for row in view.requests)
+        ones = any(row.query_tokens == 1 for row in view.requests)
+        if self.paged and logs and law and ones and longest > PAGED_CONTEXT:
+            self.paged = False
+            logger.warning(
+                "compass step priced far too low, at %.1f ms, as is each later one like "
+                "it: its longest context is %d tokens, and past %d vLLM decodes by a "
+                "slower attention kernel, which the laws do not price",
+                cost.seconds * 1e3,
+                longest,
+                PAGED_CONTEXT,
+            )
         self.step = Priced(
             list(scheduler_output.num_scheduled_tokens),
             sampled,

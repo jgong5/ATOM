@@ -173,7 +173,7 @@ def test_a_served_verify_prices_a_layer_as_one_launch(requests, drafts, selects)
 
 @pytest.mark.parametrize(
     "requests,drafts,selects,us",
-    [(1, 3, 6, 560.09), (2, 3, 6, 735.29), (1, 4, 6, 606.72), (1, 3, 3, 560.09)],
+    [(1, 3, 6, 561.55), (2, 3, 6, 736.74), (1, 4, 6, 608.18), (1, 3, 3, 561.55)],
 )
 def test_a_served_verify_reduces_once_before_its_first_kernel(
     requests, drafts, selects, us

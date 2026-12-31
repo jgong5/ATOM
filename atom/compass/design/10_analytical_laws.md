@@ -136,8 +136,10 @@ extractors; aiter's experts still read the width from `expert_mask` and MORI's
 exchanges from `num_ep_ranks`, until
 [#1889](https://github.com/jgong5/ATOM/issues/1889) passes it to them.
 
-**Graph padding** is priced as executed, at the rows its replayed graph pads to (`BatchView.graph_rows`); a run option
-prices the real rows instead.
+**Padding** is priced as executed, at the rows a replayed graph pads to (`BatchView.graph_rows`)
+or an eager decode does (`BatchView.target_bs`). The step roofline takes a decode's rows from
+`BatchView.decode_tokens` where ATOM states other ones, as beside a peer's longer verify. A
+run option prices the real rows instead.
 
 ### Op level
 
