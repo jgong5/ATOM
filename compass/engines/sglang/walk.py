@@ -136,9 +136,11 @@ AROUND = {f"{MODELS}{n}Attention": _norm_copies for n in (*NORMED, "qwen3.Qwen3"
 }
 
 
-def _spared(rope) -> int:
-    """The joins of Q and of K with an empty part, where `rope` rotates the whole head."""
-    return 2 * (rope.rotary_dim == rope.head_size)
+def _spared(rope, native=False, qwen3=False) -> int:
+    """The launches `rope` could spare: the joins of Q and of K with an empty part, where
+    it rotates the whole head, and under `--rl-on-policy-target` (`native`) the table's
+    read, the same in every layer, and a Qwen3's casts, which the rotation could do."""
+    return 2 * (rope.rotary_dim == rope.head_size) + native + 2 * qwen3
 
 
 def _is_mrope(rope) -> bool:
@@ -409,7 +411,7 @@ def walk(
             off = off or _is_mrope(rope)
             # A model passes an M-RoPE one position a token unless it says otherwise.
             one = _is_mrope(rope) and not getattr(tree, "is_mrope_enabled", False)
-            spared = _spared(rope) if _is_mrope(rope) else 0
+            spared = _spared(rope, native, qwen3) if _is_mrope(rope) else 0
             around = next((f for c, f in AROUND.items() if engines._is(layer, c)), None)
             if around and (off or not m.write[0]):
                 heads = layer.attn.tp_q_head_num, layer.attn.tp_k_head_num
@@ -437,8 +439,8 @@ def walk(
                 m = dataclasses.replace(m, kernels=1, launches=(0, past, past))
             elif native and (m.kind, m.kernels) == ("rotary", 1):
                 own = dataclasses.replace(m, kernels=5 + 2 * qwen3)
-                kernels = own.kernels - _spared(tree.get_submodule(m.name))
-                m = dataclasses.replace(own, kernels=kernels, other=own)
+                spared = _spared(tree.get_submodule(m.name), native, qwen3)
+                m = dataclasses.replace(own, kernels=own.kernels - spared, other=own)
         if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
         if m.kind == "attention":  # its kernels cast Q to the cache's format
