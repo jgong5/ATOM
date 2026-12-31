@@ -303,11 +303,11 @@ def _moe(m: Module, view: BatchView, tokens: int, inside=False) -> tuple[Work, .
     after, routing uniform and independent.
 
     The experts run on the rows that route (`routing_rows`), or under expert
-    parallelism on the busiest rank's expected share, in one kernel: it reads
+    parallelism on the busiest rank's expected share: `kernels` that read
     each expert a row reaches once, weights and scales, and its routes' share
-    of the rows' input, output, top-k ids and weights; the gate-up output
-    never leaves it. `inside` a kernel that also routes them and sums their
-    output, it reads the weights and scales alone.
+    of the rows' input, output, top-k ids and weights; what one leaves the
+    next, as the gate-up output, is left out. `inside` a kernel that also
+    routes them and sums their output, it reads the weights and scales alone.
     On one data-parallel rank the output is all-reduced over the module's
     `ranks`, 1 where its block leaves that to the next norm. Over a group,
     each row, routed on the rank that holds it, is gathered in `wire`'s first
