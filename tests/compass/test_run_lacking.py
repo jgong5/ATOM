@@ -7,7 +7,9 @@ and an op graph run as `op_graph_run` sets one up. ATOM's server loads a fast
 tokenizer with no tokenizer.json.
 """
 
+import dataclasses
 import json
+import pathlib
 import re
 import shutil
 from types import SimpleNamespace
@@ -15,6 +17,7 @@ from types import SimpleNamespace
 import platforms
 import pytest
 from test_artifact_invalidation import moved
+from test_backend_step_roofline_v4 import EP_OFF
 from test_drive_run import stub, unstarted
 from test_drive_run_op_graph import op_graph_run
 from test_drive_run_step_grid import bundle, recorded
@@ -31,12 +34,18 @@ from compass.core import runtime as clock
 from compass.cost import node
 from compass.cost.artifacts import Axis, Kind, keyed_platform
 from compass.cost.records import STEPS
+from compass.cost.shape import RequestShape
+from compass.cost.spec import MachineSpec
 from compass.cost.spec import fit_device as device
 from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import lacking, runfile, serve
 from compass.engines.atom.drive import run as drive_run
-from compass.engines.atom.drive import runfile, serve
 from compass.engines.atom.kv.lmcache_offload import OffloadShell, tier_config
-from compass.pricing.roofline.step_roofline import UNCLASSIFIED, Module
+from compass.pricing.roofline.step_roofline import (
+    UNCLASSIFIED,
+    Module,
+    StepRooflineBackend,
+)
 
 #: Capture sizes whose rungs `step_linear`'s law has decode vectors for: rung 2,
 #: and the eager rung past it.
@@ -48,8 +57,27 @@ OFFLOAD_ENTRY = {
     "chunk_bytes": 2**20,
     **{term: [0.0, 0.0] for term in ("lookup_s", "store_s", "load_s")},
 }
+#: A platform stating no fp32 rate, one stating it, and the line refusing two
+#: fp32 modules on the first.
+MACHINES = pathlib.Path(__file__).with_name("machines")
+A0, B0 = (json.loads((MACHINES / f"mi455-{x}.json").read_text()) for x in ("a0", "b0"))
+OVERLAPPED = (
+    "the step roofline refuses steps it is asked for: a two-batch-overlap step on "
+    "MoRI's split send and receive (--all2all-backend low-latency): its transfer in "
+    "flight lies on no stream"
+)
+UNRATED = "the step roofline refuses steps it is asked for: " + "; ".join(
+    f"{kind} reads device.compute.fp32_flops, device.compute.derate.fp32, which the "
+    "machine spec does not state"
+    for kind in ("gemm", "lm_head")
+)
 #: A deployment offloading KV through ATOM's ``lmcache_offload``.
 OFFLOADS = {"kv_connector": "lmcache_offload", "kv_role": "offload"}
+
+
+def on_side(role):
+    """ATOM's arguments of the side at `role` (`pd_kv`)."""
+    return ["--kv-transfer-config", json.dumps(pd_kv(role))]
 
 
 def pd_kv(role):
@@ -411,6 +439,158 @@ def test_modules_the_step_roofline_leaves_unclassified_print_apart(
 
     out = capsys.readouterr().out
     assert out.endswith("leaving these modules unclassified: Mystery at b\n")
+
+
+@pytest.fixture
+def unrated(monkeypatch):
+    """A walk in this process of two fp32 modules."""
+    walked = [Module(f"{k} at a", k, (8, 8), "fp32") for k in ("gemm", "lm_head")]
+    monkeypatch.setattr(node, "_child", lambda fn, *args: walked)
+
+
+def test_each_rate_the_platform_does_not_state_prints_apart_in_one_line(
+    tmp_path, monkeypatch, capsys, unrated
+):
+    served(monkeypatch, deployment(tmp_path).config)
+    flags = ["--step-stub", stub(tmp_path), "--step-roofline"]
+    for document, line in ((A0, [f"apart: {UNRATED}"]), (B0, [])):
+        platform = platforms.flags(tmp_path / "store", document, tmp_path)
+        checked(tmp_path, *flags, platform=platform)
+        said = capsys.readouterr().out.splitlines()
+        assert [x for x in said if "refuses" in x] == line
+
+
+PREFILL, DECODE = RequestShape(1, 1, False), RequestShape(1, 2, True)
+#: What a start with no two-batch overlap resolves of what decides a split.
+WHOLE = SimpleNamespace(
+    enable_tbo=False,
+    enable_tbo_decode=False,
+    long_prefill_token_threshold=0,
+    max_model_len=8192,
+    max_num_batched_tokens=16384,
+    max_num_seqs=512,
+)
+TBO = {"enable_tbo": True, "enable_tbo_decode": True}
+MTP3 = ["--method", "mtp", "--num-speculative-tokens", "3"]
+
+
+@pytest.fixture
+def views(monkeypatch):
+    """Each view the step roofline is asked to price."""
+    views, price = [], StepRooflineBackend.price
+    monkeypatch.setattr(
+        StepRooflineBackend,
+        "price",
+        lambda s, view: views.append(view) or price(s, view),
+    )
+    return views
+
+
+@pytest.mark.parametrize(
+    "args, asked",
+    [
+        (["-pp", "2"], [PREFILL, DECODE] * 2),
+        (MTP3, [PREFILL, RequestShape(4, 5, True)]),
+        (on_side("kv_producer"), [PREFILL]),
+        (on_side("kv_consumer"), [DECODE]),
+    ],
+    ids=["pp2", "mtp3", "prefill-side", "decode-side"],
+)
+def test_the_steps_asked_of_the_roofline_are_those_the_arguments_schedule(
+    tmp_path, unrated, views, args, asked
+):
+    machine = MachineSpec.from_mapping(A0)
+    found = lacking._unclassified(["--model", str(tmp_path), *args], machine, WHOLE)
+
+    assert found == [UNRATED]
+    assert [r for v in views for r in v.requests] == asked
+
+
+SPLIT = ((8192,), ((4096,), (4096,)))
+DECODES = ((1,) * 4, ((2,), (2,)))
+VERIFIES = ((4,) * 4, ((8,), (8,)))
+
+
+@pytest.mark.parametrize(
+    "stated, args, bar, asked",
+    [
+        ({}, MTP3, "8192", [SPLIT, VERIFIES]),
+        ({"enable_tbo_decode": False}, [], "8192", [SPLIT]),
+        ({"enable_tbo": False, "enable_tbo_decode": False}, [], "8192", []),
+        ({}, on_side("kv_producer"), "8192", [SPLIT]),
+        ({}, on_side("kv_consumer"), "8192", [DECODES]),
+        ({}, [], "0", [((2,), ((1,), (1,))), DECODES]),
+        (
+            {"max_model_len": 3000},
+            [],
+            "8192",
+            [((3000, 3000, 2192), SPLIT[1]), DECODES],
+        ),
+        (
+            {"long_prefill_token_threshold": 4096},
+            [],
+            "8192",
+            [((4096,) * 2, SPLIT[1]), DECODES],
+        ),
+        ({"max_num_batched_tokens": 8191}, [], "8192", [DECODES]),
+        ({"max_model_len": 4095, "max_num_seqs": 2}, [], "8192", []),
+    ],
+    ids=[
+        "all",
+        "prefill",
+        "off",
+        "P",
+        "D",
+        "no-bar",
+        "short",
+        "chunked",
+        "tokens",
+        "seqs",
+    ],
+)
+def test_the_split_steps_asked_are_the_least_the_configuration_schedules(
+    tmp_path, monkeypatch, unrated, views, stated, args, bar, asked
+):
+    monkeypatch.setenv("ATOM_TBO_PREFILL_MIN_TOKENS", bar)
+    config = SimpleNamespace(**vars(WHOLE) | TBO | stated)
+    args = ["--model", str(tmp_path), *args]
+
+    found = lacking._unclassified(args, MachineSpec.from_mapping(A0), config)
+
+    assert found == [UNRATED]  # a reason a whole step and a split one give, once
+    split = [v for v in views if v.micro_batch_tokens]
+    assert [
+        (tuple(r.query_tokens for r in v.requests), v.micro_batch_tokens) for v in split
+    ] == asked
+
+
+@pytest.mark.parametrize("low_latency, line", [(1, [OVERLAPPED]), (0, [])])
+def test_a_split_step_the_roofline_refuses_prints_its_reason_once(
+    tmp_path, monkeypatch, low_latency, line
+):
+    dims = (*EP_OFF[:7], low_latency, *EP_OFF[8:])
+    moe = Module("experts", "moe", dims, "fp4", ranks=2, layer=0)
+    monkeypatch.setattr(node, "_child", lambda fn, *args: [moe])
+    args = ["--model", str(tmp_path), "-dp", "2"]
+    config = SimpleNamespace(**vars(WHOLE) | TBO)
+
+    machine = MachineSpec.from_mapping(B0)
+    assert lacking._unclassified(args, machine, config) == line
+    assert lacking._unclassified(args, machine, WHOLE) == []
+
+
+@pytest.mark.parametrize(
+    "method, runs", [("dspark", {"draft": 5}), ("mtp", {"passes": 1})]
+)
+def test_a_moe_and_its_drafter_s_over_data_parallel_ranks_print_nothing(
+    tmp_path, monkeypatch, method, runs
+):
+    moe = Module("experts", "moe", EP_OFF, "fp4", ranks=2)
+    drafted = dataclasses.replace(moe, name="draft.experts", **runs)
+    monkeypatch.setattr(node, "_child", lambda fn, *args: [moe, drafted])
+    args = ["--model", str(tmp_path), "-dp", "2", "--method", method]
+
+    assert lacking._unclassified(args, MachineSpec.from_mapping(B0), WHOLE) == []
 
 
 def test_check_refuses_beside_join_and_a_run_without_it_still_needs_out(tmp_path):

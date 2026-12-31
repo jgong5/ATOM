@@ -26,8 +26,10 @@ its launch (`W_launch`), and from its output's arrival to its hand-over (`W_post
 also gives the engine core's loop around `W_post`: from its last launch to the arrival
 (`W_take`), where the device needs no wait and the worker is the engine core's own, and
 from the hand-over to the next schedule (`W_loop_before`, on the next step's line),
-where work is left. The recorder writes outside every span. A step that waits for KV
-reads is not held.
+where work is left. At TP or DP above 1 the worker is another process, which on its next line
+says when it was done with a launch (`left_before`): `serve_record.read` takes `W_take`
+from there, or from the step's end where that is later and no long kernel ran since the
+device was last idle. The recorder writes outside every span. A step that waits for KV reads is not held.
 
 Two serves also ran stretches with no hold; other jobs' bursts are left out of both.
 On a host with 2 busy CPUs at the median, a free launch took as long as theirs, within
@@ -130,6 +132,8 @@ class Worker(gpu_worker.Worker):
         if kind == "held":
             self.hold()
         row = {"step": self.rows, "kind": kind, "tokens": tokens, "launched": launched}
+        if Worker.left:
+            row["left_before"] = Worker.left[0]
         row["evicted_s"] = -_evicted_s(self.kfd)
         self.step = row, _event()
         self.rows += 1

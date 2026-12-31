@@ -250,6 +250,7 @@ def test_a_merged_moe_walks_its_pcp_width_apart_from_dp(
 ):
     monkeypatch.setattr(pcp_utils, "get_pcp_world_size", lambda: 2)
     monkeypatch.setattr(pcp_utils, "pcp_is_enabled", lambda: not sp)
+    monkeypatch.setattr("aiter.jit.utils.chip_info.get_gfx", lambda: "gfx950")
     # Four bf16 experts, each row to 2, intermediate 16 over a MoE group of
     # 4: TP 2 folded with PCP 2 (`FusedMoEParallelConfig.make`). As MegaMoE
     # it holds its copies of two of them, expert-parallel over the 4.

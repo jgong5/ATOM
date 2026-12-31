@@ -85,7 +85,7 @@ candidate up there.
 Where SPACE names the step roofline the backend, no law is judged and no
 calibration named: each instance takes, in place of its law verdicts, the step
 roofline's (`ROOFLINE`), ``refused`` with the line `compass run --check` prints
-where the model its arguments build holds a module the roofline leaves
+where the model its arguments build holds a module the roofline refuses, as one
 unclassified, else ``classified``; its readings are judged as under a law, from
 the store alone; and each start runs with ``--step-roofline`` alone.
 
@@ -138,7 +138,7 @@ A pd point, whose counts `compass advice` sizes, is judged one instance a
 side, as every P/D point is, and starts 1P1D under its candidate's size probe
 (`serving`), its start's directory, which its ranks' size records are written
 into, its state's ``start``. Under the step roofline, a model its side builds
-that the roofline leaves unclassified refuses the candidate before any start
+that the roofline refuses to price refuses the candidate before any start
 as ``<side> side <its arguments>: no step price: <the line>``; so do side pair
 run switches pricing a placement, which a sized count has no topology for.
 Each P/D point sizing plans takes the pd point's verdicts and state
@@ -423,7 +423,7 @@ def _laid_on_roofline(stores, config, spec, side, one, args, env, seen) -> dict:
     """A layout's state under the step roofline alone: its readings
     verdict, in the first of `stores` where they are not missing, else in
     the last; and only where they are at their key, the meta build's
-    classification, walked once an instance and kept in `seen`."""
+    classification, walked once an instance and platform and kept in `seen`."""
     with _env(env):
         for store in stores:
             read = _readings(store, config, spec, None, side, one, env)
@@ -431,10 +431,10 @@ def _laid_on_roofline(stores, config, spec, side, one, args, env, seen) -> dict:
                 break
     if read["verdict"] != "reuse":
         return _layout_state([read], read)
-    walked = (ROOFLINE, tuple(args), tuple(env.items()))
+    walked = (ROOFLINE, spec.digest(), tuple(args), tuple(env.items()))
     if walked not in seen:
         with _env(env):
-            seen[walked] = _or_refused(_classified, args, spec.value("device.arch"))
+            seen[walked] = _or_refused(_classified, args, spec, config)
     return _layout_state([seen[walked]], read)
 
 
@@ -994,7 +994,7 @@ def _judged(
     `machine`'s (`reuse.law`) has its readings judged and measured, and its
     calibration keyed, at that build, as a run reads them there. With
     `roofline`, the first verdict is the step roofline's on the model the
-    instance builds (`_classified`), walked once an instance and kept in
+    instance builds (`_classified`), once an instance and platform, kept in
     `seen`, which states no aiter build, and the readings carry none a law
     file holds."""
     if isinstance(machine, dict):
@@ -1014,10 +1014,10 @@ def _judged(
             else:
                 if not roofline:
                     law = _or_refused(reuse.law, store, config, machine, args, atom)
-                elif (walked := (ROOFLINE, *instance)) in seen:
+                elif (walked := (ROOFLINE, machine.digest(), *instance)) in seen:
                     law = seen[walked]
                 else:
-                    law = seen[walked] = _or_refused(_classified, args, arch)
+                    law = seen[walked] = _or_refused(_classified, args, machine, config)
                 machine = runfile.at_own_aiter(machine, law)
                 given = store, config, machine, None if roofline else law
                 readings = _readings(*given, side, one, env)
@@ -1068,12 +1068,12 @@ def _readings(store, config, machine, law, side: str, one: dict, env: dict) -> d
     return readings
 
 
-def _classified(args, arch: str) -> dict:
+def _classified(args, machine, config) -> dict:
     """The step roofline's verdict on the model ATOM's arguments `args` build
-    on the meta device of `arch`: ``refused`` with the line `compass run
-    --check` prints where it leaves a module unclassified, as it then refuses
-    every step; else ``classified``."""
-    if left := lacking._unclassified(args, arch):
+    on the meta device of `machine`'s arch: ``refused`` with the line `compass run
+    --check` prints where it leaves a module unclassified or refuses their steps;
+    else ``classified``."""
+    if left := lacking._unclassified(args, machine, config):
         return {"verdict": "refused", "requirement": None, "reason": left[0]}
     return {"verdict": "classified", "requirement": None, "reason": CLASSIFIED}
 

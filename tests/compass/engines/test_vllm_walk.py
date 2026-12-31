@@ -291,7 +291,7 @@ def test_no_other_cache_vllm_holds_as_uint8_is_priced(cache):
 @pytest.mark.parametrize("turns", [True, False])
 @pytest.mark.parametrize(
     "graph, moved",
-    [("cut", [6]), ("stock", [6, 4]), ("once", [6, 4]), ("eager", [4, 6, 4])],
+    [("cut", [6]), ("whole", [6]), ("stock", [6]), ("eager", [4, 6, 4])],
 )
 def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
     graph, moved, turns, rows, ranks
@@ -299,7 +299,9 @@ def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
     layer, wide = _layer(), HEADS * HEAD_DIM // ranks
     attn = layer.self_attn
     if not turns:  # no rope's kernel to fuse the scaling into
-        attn.rotary_emb, moved = None, [6, 4] if graph == "cut" else moved
+        attn.rotary_emb, moved = None, moved if graph == "eager" else [6, 4]
+        if graph == "stock" and rows == 1:  # the norm's kernel scales
+            moved = [6]
     muse = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
     attn.__class__, attn.scale_query_by = _cls(muse), 2.0
     attn.attn.num_heads = HEADS // ranks
@@ -311,8 +313,8 @@ def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
     terms = _terms(build_backend({"step_roofline": True}, d), prefill)
     # Bytes an element, over the machine's own bandwidth for them.
     each = [Module("x", "hc_mix", (n * wide // 2, 0)) for n in moved]
-    # Q's copy and K's, which are views of one row unless a graph of more serves it.
-    if graph == "once" or graph != "cut" and rows > 1:
+    # Q's copy and K's, which are views of one row.
+    if graph == "eager" and rows > 1:
         each.append(Module("x", "hc_mix", (2 * wide, 0)))
         if ranks == 1:  # K's copy, a view of one head at 2 ranks
             each.append(Module("x", "hc_mix", (2 * KV_HEADS * HEAD_DIM, 0)))
@@ -322,17 +324,14 @@ def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
     assert want >= len(each) * MACHINE.value("device.kernel_floor_s")
 
 
-#: What `walk` is told of a graph: `cut` is the default mode's, `stock` that of mode 1 and
-#: `once` that of mode 2.
+#: What `walk` is told of a graph: `cut` is the default mode's, `whole` that of mode 2, or
+#: the default mode's uncut, and `stock` that of mode 1.
 GRAPHS = {
-    "cut": (False, False, True),
-    "whole": (True, False, True),
-    "stock": (True, True, False),
-    "once": (True, True, True),
-    "eager": (False, False, False),
+    "cut": (False, True),
+    "whole": (True, True),
+    "stock": (True, False),
+    "eager": (False, False),
 }
-#: The graphs that call vLLM's norm and rotary ops.
-CALLS = ("stock", "once")
 
 
 @pytest.mark.parametrize("graph", GRAPHS)
@@ -350,7 +349,7 @@ CALLS = ("stock", "once")
         ("muse_glimmer.MuseGlimmer", "qk_norm", 1),
     ],
 )
-def test_the_default_mode_turns_q_and_k_in_a_kernel_each_unless_of_one_size(
+def test_inductor_turns_q_and_k_in_a_kernel_each_unless_of_one_size(
     model, norms, groups, kv_heads, graph
 ):
     layer = _layer()
@@ -369,7 +368,7 @@ def test_the_default_mode_turns_q_and_k_in_a_kernel_each_unless_of_one_size(
     if low_rank := "_a_" in norms:  # norms between the two halves of a projection
         qk = [HEAD_DIM, HEAD_DIM]
     want = [HEAD_DIM, *qk]
-    if graph in ("cut", "whole") and "Glimmer" not in model:
+    if graph != "eager" and "Glimmer" not in model:
         folds = qk and groups == 1 and norms != "qk_norm" and not low_rank
         q, k = qk if folds else (0, 0)
         want = [HEAD_DIM + q + k] if kv_heads == HEADS else [HEAD_DIM + q, k]
@@ -400,9 +399,8 @@ def test_a_longrope_is_a_kernel_for_q_and_one_for_k_unless_of_one_size(graph, kv
     attn.rotary_emb = _with(LongRoPE, rotary_dim=HEAD_DIM, use_long_rope=False)
     attn.rotary_emb.head_size = HEAD_DIM
     long, still = priced()
-    # The default mode takes two for a plain rope too, which modes 1 and 2 call.
-    more = 12 if graph == "eager" else graph in CALLS and kv_heads != HEADS
-    floors = more * MACHINE.value("device.kernel_floor_s")
+    # Inductor makes as many of a plain rope.
+    floors = 12 * (graph == "eager") * MACHINE.value("device.kernel_floor_s")
     rope = plain.pop("roofline.rotary") + floors
     assert long.pop("roofline.rotary") == pytest.approx(rope)
     assert (long, still) == (plain, moved)
@@ -462,11 +460,8 @@ def test_internlm2s_copies_of_its_joined_qkv_are_the_launches_vllm_makes(
     q, k = HEADS * HEAD_DIM, KV_HEADS * HEAD_DIM
     each = {
         "cut": [2 * k * ranks],
-        "whole": [2 * k],
-        "stock": [2 * k, 2 * q, 2 * k],
-        "once": [2 * k, 2 * q, 2 * k],
         "eager": [2 * q * ranks, 2 * k * ranks, 2 * k * ranks],
-    }[graph]
+    }.get(graph, [2 * k])
     if ranks > 1:  # every rank's Q, K and V joined
         each = [*each, 2 * (q + 2 * k) * ranks]
         # The floor of the gather's own copy, a view of one row.
@@ -504,12 +499,10 @@ def test_internlm2_alone_gathers_every_ranks_qkv(model, ranks):
 @pytest.mark.parametrize(
     "scaling", [{}, {"llama_4_scaling_beta": 0.0}, {"llama_4_scaling_beta": 0.1}]
 )
-def test_mistrals_scaling_of_q_is_eight_launches_eagerly_and_one_before_a_called_rope(
-    scaling, graph, rows
-):
-    scales = graph in ("eager", *CALLS) and any(scaling.values())
-    # Inductor fuses the eight into one.
-    each = [(2 * HEADS * HEAD_DIM, 1 if graph in CALLS else 8)] * scales
+def test_mistrals_scaling_of_q_is_eight_launches_eagerly(scaling, graph, rows):
+    # Inductor fuses them into the rope's kernel.
+    scales = graph == "eager" and any(scaling.values())
+    each = [(2 * HEADS * HEAD_DIM, 8)] * scales
     launched, want = _launched("mistral.MistralAttention", graph, rows, each, **scaling)
     assert launched == want
 
@@ -530,16 +523,15 @@ def test_a_layers_own_sums_are_launches_where_no_norm_fuses_them():
     layer = _layer()
     bare = terms(layer, "cut")
     layer.__class__ = type("Layer", (nn.Module,), {"forward": _scaled_sums})
-    # Bytes an element, over the machine's own bandwidth for them. Inductor fuses the
-    # scalings into the sums.
-    for graph, moved in (("eager", (4, 4, 6, 6)), ("once", (6, 6))):
-        each = [Module("x", "hc_mix", (n * HIDDEN // 2, 0)) for n in moved]
-        want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
-        assert terms(layer, graph)["roofline.launch"] == pytest.approx(want)
+    # Bytes an element, over the machine's own bandwidth for them.
+    each = [Module("x", "hc_mix", (n * HIDDEN // 2, 0)) for n in (4, 4, 6, 6)]
+    want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
+    assert terms(layer, "eager")["roofline.launch"] == pytest.approx(want)
     # A norm's kernel runs each sum, which costs its bytes and no launch.
     norms = [Module("x", "norm", (HIDDEN,), residual=2)] * 2
     bare |= _terms(StepRooflineBackend(MACHINE, norms), prefill)
-    assert terms(layer, "cut") == terms(layer, "whole") == bare
+    for graph in ("cut", "whole", "stock"):
+        assert terms(layer, graph) == bare
 
 
 def _post_norms(self, h):  # Exaone 4's
@@ -571,11 +563,11 @@ def test_a_fused_sum_moves_what_inductors_kernels_do(forward, sums, last, final,
         sums = sums[:-1] + last
     walked = walk.walk(tree, *GRAPHS[graph])
     norms = [m for m in walked if m.kind == "norm" and "self_attn" not in m.name]
-    if graph in ("eager", *CALLS):  # whose additions are launches of their own
+    if graph == "eager":  # whose additions are launches of their own
         sums = [0] * len(norms)
     assert [m.residual for m in norms if not m.eager] == sums
     adds = [m.eager for m in walked if m.name.endswith(".add")]
-    assert adds == [graph not in CALLS] * 4
+    assert adds == [True] * 4
 
 
 def _both_norms(self, h):  # Muse Glimmer's
@@ -629,7 +621,7 @@ def test_a_blocks_output_norm_runs_in_the_kernel_of_the_next_norm(forward, sums,
     norms = [m for m in walked if m.kind == "norm" and "self_attn" not in m.name]
     # An eager step drops no `eager` row.
     norms = [m for m in norms if graph == "eager" or not m.eager]
-    if graph in ("eager", *CALLS):
+    if graph == "eager":
         assert len(norms) == 9
         return
     ahead = "input_layernorm", "pre_mlp_layernorm"
@@ -667,10 +659,10 @@ def test_an_embeddings_norm_runs_in_the_first_layers_first_norm(
     norm = tree.model._modules.pop("norm")
     tree.model.embed_norm, tree.model.norm = _with(RMSNorm, HIDDEN), norm
     walked = {m.name: m for m in walk.walk(tree, *GRAPHS[graph])}
-    fused = forward is _scaled_sums and graph not in CALLS
+    fused = forward is _scaled_sums
     assert walked.pop("model.embed_norm").eager == fused
     # The last addition's kernel runs the final norm where a layer norms what it adds.
-    last = forward is _post_norms and graph in ("cut", "whole")
+    last = forward is _post_norms and graph != "eager"
     assert walked["model.norm"].eager == last
     if fused and graph != "eager" and ranks > 1 and not scaled:
         # The normed embedding leaves the kernel, for the sum behind the attention. One
@@ -699,7 +691,7 @@ def test_the_first_norms_kernel_looks_the_embedding_up(
     d = Deployment(machine=MACHINE, modules=modules, fuses=graph != "eager")
     decode = BatchView((RequestShape(1, 1024, decode=True),) * 32)
     terms = _terms(build_backend({"step_roofline": True}, d), decode)
-    starts = forward is _scaled_sums and groups == 1 and graph in ("cut", "whole")
+    starts = forward is _scaled_sums and groups == 1 and graph != "eager"
     assert ("roofline.embedding" in terms) != (starts and ranks == 1)
     # The kernel reads the table for the norm's input, and writes the embedding too. On two
     # ranks it writes only one that it scales.
@@ -744,7 +736,7 @@ def test_a_norm_handed_the_residual_reads_it_and_writes_the_sum(graph):
         "model.h.1.pre_attention_norm": 2,
         "model.h.1.post_attention_layernorm": 2,
         # Nothing reads its sum, which Inductor drops from a kernel of its own.
-        "model.norm": 1 if graph in ("cut", "whole") else 2,
+        "model.norm": 2 if graph == "eager" else 1,
     }
     assert [dataclasses.replace(m, residual=0) for m in walked] == bare
     # Mistral's own `forward` hands the call to the base's.
@@ -798,7 +790,7 @@ def test_k2_horizons_grouped_norms_cost_the_launch_floors_vllm_makes(
     assert wide == pytest.approx(14 * floor)
     # Of Q and K each a fill, a scaling the rope does not fuse, and a copy, a view of one
     # row unless the graph of more serves it.
-    each = 1 + (graph in ("eager", *CALLS)) + (rows > 1 or GRAPHS[graph][2])
+    each = 1 + (graph == "eager") + (rows > 1 or GRAPHS[graph][1])
     tree = _qwen3_8b()
     for layer in tree.model.layers:  # whose kernels an ungrouped norm joins
         del layer.self_attn.rotary_emb
@@ -808,15 +800,13 @@ def test_k2_horizons_grouped_norms_cost_the_launch_floors_vllm_makes(
 
 @pytest.mark.parametrize("rows", [1, 8192])
 @pytest.mark.parametrize("graph", GRAPHS)
-def test_a_gemma_norms_weight_is_a_launch_floor_unless_fused_and_two_eagerly(
-    graph, rows
-):
+def test_a_gemma_norms_weight_is_two_launch_floors_eagerly(graph, rows):
     def swap(tree):
         wide, qk = _norms(tree)
         for norm in wide + qk:
             norm.__class__ = GemmaRMSNorm
 
-    each = {"eager": 2, "stock": 1, "once": 1}.get(graph, 0)
+    each = 2 * (graph == "eager")
     floor = MACHINE.value("device.kernel_floor_s")
     launched = _launches(_qwen3_8b(), swap, graph, rows)
     assert launched == pytest.approx(9 * each * floor)
@@ -849,9 +839,8 @@ def test_a_model_that_scales_outside_its_layers_launches_it(
         if divides:
             tree.scale_width = 9.0
 
-    # The embedding's kernel or the first norm's fuses it, unless an all-reduce is ahead of
-    # it and the norm is called.
-    scales = bool(value) and (graph == "eager" or ranks > 1 and graph in CALLS)
+    # The embedding's kernel or the first norm's fuses it.
+    scales = bool(value) and graph == "eager"
     each = StepRooflineBackend(MACHINE, [Module("x", "hc_mix", (HIDDEN, HIDDEN))])
     step = BatchView((RequestShape(rows, 8192, rows == 1),))
     want = (scales + divides) * _terms(each, step)["roofline.hc_mix"]

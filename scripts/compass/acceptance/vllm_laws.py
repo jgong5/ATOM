@@ -3,16 +3,17 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """vllm_laws.sh's parts in Python, and mvp_compare.sh's check of its card:
 
-gpu GPUS: the rocm-smi index of HIP's GPU GPUS
+gpu GPUS: the rocm-smi indexes of HIP's GPUs GPUS
 check GPUS HOST: refuses a card at another PTL state than the step law's on stdin,
     and warns where it is not the card the law was recorded on
-drive URL MODEL SEED LOG: sends the server at URL the recording's load, drawn from SEED
-card GPU OUT: writes OUT, until SIGTERM, the state of the rocm-smi GPU, and beside it, in
+drive URL MODEL SEED LOG LAYOUT [RANK]: sends the server at URL, of LAYOUT, or its DP rank
+    RANK alone, the recording's load, drawn from SEED
+card GPUS OUT: writes OUT, until SIGTERM, the state of the rocm-smi GPUs, and beside it, in
     host.jsonl, the host's, for the engine core of the container it runs in
 tokenizer MODEL LAWS HOST: states in the host law of LAWS, fitted on HOST, what MODEL's
     tokenizer and vLLM's hash of a prompt's blocks take here, timed alone on the text
     aiperf makes cc-traces' prompts of
-split SIM REAL LAWS: where the seconds between a simulated run and a real one are,
+split SIM REAL: where the seconds between a simulated run and a real one are,
     and both sides' steps of each load behind it by kind, and requests of no bar
 """
 
@@ -28,7 +29,8 @@ from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from itertools import accumulate, pairwise
+from itertools import accumulate, pairwise, product
+from operator import itemgetter
 from pathlib import Path
 from statistics import median
 from threading import get_native_id
@@ -38,8 +40,9 @@ from compass.cost import node
 
 #: The recording's sessions: SESSIONS at each concurrency, of two turns, whose first
 #: prompts take PROMPTS' tokens in rotation and whose second adds ADDED new ones.
+#: An answer takes ANSWER tokens at TP1, and SHORT elsewhere, for half the card time.
 CONCURRENCY, SESSIONS, PROMPTS = (1, 2, 4, 8, 16), 22, (500, 8000, 24000, 72000)
-ADDED, ANSWER = 1000, 300
+ADDED, ANSWER, SHORT = 1000, 300, 100
 #: Then STREAMS' texts, one at a time, and `mixes`, each of COUNTS requests whose contexts
 #: are starts of those texts. Each decodes DECODES tokens. The sessions hold few steps of 3
 #: or 5 requests, and where the count divides `slot`'s `k` the step law cannot tell its
@@ -109,30 +112,41 @@ def mixes(rng: random.Random) -> list[list[tuple[int, int]]]:
     return calls
 
 
-def drive(url: str, model: str, seed: str, log: str) -> None:
+def drive(url: str, model: str, seed: str, log: str, layout: str, rank="") -> None:
+    from sglang_laws import worded
+
+    headers = {"Content-Type": "application/json"}
+    if rank:
+        headers["X-data-parallel-rank"] = rank
+    answers = ANSWER if layout == "tp1" else SHORT
+    said = worded(model) if layout == "pd" else None
+
     def send(prompts: list, tokens: int) -> list[list[int]]:
+        if said and len(prompts) > 1:  # atomesh takes one prompt a request
+            with ThreadPoolExecutor(len(prompts)) as each:
+                sent = [each.submit(send, [prompt], tokens) for prompt in prompts]
+                return [ids for one in sent for ids in one.result()]
         # Drawn as the model's generation_config.json says, as a chat request's are.
-        body = {"model": model, "prompt": prompts, "max_tokens": tokens}
+        prompt = said(prompts[0]) if said else prompts
+        body = {"model": model, "prompt": prompt, "max_tokens": tokens}
         body |= {"ignore_eos": True, "return_token_ids": True}
         asked = urllib.request.Request(
-            f"{url}/v1/completions",
-            json.dumps(body).encode(),
-            {"Content-Type": "application/json"},
+            f"{url}/v1/completions", json.dumps(body).encode(), headers
         )
         with urllib.request.urlopen(asked) as answered:
             choices = json.load(answered)["choices"]
-        answers = [choice["token_ids"] for choice in choices]
-        if [len(ids) for ids in answers] != [tokens] * len(prompts):
+        given = [choice["token_ids"] for choice in choices]
+        if [len(ids) for ids in given] != [tokens] * len(prompts):
             sys.exit(f"vllm_laws: an answer is not of {tokens} tokens")
-        return answers
+        return given
 
     def text(rng: random.Random, tokens: int) -> list[int]:
         return [rng.randrange(1000, 60000) for _ in range(tokens)]
 
     def session(told: tuple) -> None:
         first, added = told
-        [answer] = send([first], ANSWER)
-        send([first + answer + added], ANSWER)
+        [answer] = send([first], answers)
+        send([first + answer + added], answers)
 
     rng, began = random.Random(int(seed)), time.time()
     with open(log, "w", buffering=1) as sink:
@@ -155,6 +169,8 @@ def drive(url: str, model: str, seed: str, log: str) -> None:
         for call in mixes(rng):
             send([streams[s][:tokens] for s, tokens in call], DECODES)
             done(f"contexts {[tokens for _, tokens in call]}")
+        if layout == "pd":  # no server of a pair runs a prompt beside a decode
+            return
         low, high = BESIDE_CONTEXT
         with ThreadPoolExecutor(1) as pool:
             for count in rng.sample(BESIDE, len(BESIDE)):
@@ -175,37 +191,42 @@ def drive(url: str, model: str, seed: str, log: str) -> None:
                 done(f"2 prompts beside contexts {sizes}")
 
 
-def card(index: str, out: str) -> None:
+def card(indexes: str, out: str) -> None:
     from compass.pricing.step import serve_record
 
     # A stop is raised out of the loop, whatever it is at.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit())
-    gpus = (int(index),)
-    [told], at = node._device(gpus), node._nodes(gpus)[gpus[0]]
-    kfd = (node.KFD / f"topology/nodes/{at}/gpu_id").read_text().strip()
-    told, clocks, stops, held = serve_record._card(told), [], [], {}
+    gpus = tuple(map(int, indexes.split(",")))
+    nodes, cards = node._nodes(gpus), {}
+    for gpu, told in zip(gpus, node._device(gpus)):
+        kfd = node.KFD / f"topology/nodes/{nodes[gpu]}/gpu_id"
+        cards[kfd.read_text().strip()] = serve_record._card(told)
+    clocks, stops, held = defaultdict(list), [], {}
     serve_record.watch_host(Path(out).with_name("host.jsonl"))
     try:
         while True:
-            for proc in (node.KFD / "proc").glob("*"):
+            for proc, kfd in product((node.KFD / "proc").glob("*"), cards):
                 try:
                     using = int((proc / f"vram_{kfd}").read_text())
                     ms = int((proc / f"stats_{kfd}/evicted_ms").read_text())
                 except (OSError, ValueError):  # it has exited
                     continue
-                if using and ms > held.setdefault(proc.name, 0):
-                    stops.append((time.time(), ms - held[proc.name]))
-                    held[proc.name] = ms
-            try:
-                clocks.append(serve_record._core_mhz(told))
-            except OSError:  # the driver answers none now and then
-                pass
+                if using and ms > held.setdefault((proc.name, kfd), 0):
+                    stops.append((time.time(), ms - held[proc.name, kfd]))
+                    held[proc.name, kfd] = ms
+            for kfd, told in cards.items():
+                try:
+                    clocks[kfd].append(serve_record._core_mhz(told))
+                except OSError:  # the driver answers none now and then
+                    pass
             time.sleep(node.POLL_S)
     finally:
-        loaded = [mhz for mhz in clocks if mhz is not None]
-        told |= {"ptl": node._ptl(gpus), "core_mhz": median(loaded) if loaded else None}
-        told |= {"processes": len(held), "stops": stops}
-        Path(out).write_text(json.dumps(told, indent=1) + "\n")
+        for kfd, told in cards.items():
+            loaded = [mhz for mhz in clocks[kfd] if mhz is not None]
+            told["core_mhz"] = median(loaded) if loaded else None
+            told["processes"] = sum(on == kfd for _, on in held)
+        state = {"ptl": node._ptl(gpus), "cards": [*cards.values()], "stops": stops}
+        Path(out).write_text(json.dumps(state, indent=1) + "\n")
 
 
 def turns(run: Path) -> dict[tuple, dict]:
@@ -224,71 +245,52 @@ def turns(run: Path) -> dict[tuple, dict]:
     return found
 
 
-def simulated(run: Path, laws: Path) -> list[tuple]:
-    """The steps in the order run, as `real` tells them, a prompt's one new token as a
-    decode's. The elapsed seconds are the device's, as vLLM's iteration log times a real
-    step. No line of the run holds them, so the worker's sums are done again, from when the step table has it
-    launch a step, and every advance of its clock must be one of theirs."""
-    from compass.cost.shape import BatchView, RequestShape
-    from compass.engines.vllm import laws as added
-    from compass.pricing.step.step_linear import StepLinearBackend, StepLinearLaw
-
-    law = StepLinearLaw(json.loads((laws / "step_linear.json").read_text()))
-    host = json.loads((laws / "host.json").read_text())["laws"]
-    price = StepLinearBackend(law).price
-    rows = [line.split() for line in (run / "step_table.txt").open()]
-    moves, since = [], None
-    for lp, now, to, event, *_ in rows:
-        if lp == "engine" and event in ("ARRIVAL", "TAR"):
-            since = since or now  # an arrival cuts an advance into two rows
-            if event == "TAR":
-                moves.append((float(since), float(to)))
-                since = None
-    logged = re.findall(r"compass step batch: (.*)", (run / "server.log").read_text())
-    found, at, post = [], 0, 0.0
-    launched = ended = handed = float("-inf")
-    known = {moves[0][1]}  # the engine core's first request arrives
-    for line in logged:
-        batch = [row[:3] for row in json.loads(line)]
-        new = [tokens for _, tokens, _ in batch]
-        told = added.seconds(host, added.step_kind(new), sum(new), len(new))
-        E, W_launch, *after = (told.get(s, 0) for s in (*added.SEGMENTS, added.LOOP))
-        shapes = tuple(RequestShape(n, was + n, decode=n == 1) for _, n, was in batch)
-        device = price(BatchView(shapes, produces_output=True)).seconds
-        while True:
-            now, to = moves[at]
-            at += 1
-            start = added.launch(now, E, launched)
-            if abs(start + W_launch - to) < 1e-9:
-                break
-        free, taken = max(start, ended), max(ended, handed)
-        launched, end = added.charge(start, W_launch, device, ended)
-        if now < taken + post - 1e-9:  # it launches before the last output is taken
-            taken = max(taken, launched)
-        handed, ended, post = taken + post, end, sum(after)
-        told = [n for n in new if n > 1]
-        found.append((len(told), sum(told), len(new) - len(told), ended - free))
-        known |= {launched, ended, handed}
-    known.add(max(ended, handed) + post)
-    known = sorted(known)
-    for _, to in moves:
-        near = bisect.bisect_left(known, to - 1e-9)
-        if near == len(known) or known[near] > to + 1e-9:
-            sys.exit(f"vllm_laws: {run} moves the engine core to {to}, no step's time")
+def simulated(run: Path) -> list[tuple]:
+    """The steps in the order run, as `real` tells them."""
+    pattern = r"pid=(\d+)\).*compass step batch: (.*)"
+    found, seen = [], set()
+    for core, line in re.findall(pattern, (run / "server.log").read_text()):
+        told = json.loads(line)
+        rows = [((core, name), tokens) for name, tokens, *_ in told["requests"]]
+        new = [n for name, n in rows if n > 1 or name not in seen]
+        seen.update(name for name, _ in rows)
+        found.append((len(new), sum(new), len(rows) - len(new), told["elapsed_s"]))
     return found
 
 
 def real(run: Path) -> list[tuple]:
-    """The steps of the real run in order, each its requests that take prompt tokens, those
-    tokens, its requests that decode and its elapsed seconds."""
+    """The steps of the real run's loads in order, each its requests that take prompt
+    tokens, those tokens, its requests that decode and its elapsed seconds."""
+    from sglang_laws import CHUNK
+
     pattern = (
-        r"Iteration\((\d+)\): (\d+) context requests, (\d+) context tokens, "
-        r"\d+ generation requests, (\d+) generation tokens, iteration elapsed time: ([\d.]+) ms"
+        r"pid=(\d+)\).*Engine (\d+): Iteration\((\d+)\): (\d+) context requests, "
+        r"(\d+) context tokens, \d+ generation requests, (\d+) generation tokens, "
+        r"iteration elapsed time: ([\d.]+) ms"
     )
+    placed, ends, last, full = [], {}, None, False
     logged = re.findall(pattern, (run / "server.log").read_text())
-    if [int(i) for i, *_ in logged] != list(range(len(logged))):
-        sys.exit(f"vllm_laws: the iteration log of {run} lacks a step")
-    return [(*map(int, step), float(ms) / 1e3) for _, *step, ms in logged]
+    decode = {server for server, *_, rows, _ in logged if int(rows)}
+    for at, (server, rank, i, *step, ms) in enumerate(logged):
+        steps, ran, *before = ends.get((server, rank), (0, -1, -1, -1))
+        if int(i) != steps:
+            sys.exit(f"vllm_laws: the iteration log of {run} lacks a step")
+        # Logged up to two of its rank's steps late, maybe behind other ranks' later ones, a
+        # step ran by the second line before; one without decodes may end a wait, and goes last,
+        # but not behind a step that filled its budget. A pair's prefill server logs a request's
+        # last steps with the next: the line behind the decode server's, and one more if full.
+        late = server not in decode and (server != last or full)
+        if int(step[2]) or server in decode and logged[before[1]][4] == str(CHUNK):
+            ran = max(ran, before[0])
+        else:
+            ran = before[server != last] if late else at
+        last, full = server, late and int(step[1]) == CHUNK
+        placed.append((ran, (*map(int, step), float(ms) / 1e3)))
+        ends[server, rank] = steps + 1, ran, before[1], at
+    found = [step for _, step in sorted(placed, key=itemgetter(0))]
+    prompts = [i for i, step in enumerate(found) if step[0]]
+    # A pair's prefill server runs such a request in one step, which stays unlogged.
+    return found[: prompts[-len({rank for _, rank in ends})]]
 
 
 def cut(steps: list[tuple], tokens: list[int]) -> list[list[tuple]]:
@@ -357,7 +359,7 @@ def state_term(path: Path, entry: dict, tok, calls: dict, others: dict) -> None:
     term |= others
     json_file.write_json(entry | {"tokenizer": term}, path)
     print(json.dumps(term))
-    rows = serve_record._lines(path.parent.with_name("tokenizer_host.jsonl"))
+    rows = serve_record._lines(path.with_name("tokenizer_host.jsonl"))
     print(f"the host beside them: {json.dumps(serve_record.host_state(rows))}")
 
 
@@ -379,7 +381,7 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     # As vLLM's renderer calls it: copies of the tokenizer, on a pool of threads.
     hf.maybe_make_thread_pool(tok, DEFAULT_RENDERER_NUM_WORKERS + 1)
     pool = ThreadPoolExecutor(DEFAULT_RENDERER_NUM_WORKERS)
-    beside = path.parent.with_name("tokenizer_host.jsonl")
+    beside = path.with_name("tokenizer_host.jsonl")
     serve_record.watch_host(beside, pool.submit(get_native_id).result())
 
     def timed(call, given):
@@ -431,14 +433,11 @@ def beside(card: str, theirs: dict) -> list[tuple[float, int]]:
     return stops
 
 
-def split(sim: str, serve: str, laws: str) -> None:
+def split(sim: str, serve: str) -> None:
     from sglang_laws import GRADED, metrics, streams
 
     runs, sides = (Path(sim), Path(serve)), []
-    # The real serve's last request, behind the loads, only has their last step logged.
-    logged = real(runs[1])
-    logged = logged[: max(i for i, (prompts, *_) in enumerate(logged) if prompts)]
-    for run, steps in zip(runs, (simulated(runs[0], Path(laws)), logged)):
+    for run, steps in zip(runs, (simulated(runs[0]), real(runs[1]))):
         asked, apart = turns(run), streams(run / "streams.jsonl.apart")
         loads = streams(run / "streams.jsonl") | apart
         order = sorted(loads, key=lambda n: min(t["from"] for t in loads[n].values()))

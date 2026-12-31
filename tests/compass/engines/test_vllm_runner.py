@@ -433,10 +433,16 @@ READERS = ["vllm::unified_attention_with_output", "vllm::unified_kv_cache_update
         (False, 0, "inductor", True, {}, False),
         (False, 1, "aot_eager", None, {}, None),  # refused
         (True, 2, "aot_eager", None, {}, None),
+        (False, 1, "inductor", None, {"ir_enable_torch_wrap": True}, None),
+        (True, 2, "inductor", None, {"ir_enable_torch_wrap": True}, None),
+        (False, 1, "inductor", None, {"rotary_embedding": ["vllm_c", "native"]}, None),
+        (True, 2, "inductor", None, {"rotary_embedding": ["vllm_c", "native"]}, None),
+        (True, 3, "inductor", None, {"rotary_embedding": ["vllm_c", "native"]}, None),
+        (True, 3, "inductor", None, {"rms_norm": ["vllm_c", "native"]}, None),
     ],
 )
 def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
-    runner, monkeypatch, caplog, submodule, mode, compiler, eager, cuts, whole
+    runner, monkeypatch, submodule, mode, compiler, eager, cuts, whole
 ):
     # Held here, so that the worker plants no stand-in past this test.
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
@@ -459,10 +465,14 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     worker = runner.Worker()
     worker.run, worker.machine, worker.rank = {}, SPEC, 0
     worker.vllm_config = config = _engine("FULL_AND_PIECEWISE")
+    # vLLM's own defaults in each mode.
     default = {"splitting_ops": READERS, "use_inductor_graph_partition": False}
-    config.compilation_config.__dict__.update(
-        mode=mode, backend=compiler, **default | cuts
-    )
+    default |= {"ir_enable_torch_wrap": mode == 3 and compiler == "inductor"}
+    given = default | cuts
+    first = ["vllm_c"] * (compiler != "inductor") + ["native"]
+    ops = NS(**{n: given.pop(n, first) for n in ("rms_norm", "rotary_embedding")})
+    config.kernel_config = NS(ir_op_priority=ops)
+    config.compilation_config.__dict__.update(mode=mode, backend=compiler, **given)
     worker.model_config = config.model_config
     worker.model_config.__dict__.update(
         dtype=None,
@@ -476,14 +486,16 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     config.compilation_config.resolve_cudagraph_mode_and_sizes = settle
     if eager is None:
         message = "^--compilation-config backend aot_eager: .* inductor, .*, or eager$"
+        if compiler == "inductor":
+            message = (
+                f"^compile mode {mode} with ir_enable_torch_wrap .* vLLM's default$"
+            )
         with pytest.raises(ValueError, match=message):
             worker.load_model()
         return
     worker.load_model()
-    calls = whole and mode in (1, 2)
     once = not eager and mode != 1
-    walk.assert_called_once_with(worker.model, whole, calls, once)
-    caplog.set_level("INFO", "compass")
+    walk.assert_called_once_with(worker.model, whole, once)
     for so, lens in (_step(5), _step(1, new=100)):
         so.total_num_scheduled_tokens, worker.lens, worker.asks = 1, lens, {}
         for new in so.scheduled_new_reqs:
@@ -503,7 +515,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     asked = Logprobs(2, project.LOGPROB_PASSES, top=5)
     assert [v.logprobs for v in priced] == [None, asked]
     # The batch line's fourth value is of the request that asks alone.
-    assert caplog.messages[-1].endswith(': [["r0", 1, 512], ["p", 100, 0, 5]]')
+    assert fields["batch"] == [("r0", 1, 512), ("p", 100, 0, 5)]
 
 
 @pytest.mark.parametrize(

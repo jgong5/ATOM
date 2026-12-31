@@ -270,6 +270,10 @@ What changes:
   roofline refuses each step it is asked for, leaving these modules
   unclassified: <modules>`, and stays out; the user's own model is supported
   first, as a configuration Compass refuses is (below).
+- One whose steps reach a matrix rate the platform does not state is `refused` with
+  `the step roofline refuses steps it is asked for: <kind> reads ..., which the machine
+  spec does not state`: give the platform that rate, as ROOFLINE.md's
+  [FAQ](ROOFLINE.md#faq) says.
 - A point missing its readings prints its `compass measure memory` command, as
   under laws.
 - Each point runs with `--step-roofline` and no host laws, every hop at its

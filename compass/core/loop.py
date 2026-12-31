@@ -1273,7 +1273,8 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
                 "CompassEventLoop runs on an LP clock; install the frontend's "
                 "LPRuntime with compass.core.runtime.install first"
             )
-        self.daemon = weakref.WeakSet()  # the daemon timers scheduled
+        # The daemon timers scheduled, by `id`: timers of one time share one hash.
+        self.daemon = weakref.WeakValueDictionary()
         # listening socket -> its pending wall-clock `_start_serving` retry
         self.serving_again: dict = {}
         # Requests read, not handed over: (channel, seq) -> (arrival, wake-up,
@@ -1506,7 +1507,7 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         heapq.heappush(self._scheduled, handle)
         handle._scheduled = True
         if _is_daemon(callback):
-            self.daemon.add(handle)
+            self.daemon[id(handle)] = handle
         return handle
 
     def _serve_again_on_wall(self, delay, callback, args, context) -> asyncio.Handle:
@@ -1837,7 +1838,7 @@ class CompassSelector(selectors.DefaultSelector):
                 for h in loop._scheduled:
                     if h.cancelled():
                         continue
-                    if h in loop.daemon:
+                    if id(h) in loop.daemon:
                         t_daemon = min(t_daemon, h.when())
                     else:
                         t = min(t, h.when())
