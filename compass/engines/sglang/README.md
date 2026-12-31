@@ -207,7 +207,8 @@ These attentions launch more around their rotary embedding, by the table `AROUND
 - MiniCPM3 copies its latents in and out, priced at five launches, or three for one token. SGLang runs
   two more, compiled or not (below).
 
-An M-RoPE of one position a token, a text model's, rotates in 21 launches, unless compiled.
+An M-RoPE of one position a token, a text model's, rotates in 19 launches, unless compiled,
+and in 21 where it rotates part of the head.
 What a `forward` of any other class launches between its modules is not priced.
 
 Simulated MLA decodes and prefills on Triton are far too fast. For MiniCPM3-4B at TP1
@@ -240,6 +241,9 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
   would take 7.0 us more (0.17%).
 - On Triton and aiter such a prefill, of a checkpoint with a `rope_scaling`, copies Q's rotated half back into Q, where
   the cast that ends the rotary embedding could write it. Not priced: that prefill would take 7.0 us more (0.17%).
+- It joins the rotated Q and K of a LongRoPE or an M-RoPE each with the part of the head left as it was (#6899), which is
+  empty where the whole head rotates. Not priced there: 32 decodes of MiniCPM4-8B at 512 tokens, at TP1 on one MI308X,
+  not compiled, would take 112.3 us more (1.9%).
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
@@ -347,6 +351,9 @@ a prompt step's as plain sums, `k` = 1. A decode that replays a graph is priced 
 rows, its padding ones last at one token of context, a larger one at its own. `fit` picks
 the decode vector's `k` from two recordings or more, and takes 1 with one. `slots` in the law
 says why for both vectors.
+A prompt step too short to fill the card costs one pass over its longest cached context. `longest_excess`
+is what that context exceeds the step's new times cached tokens over `at_once` by, at least 0. `fit` picks
+`at_once` by the held-out errors of two recordings or more; with one it is 0, and so is the column.
 A law fitted before these columns is refused: fit it again. A step priced outside the recorded range logs
 `compass step extrapolated:` and the price's source.
 
@@ -415,7 +422,7 @@ By these laws a run is still off by the following, of Qwen3-8B on one MI308X:
 | A prompt's launch waits for the step before (#6144, above) | The earlier result is early by 11 to 12 ms after a decode and 39 to 40 after a prompt. A short prompt behind a cached prefix ends early too, by the same wait: also where its launch sets its end |
 | An idle server's prompt step, beyond the 1.1 ms its `W_graph` states | 0.5 to 1.6 ms early, cause not isolated |
 | Scattered KV pages ([#6228](https://github.com/jgong5/ATOM/issues/6228)) | Cheap: 46 ms of a 10,137-token prompt's 1,276 |
-| The step law's columns say how uneven a batch is, not which kernel ran, [read on three serves of decodes and one of prompts](https://github.com/jgong5/ATOM/issues/6481) | Decode steps 3.1% at p90, prompt steps 41.4% at p90 held out, the slowest tenth of them 7.5% and those whose requests all have one new token 48.6% |
+| The step law's columns say how uneven a batch is, not which kernel ran, [read on three serves of decodes and one of prompts](https://github.com/jgong5/ATOM/issues/6481) | Decode steps 3.1% at p90, prompt steps 13.4% at p90 held out, the slowest tenth of them 8.3%, those whose requests all have one new token 21.7%, and one prompt of 256 to 3,072 new tokens behind 25,000 to 120,000 cached 11.9% |
 | Another card of the same model ([#6171](https://github.com/jgong5/ATOM/issues/6171)) | Decode attention timed alone differed by 3 to 5% between two cards |
 | The recording's own slow launches, over 1.3 times their kind's median | They stay in the fit. In one recording they were 8.1% of the graph decodes, 3.2% of the eager and 4.8% of the prompt steps, against 9.9, 2.7 and 3.3% with no step held |
 | A recording whose prefix tree is deep | `W_post` of a step that ends a request grows with SGLang's prefix tree, [about 0.05 ms a node](https://github.com/jgong5/ATOM/issues/6203#issuecomment-8141210628), so a law fitted on one reads dear on a serve with a shallow tree |
@@ -445,7 +452,8 @@ it. A one-row decode outside `tokens` is charged 0 s; the first one warns. SGLan
 encodes as its app starts are not charged. Without a term nothing is hooked.
 
 Known gap: the first prompt of 32,768 characters or more costs a server about 210 ms once,
-while SGLang builds its plan for splitting prompts. No term holds it.
+while SGLang builds its plan for splitting prompts. No term holds it. Under a Python chat
+template the first chat prompt of any length builds it: 245 ms for 8 characters.
 
 No recorder fits `decode_batch`: time it on the host the entry's `key` names, with
 the model's tokenizer, and state it by hand. Time `batch_decode` of 2, 8 and 64 rows of

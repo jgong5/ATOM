@@ -11,12 +11,13 @@ reads:
     decode, rung r: [1, Sum N_KV, r.max N_KV - Sum N_KV]
 
 An engine that batches prefill and decode rows in one, as vLLM and SGLang do, has
-a law of the mixed form, whose vectors are over `ENGINE_COLUMNS`, as `engine_counts`
+a law of the mixed form, whose vectors are over `engine_columns`, as `engine_counts`
 counts them:
 
-    `prefill`:       [1, Sum N_Q, n, slot(N_Q^2), slot(N_Q.cached), slot(cached), products]
-    `PREFILL_ONES`:  the same, its one-token rows weighing 0 in the slots, and
-                     `ones_context`, their Sum cached, before the products
+    `prefill`:       [1, Sum N_Q, n, slot(N_Q^2), slot(N_Q.cached), slot(cached),
+                     max cached, products], the max `longest_excess` in SGLang's order
+    `PREFILL_ONES`:  the same, its one-token rows weighing 0 in the slots and the max,
+                     and `ones_context`, their Sum cached, before the products
     decode, `EAGER`: [1, n, Sum N_KV, n.max N_KV - Sum N_KV, slot(N_KV), products]
 
 n is the step's rows, cached is N_KV - N_Q, and `slot` is `slot(k)` at the vector's
@@ -343,6 +344,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
               "hull": HULL,
               "slot": k,    # a vector with a `slot` coefficient or of the mixed form
               "order": o,   # a prompt vector of the mixed form only
+              "at_once": n, # a vector with a `longest_excess` coefficient only
               "duty_tau": s,  # a prefill vector with a `cold_peer_rows` coefficient only
               "kda_chunk": c, # a prefill vector with `KDA` coefficients only
               "short_tokens": k,  # a prefill vector with a `short` coefficient only
@@ -412,11 +414,12 @@ KDA = ("kda_seqs", "kda_saves", "kda_forks", "kda_moves", "kda_pad_blocks")
 #: `chunk_kimi_delta_attn` takes at Kimi-K3's K = V = 128 with a safe gate; its
 #: default pipeline runs 64.
 KDA_CHUNK = 32
-#: The mixed form's features by vector (`engine_key`). `GIVEN` are seconds the law's
-#: `Operators` give, each at a coefficient of 1.
+#: The mixed form's features by vector (`engine_key`), less what `engine_columns` leaves
+#: out. `GIVEN` are seconds the law's `Operators` give, each at a coefficient of 1.
 GIVEN = ("products",)
 PREFILL_ONES = "prefill_ones"
 _PROMPT = ("step", "tokens", "rows", "query_square", "query_cached", "history")
+_PROMPT += ("longest_cached",)
 ENGINE_COLUMNS = {
     "prefill": _PROMPT + GIVEN,
     PREFILL_ONES: (*_PROMPT, "ones_context", *GIVEN),
@@ -424,6 +427,15 @@ ENGINE_COLUMNS = {
 }
 #: The orders a mixed-form prompt vector takes a step's rows in.
 SCHEDULED, BY_TOKENS = "scheduled", "query_tokens"
+
+
+def engine_columns(key: str, order: str | None) -> tuple[str, ...]:
+    """The features of the mixed form's vector `key` whose rows are in `order`; none for
+    a key without one. `SCHEDULED` has `longest_excess` for `longest_cached`."""
+    named = {"longest_cached": "longest_excess"} if order == SCHEDULED else {}
+    return tuple(named.get(f, f) for f in ENGINE_COLUMNS.get(key, ()))
+
+
 #: The prefill vector's optional features, in the order they follow `PREFILL`.
 PREFILL_EXTRA = (
     "history",
@@ -623,6 +635,9 @@ class _Vector:
         self.slot = int(spec.get("slot", 0)) if mixed or "slot" in features else None
         if self.slot is not None and self.slot < 1:
             raise ValueError(f"the {name} vector's slot modulus is {self.slot}")
+        self.at_once = spec.get("at_once", 0)
+        if ("longest_excess" in features) != ("at_once" in spec):
+            raise ValueError(f"the {name} vector has one of longest_excess and at_once")
         self.duty_tau = None
         if "cold_peer_rows" in features:
             self.duty_tau = spec.get("duty_tau")
@@ -729,7 +744,8 @@ def _prefill_vector(name: str, spec: Mapping) -> _Vector:
     so a vector that holds one and states none is refused."""
     extra = tuple(f for f in PREFILL_EXTRA if f in spec["coefficients"])
     mixed = "products" in spec["coefficients"]
-    vector = _Vector(name, ENGINE_COLUMNS[name] if mixed else PREFILL + extra, spec)
+    features = engine_columns(name, spec.get("order")) if mixed else PREFILL + extra
+    vector = _Vector(name, features, spec)
     if EAGER_KEY in spec:
         if not vector.buckets:
             raise ValueError(
@@ -1108,10 +1124,14 @@ def engine_key(view: BatchView, order: str | None) -> str:
 
 
 def engine_counts(
-    view: BatchView, operators: Operators, k: int, order: str | None
+    view: BatchView, operators: Operators, k: int, order: str | None, at_once: int = 0
 ) -> tuple[float, ...]:
     """`view`'s count of each feature of its `engine_key`'s vector, at `slot(k)`. A
-    ValueError refuses a step of more rows than `operators` time."""
+    ValueError refuses a step of more rows than `operators` time.
+
+    `at_once` query tokens fill the card. Under them it is partly idle, and the step
+    lasts one pass over its longest cached context: `longest_excess` is what that is
+    over Sum N_Q.cached / `at_once`, at least 0, and 0 at an `at_once` of 0."""
     key, rows = engine_key(view, order), view.requests
     if key == EAGER:
         contexts = [r.context_tokens for r in rows]
@@ -1126,11 +1146,11 @@ def engine_counts(
     # A one-token row's work is `ones_context`'s where its vector has the column.
     weighs = [r.query_tokens * (key == "prefill" or r.query_tokens > 1) for r in rows]
     cached = [r.cached_tokens for r in rows]
-    counts = (
-        slot([q * q for q in weighs], k),
-        slot([q * c for q, c in zip(weighs, cached)], k),
-        slot([c if q else 0 for q, c in zip(weighs, cached)], k),
-    )
+    history = [c if q else 0 for q, c in zip(weighs, cached)]
+    work, longest = [q * c for q, c in zip(weighs, cached)], max(history)
+    if order == SCHEDULED:
+        longest = max(longest - sum(work) / at_once, 0) if at_once else 0
+    counts = slot([q * q for q in weighs], k), slot(work, k), slot(history, k), longest
     if key == PREFILL_ONES:
         counts += (sum(c for q, c in zip(weighs, cached) if not q),)
     tokens = sum_tokens(rows)
@@ -1159,15 +1179,15 @@ def _propose_features(spec: Mapping) -> tuple[str, ...]:
 
 
 def _is_mixed(law: Mapping) -> bool:
-    """Whether `law` is of the mixed form, whose vectors are each over `ENGINE_COLUMNS`;
-    a ValueError refuses one that is over others, a vector fitted before those among them."""
+    """Whether `law` is of the mixed form, whose vectors are each over `engine_columns`;
+    a ValueError refuses one over others, a vector fitted before those among them."""
     prompts = {k: law[k] for k in ("prefill", PREFILL_ONES) if k in law}
     vectors = prompts | law["decode"]
     named = {f for v in vectors.values() for f in v["coefficients"]}
     if not named & {"rows", "attention", "products"}:
         return False
     for key, spec in vectors.items():
-        stated, columns = spec["coefficients"], ENGINE_COLUMNS.get(key, ())
+        stated, columns = spec["coefficients"], engine_columns(key, spec.get("order"))
         if set(stated) != set(columns):
             raise ValueError(
                 f"the law's {key} vector is over {', '.join(stated)}, and an engine's law "
@@ -1630,7 +1650,8 @@ class StepLinearBackend(CostBackend):
         if vector is None:
             raise self._refuse(batch_view, f"no {what}{kind} vector under {key}")
         try:
-            counts = engine_counts(batch_view, law.operators, vector.slot, law.order)
+            form = vector.slot, law.order, vector.at_once
+            counts = engine_counts(batch_view, law.operators, *form)
         except ValueError as error:
             raise self._refuse(batch_view, str(error)) from error
         return self._priced(law, vector, kind, counts, what)

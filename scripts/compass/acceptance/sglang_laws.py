@@ -58,6 +58,9 @@ CHUNK = 16384
 #: The recording's completions, one after another and then as bursts, each sent once the
 #: one before has ended: the prompt tokens of each, whose bodies `http_intake` is fitted on.
 LONE, BURSTS = (250, 500, 1000, 2000, 4000) * 15, [8] * 16 + [32] * 10
+#: The recording's last prompts, each alone: LAST behind each of DEEP texts cut at DEEP_CUTS
+#: places. BEHIND and ALONE: the cached and new tokens. The recorder times every other one.
+DEEP, DEEP_CUTS, LAST, BEHIND, ALONE = 3, 6, 80, (25000, 120000), (256, 3072)
 #: The tokens `tokenizer` times: of prompts, eight of each length, which SGLang encodes
 #: whole under SPLIT and in pieces from there, cut where a message ends: the first is
 #: long and the REST short, as in cc-traces; and of one answer's decode, of new ids.
@@ -371,6 +374,14 @@ def drive(address: str, model: str, seed: str, log: str) -> None:
                 time.sleep(0.5)
             new = sum(new for *_, new in rows)
             done(f"{len(beside)} beside {len(rows)} rows, {new} new tokens")
+        for _ in range(DEEP):
+            slot, (low, high) = draw(BEHIND[1]), BEHIND
+            parts = [(i + rng.random()) / DEEP_CUTS for i in range(DEEP_CUTS)]
+            places = [round(low * (high / low) ** part) for part in parts]
+            send([slot], 1)
+            for _ in range(LAST):
+                send([slot[: rng.choice(places)] + draw(_spread(rng, *ALONE))], 3)
+        done(f"{DEEP * LAST} prompts alone behind long contexts")
 
 
 def _law(laws: str):
@@ -503,8 +514,8 @@ def state(real: str, card: str) -> None:
 def _steps(record: Path) -> list[dict]:
     """The launched steps of the serve `record` in order, each with what its lines alone
     hold: when it `launched`, how long that waited and when its result was `handed`; and
-    when it `started` and its `end` on the device, by its own events, and the end
-    `before` it."""
+    when it `started` and its `end` on the device, by its own events, what it `took` there,
+    as `_replay` takes it, and the end `before` it."""
     from compass.pricing.step import serve_record
 
     ran = serve_record.read(record)["steps"]
@@ -517,18 +528,22 @@ def _steps(record: Path) -> list[dict]:
         if step["requests"]:
             step |= {k: launch[k] for k in ("launched", "blocked_s")}
             step |= {"handed": passed["handed"], "before": end}
-            step["started"] = max(step["launched"], end)
+            # A graph's own seconds start with its launch, and hold the wait.
+            wait = 0.0 if step.get("graph_rows") else step.get("W_graph", 0.0)
+            step["started"] = max(step["launched"] + wait, end)
             end = step["end"] = min(
                 step["started"] + step["elapsed_s"], step["arrived"]
             )
+            step["took"] = end - step["started"], wait
             out.append(step)
     return out
 
 
 def _replay(steps: list[dict], device, host) -> list[float]:
-    """When each step's result would be handed over if the step took `device`'s seconds
-    and its pass `host`'s, by the simulated worker's sums: the steps are the same, and a
-    pass starts as long after the one before it as in the serve."""
+    """When each step's result would be handed over if the step took `device`'s seconds,
+    after its wait for its first kernel on an idle card, and its pass `host`'s, by the
+    simulated worker's sums: the steps are the same, and a pass starts as long after the
+    one before it as in the serve."""
     from compass.pricing.step.serve_laws import charge
 
     launch_end = end = float("-inf")
@@ -541,7 +556,8 @@ def _replay(steps: list[dict], device, host) -> list[float]:
             was, now = steps[i - 1]["launch_end"], launch_end
         E, W_launch, W_post = host(step)
         before, launched = end, now + step["now"] - was + E
-        launch_end, end = charge(launched, W_launch, device(step), before)
+        D, W_graph = device(step)
+        launch_end, end = charge(launched, W_launch, D, before, W_graph)
         if len(handed) < i:  # this pass reads the step before
             handed.append(max(launch_end, before) + posted)
         posted = W_post
@@ -566,19 +582,19 @@ def metrics(turns: dict) -> list[float]:
     return [*p90s, len(turns) / seconds, sum(key[-1] for key in turns) / seconds]
 
 
-def split(sim: str, stamped: str, laws: str) -> None:
-    from compass.pricing.step import serve_laws, serve_record
+def _priced(steps: list[dict], laws: str) -> int:
+    """Gives each of `steps` what `split` replays it by. Returns how many the step law
+    refuses."""
+    from compass.pricing.step import serve_laws
 
-    record = Path(stamped)
-    steps, price = _steps(record), _law(laws)
+    price = _law(laws)
     host = json.loads((Path(laws) / "host.json").read_text())["laws"]
     refused = 0
     for step in steps:
         tokens = sum(r.query_tokens for r in step["requests"])
         s = serve_laws.seconds(host, _kind(step), tokens, len(step["requests"]))
-        step["took"] = step["end"] - step["started"]
         refused += (D := price(step)) is None
-        step["D"] = step["took"] if D is None else D
+        step["D"] = step["took"] if D is None else (D, s.get("W_graph", 0.0))
         # The recorder's own seconds in a launch are the serve's, and no law's.
         launch = s["W_launch"] + step["read_s"]
         step["law"] = s["E"], launch, s["W_post"]
@@ -589,15 +605,25 @@ def split(sim: str, stamped: str, laws: str) -> None:
             step["handed"] - step["arrived"],
         )
         # What of a launch's wait made each of these end late.
+        D, wait = step["D"]
         ready = (  # the earlier step's result, and this step
             max(step["before"], step["launched"] + launch),
-            step["started"] + step["D"],
+            max(step["before"], step["launched"] + wait) + D,
         )
         step["late"], step["lost"] = (
             max(0, min(step["blocked_s"], step["launch_end"] - at)) for at in ready
         )
         idle = step["before"] < step["launched"] and _kind(step) == "graph_decode"
         step["D but idle"] = step["took" if idle else "D"]
+    return refused
+
+
+def split(sim: str, stamped: str, laws: str) -> None:
+    from compass.pricing.step import serve_record
+
+    record = Path(stamped)
+    steps = _steps(record)
+    refused = _priced(steps, laws)
     print(f"{len(steps)} steps; the {refused} the step law refuses keep their seconds")
     replays = {
         "itself": ("took", "real"),

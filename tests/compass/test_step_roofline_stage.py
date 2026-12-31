@@ -32,7 +32,7 @@ from test_dp_step_max import prefill, runner
 
 from compass.cost.shape import BatchView, RequestShape
 from compass.cost.spec import MachineSpec
-from compass.cost.work import attention, elementwise, gemm, price
+from compass.cost.work import Work, attention, elementwise, gemm, price
 from compass.engines.atom.runner.overrides import RunnerRefusal
 from compass.pricing import StepLinearBackend, StepLinearLaw
 from compass.pricing.roofline.step_roofline import (
@@ -140,8 +140,8 @@ def last_stage(backend):
 def by_hand(stage):
     """Qwen3-0.6B's decode price at `DECODE` on stage `stage` of two at TP 1,
     module by module from its config: each of the stage's 14 decoder layers,
-    then the embedding on the first stage, the final norm and LM head on the
-    last, each module one roofline (`work.price`), with no collective."""
+    then the embedding on the first stage, the final norm, LM head and sampler on
+    the last, each module one roofline (`work.price`), with no collective."""
     hf, machine = json.loads(CONFIG.read_text()), MachineSpec.from_mapping(
         json.loads(MI308X.read_text())
     )
@@ -163,7 +163,11 @@ def by_hand(stage):
     ]
     ends = [
         [elementwise(rows * h)],  # embed_tokens
-        [elementwise(2 * rows * h), gemm(rows, hf["vocab_size"], h)],  # norm, lm_head
+        [
+            elementwise(2 * rows * h),  # norm
+            gemm(rows, hf["vocab_size"], h),  # lm_head
+            Work({}, rows * (2 * hf["vocab_size"] + 4)),  # sampler: each row's id
+        ],
     ][stage]
     layers = hf["num_hidden_layers"] // 2
     total = layers * sum(price(w, machine) for w in layer) + sum(

@@ -2,6 +2,7 @@
 refuse."""
 
 import types
+from pathlib import Path
 
 import pytest
 
@@ -115,6 +116,40 @@ def test_cards_disagreeing_with_the_spec_ptl_holding_vram_or_another_process_are
     assert "0000:c8:00.0 (ptl enabled, 300000000 B used, processes ['4242'])" in str(
         refused.value
     )
+
+
+def _unreadable(monkeypatch, *files):
+    """Fail each read of `files` as KFD does for a card outside the job's device
+    cgroup: the open succeeds and the read is not permitted, even to root."""
+    read = Path.read_text
+
+    def read_text(path, *args, **kwargs):
+        if path in files:
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+
+@pytest.mark.parametrize("file", ["properties", "gpu_id"])
+@pytest.mark.parametrize("hidden", ["card1", "card9"])
+def test_a_card_whose_kfd_node_may_not_be_read_is_refused_and_the_other_is_read(
+    tmp_path, monkeypatch, hidden, file
+):
+    # Made in one order and hidden in turn, so one case hides the node listed first.
+    bdfs = {"card1": "0000:0a:00.0", "card9": "0000:80:00.0"}
+    for name, bdf in bdfs.items():
+        _card(tmp_path, name, bdf, 3 * 10**8, None, [("4242", 2**20)])
+    kfd = tmp_path / "kfd"
+    _unreadable(monkeypatch, kfd / "topology" / "nodes" / hidden / file)
+    outside = bdfs.pop(hidden)
+    (inside,) = bdfs.values()
+    (read,) = device_probe.cards([inside], tmp_path, kfd, me="77")
+    assert (read["vram_used"], read["processes"]) == (3 * 10**8, ["4242"])
+    # No other process is listed, so nothing looks the card's `gpu_id` up.
+    with pytest.raises(SpecRefusal, match=f"card {outside} has no KFD") as refused:
+        device_probe.cards([inside, outside], tmp_path, kfd, me="4242")
+    assert refused.value.rule is Rule.MEASURED
 
 
 #: aiter's MXFP4 GEMM on an MI455 card, as it refused on 2026-10-27.

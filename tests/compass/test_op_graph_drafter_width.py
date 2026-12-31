@@ -36,12 +36,15 @@ LADDER = [1, 2, 4, 8]
 DECODE = [(3, 90, True)] * 3
 
 
-def settled(monkeypatch, rows, peers=(), eager=False, step=True, output=True, drafts=2):
+def settled(
+    monkeypatch, rows, peers=(), eager=False, step=True, output=True, drafts=2, q=None
+):
     """Rank 0's view of a step of `rows`, each ``(query, context, decode)``,
     under an MTP`drafts` drafter beside DP `peers`, each ``(seqs, tokens,
     prefilling)``: its mode `ForwardMode.decide`'s on `LADDER`, or on ATOM's
     eager one, `[0]`; `step` that the drafter declares a draft graph, `output`
-    that the step samples."""
+    that the step samples. `q` is the longest query of the group's requests
+    under a block drafter in the MTP's place."""
     queries = [q for q, _, _ in rows]
     prefill = sum(not d for _, _, d in rows)
     batch = SimpleNamespace(
@@ -58,15 +61,16 @@ def settled(monkeypatch, rows, peers=(), eager=False, step=True, output=True, dr
         is_dummy_run=False,
     )
 
-    def sync(**_):
+    def sync(running_tokens_per_dp_rank, **_):
         counts = [sum(queries), *(t for _, t, _ in peers)]
+        running_tokens_per_dp_rank[:] = counts
         return SimpleNamespace(
             max_bs_across_dp=max([len(rows), *(b for b, _, _ in peers)]),
             any_rank_has_prefill=bool(prefill) or any(p for *_, p in peers),
             prefill_across_dp=(bool(prefill), *(p for *_, p in peers)),
             any_rank_needs_eager=False,
             max_final_requests_across_dp=0,
-            max_seqlen_q_across_dp=None,
+            max_seqlen_q_across_dp=q,
             tbo_collective_active=False,
             scheduled_tokens_per_dp_rank=torch.tensor(counts),
             ub_tokens_across_dp=None,
@@ -80,7 +84,7 @@ def settled(monkeypatch, rows, peers=(), eager=False, step=True, output=True, dr
         enforce_eager=eager,
         step_needs_eager=False,
         capture_sizes=np.array([0] if eager else LADDER, dtype=np.int32),
-        is_block_drafter=False,
+        is_block_drafter=bool(q),
         tbo_on=False,
         local_tbo=(False, False, 0, 0),
         max_seqlen_q=3,
