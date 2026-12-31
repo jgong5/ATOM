@@ -2,7 +2,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 
-"""Images and video frames that share a vision forward must not mix."""
+"""The Qwen3.5 vision encoder: patch embedding and attention within a frame."""
 
 from types import SimpleNamespace
 
@@ -49,3 +49,11 @@ def test_encoding_together_matches_encoding_alone(visual, grid_thw, alone):
         [visual(p, torch.tensor([grid])) for p, grid in zip(pieces, alone)]
     )
     torch.testing.assert_close(together, expected)
+
+
+@torch.inference_mode()
+def test_patch_embedding_matches_its_convolution(visual):
+    embed = visual.patch_embed
+    patches = torch.randn(5, PATCH_DIM)
+    expected = embed.proj(patches.view(5, 3, 2, 4, 4)).flatten(1)
+    torch.testing.assert_close(embed(patches), expected)

@@ -40,10 +40,9 @@ class Qwen3VisionPatchEmbed(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # x: [L, C * temporal_patch_size * patch_size * patch_size]
-        L, C = x.shape
-        x = x.view(L, -1, self.temporal_patch_size, self.patch_size, self.patch_size)
-        x = self.proj(x).view(L, self.hidden_size)
-        return x
+        # Each patch is exactly one kernel, so the convolution is a matmul. As
+        # Conv3d it stalls for up to a minute on every new number of patches.
+        return F.linear(x, self.proj.weight.flatten(1), self.proj.bias)
 
 
 class Qwen3VisionMLP(nn.Module):
