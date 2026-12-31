@@ -19,7 +19,7 @@ from compass.cost.records import INTAKE_RECORD
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView
 from compass.pricing.step import step_linear_fit as fitting
-from compass.pricing.step.serve_laws import LOOP, SEGMENTS, launch
+from compass.pricing.step.serve_laws import GRAPH, LOOP, SEGMENTS, launch
 from compass.pricing.step.serve_record import read
 from compass.pricing.step.step_labels import Sample
 from compass.pricing.step.step_linear import (
@@ -97,7 +97,7 @@ def _ranks(name: str, record: dict) -> Iterator[list[tuple[dict, Sample]]]:
         for i, step in enumerate(steps):
             span = i * fitting.RUN_BLOCKS // len(steps) + 1
             run = f"{name} DP rank {dp} span {span} of {fitting.RUN_BLOCKS}"
-            host = {k: step[k] for k in (*SEGMENTS, LOOP) if k in step}
+            host = {k: step[k] for k in (*SEGMENTS, LOOP, GRAPH) if k in step}
             if bad := [k for k, v in host.items() if v <= 0]:
                 raise ValueError(
                     f"{name} DP rank {dp} step {step['step']}: its {', '.join(bad)} is "
@@ -182,7 +182,7 @@ def fit_host(
     view, and segment, each one's report, and its relative errors on each span under
     the law of the others. A pass that launched nothing has no view, and `E` alone."""
     fitted, report, errors = {k: {} for k in kinds}, {k: {} for k in kinds}, {}
-    timed = [LOOP] if any(LOOP in s.host for s in samples) else []
+    timed = [k for k in (LOOP, GRAPH) if any(k in s.host for s in samples)]
     for kind in kinds:
         mine = [s for s in samples if kind_of(s.view) == kind]
         launched = not mine or mine[0].view
@@ -241,7 +241,9 @@ def elapsed(ranks, law: dict, host: dict, kind_of: Callable, charge: Callable) -
             for (step, _), p in zip(behind, priced):
                 launched = launch(step["now"], p["E"], launch_end)
                 start, read_end = max(launched, end), launched + step["read_s"]
-                launch_end, end = charge(read_end, p["W_launch"], p["D"], end)
+                launch_end, end = charge(
+                    read_end, p["W_launch"], p["D"], end, p.get(GRAPH, 0.0)
+                )
             out[kind_of(sample.view)].append((free["elapsed_s"], end - start))
     return out
 
@@ -333,7 +335,7 @@ def main(
     law["operators_run"] = timed
     for told in ("settings", "host_state"):
         law[told] = {name: r[told] for name, r in records.items()}
-    tried = {k: told.keys() - {LOOP} for k, told in law["host_fit"].items()}
+    tried = {k: told.keys() - {LOOP, GRAPH} for k, told in law["host_fit"].items()}
     whole = {k: c for k, c in host.items() if c.keys() >= tried[k]}
     entry = {"key": keys[Kind.HOST_LAWS.value], "node": node, "laws": whole}
     intake, told_intake = fit_intake(args.records)

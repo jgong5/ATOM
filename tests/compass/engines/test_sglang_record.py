@@ -98,7 +98,8 @@ def step(*contexts, prompt=0, evicted_ms=0):
 def serve(monkeypatch, tmp_path):
     """The record of a scheduler that runs a batch a pass, or none: its intake takes
     2 ms and what follows it 1, a launch 5 ms, 2 of them blocked, or 1 of a graph,
-    after 1 of the metadata, the copy's 1, and what follows the read 3."""
+    0.25 of it before the replay, after 1 of the metadata, the copy's 1, and what
+    follows the read 3."""
     evicted = tmp_path / "kfd/proc/7/stats_1/evicted_ms"
     evicted.parent.mkdir(parents=True)
     evicted.write_text("0\n")
@@ -126,13 +127,16 @@ def serve(monkeypatch, tmp_path):
         monkeypatch.setitem(sys.modules, srt + "arg_groups.overrides", view)
         monkeypatch.setenv(plugin.RECORD_ENV, json.dumps(told | {"hold": hold}))
         hooks = record.Recorder().hooks()
-        ingest, run_batch, forward, prepared = hooks.values()
+        ingest, run_batch, forward, prepared, replay = hooks.values()
 
         def launch(worker, batch):
-            if not batch.graph:
+            if batch.graph:
+                tick(0.25)
+                replay(lambda backend: None, None)
+            else:
                 prepared(lambda backend: tick(1), None)
             device.run(0.020, batch.evicted_ms)
-            tick(1 if batch.graph else 5)
+            tick(0.75 if batch.graph else 5)
             device.blocked += 0 if batch.graph else 0.002
 
         def launch_and_copy(scheduler, batch):
@@ -200,6 +204,8 @@ def test_a_recorded_serve_reads_back_pass_by_pass(serve, overlap):
     assert ms(steps, "E") == dict.fromkeys([*free, 5, 11], 3)
     assert ms(steps, "W_launch") == dict.fromkeys(free, 2) | {3: 5}
     assert ms(steps, "W_post") == dict.fromkeys(free, 3)
+    idle = {6: 0.25} if overlap else dict.fromkeys(free, 0.25) | {3: 1}
+    assert ms(steps, "W_graph") == idle
     if not overlap:  # the spans and the wait are the whole pass
         for s, after in itertools.pairwise(steps[6:10]):
             whole = s["E"] + s["W_launch"] + s["arrived"] - s["launch_end"]

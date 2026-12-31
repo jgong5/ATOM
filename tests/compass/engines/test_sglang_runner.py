@@ -1458,6 +1458,58 @@ def test_sglang_stores_the_stand_in_logprob_of_a_request_decoding_in_a_prefill(t
     assert req.logprob.output_token_logprobs_idx == [0]
 
 
+def _scheduler(worker, batches):
+    """A stand-in for SGLang's scheduler that its loops run `batches` on, then stop."""
+    s, batches = mock.MagicMock(gracefully_exit=False, last_batch=None), iter(batches)
+    s.pause_state.paused = False
+    s.should_process_last_batch_early.return_value = False
+    for polls in ("continuous_input", "transfer_wait", "hicache_wait"):
+        getattr(s, f"_is_{polls}_polling_enabled").return_value = False
+    s.ngram_embedding_manager.prepare_for_forward = lambda batch, chunked_req: batch
+
+    def plan(**kwargs):
+        s.gracefully_exit = (batch := next(batches, None)) is None and not s.last_batch
+        return NS(running_batch=None, batch_to_run=batch)
+
+    s.get_next_batch_to_run = s.get_next_disagg_prefill_batch_to_run = plan
+    s.get_next_disagg_decode_batch_to_run = plan
+    return s
+
+
+@pytest.mark.parametrize(
+    "loop, reads",
+    [
+        # The second queues behind the first and ends 0.5 after it, the third starts idle.
+        ("overlap", [1.3125 + 0.0625, 1.8125 + 0.0625, 3.1875 + 0.0625]),
+        ("normal", [1.3125 + 0.0625, 2.1875 + 0.0625, 3.5625 + 0.0625]),
+    ],
+)
+def test_sglangs_loops_start_a_step_on_an_idle_card_as_its_graph_launches(
+    monkeypatch, loop, reads
+):
+    scheduler = pytest.importorskip(M + "scheduler").Scheduler
+    from compass.engines.sglang import runner
+
+    graph = HOST["graph_decode"] | {"W_graph": [0, 0, 1 / 32]}  # 0.0625 of two rows
+    monkeypatch.setitem(HOST, "graph_decode", graph)
+    base = runner.tp_worker.TpModelWorker
+    monkeypatch.setattr(base, "__init__", lambda self, **told: vars(self).update(told))
+    monkeypatch.setattr(runner.Worker, "model_runner", None, raising=False)
+    worker = _priced_by_laws(runner, 0.0, loop == "overlap", 1.0, 0.5, 1.0)
+    decode, log = _decode(2), []
+    decode.copy = lambda: decode
+    s = _scheduler(worker, [decode, decode, None, decode])
+    s.run_batch = worker.forward_batch_generation
+
+    def process_batch_result(batch, result):
+        result.end.synchronize()
+        log.append(worker.model_runner.rt.now)
+
+    s.process_batch_result = process_batch_result
+    getattr(scheduler, f"event_loop_{loop}")(s)
+    assert log == reads
+
+
 @pytest.mark.parametrize("loop", ["", "_disagg_prefill", "_disagg_decode"])
 def test_sglangs_overlap_loop_reads_each_result_at_its_steps_end(loop):
     scheduler = pytest.importorskip(M + "scheduler").Scheduler
@@ -1468,19 +1520,7 @@ def test_sglangs_overlap_loop_reads_each_result_at_its_steps_end(loop):
     worker.enable_overlap = True
     backend = NS(price=lambda view: NS(seconds=1.0))
     worker._model_runner = NS(rt=rt, backend=backend, graphs=(), compiled={}, pads=True)
-    s = mock.MagicMock(gracefully_exit=False, last_batch=None)
-    s.pause_state.paused = False
-    s.should_process_last_batch_early.return_value = False
-    for polls in ("continuous_input", "transfer_wait", "hicache_wait"):
-        getattr(s, f"_is_{polls}_polling_enabled").return_value = False
-    s.ngram_embedding_manager.prepare_for_forward = lambda batch, chunked_req: batch
-    batches = iter([["a"], ["b"], ["c"], None])
-
-    def plan(**kwargs):
-        return NS(running_batch=None, batch_to_run=next(batches))
-
-    s.get_next_batch_to_run = s.get_next_disagg_prefill_batch_to_run = plan
-    s.get_next_disagg_decode_batch_to_run = plan
+    s = _scheduler(worker, [["a"], ["b"], ["c"]])
 
     def run_batch(batch):
         rt.now += next(host)
@@ -1490,7 +1530,6 @@ def test_sglangs_overlap_loop_reads_each_result_at_its_steps_end(loop):
     def process_batch_result(batch, copy_done):
         copy_done.synchronize()
         log.append(("read", *batch, rt.now))
-        s.gracefully_exit = batch == ["c"]
 
     s.run_batch, s.process_batch_result = run_batch, process_batch_result
     getattr(scheduler, "event_loop_overlap" + loop)(s)
