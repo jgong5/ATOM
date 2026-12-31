@@ -3,8 +3,8 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """sglang_laws.sh's parts in Python, and mvp_serve.sh's closed loops:
 
-loops ADDRESS MODEL SEED OUT: sends the server at ADDRESS closed loops of 1, 8 and 32
-    streams, on a simulated run's clock where ATOM_COMPASS_RUN names one
+loops ADDRESS MODEL SEED OUT ENGINE: sends the server of ENGINE at ADDRESS the loads of
+    `_asked`, on a simulated run's clock where ATOM_COMPASS_RUN names one
 drive ADDRESS MODEL SEED LOG: sends the server at ADDRESS the recording's load
 ones LAWS RECORD...: the step law's errors on the prompt steps of the RECORDs whose
     requests all have one new token, apart from the others'
@@ -28,6 +28,7 @@ import threading
 import time
 from bisect import bisect_right
 from collections import defaultdict
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from itertools import accumulate
@@ -37,6 +38,12 @@ from statistics import median, quantiles
 
 #: `loops`' requests a stream, at each number of streams, and a prompt's tokens.
 LOOPS, PROMPT = {1: 12, 8: 8, 32: 4}, 1000
+#: The loop of unequal contexts: its streams and requests a stream. A request has NEW
+#: tokens of its own and ANSWERS' to answer. Each of TEXTS cached texts, evenly spread over
+#: TEXT tokens in the logarithm, comes before those of LONGS requests, at drawn places.
+#: PAST: the tokens of vLLM's one prompt behind the loop, past 131,072.
+UNEQUAL, NEW, ANSWERS = (16, 16), (200, 3000), (128, 384)
+TEXTS, TEXT, LONGS, PAST = 8, (12000, 72000), 4, 140000
 #: Seconds a loop's first request leaves before the rest. A real server's first prompt
 #: batch takes one request or two of an equal start, by a race on its host.
 EARLY = 0.01
@@ -73,7 +80,31 @@ def _post(address: str, path: str, body: bytes, headers: dict | None = None):
     return connection
 
 
-def loops(address: str, model: str, seed: str, out: str) -> None:
+def _asked(engine: str, seed: str) -> Iterator[tuple]:
+    """Each load of `loops`: its number of streams, whether a comparison grades it, and
+    each stream's prompts with the tokens each is to answer."""
+
+    def draw(rng: random.Random, tokens: int) -> list[int]:
+        return [rng.randrange(1000, 100000) for _ in range(tokens)]
+
+    for width, count in LOOPS.items() if engine == "sglang" else ():
+        # The draw of the loops SGLang was first timed on, so both ask the same.
+        rng = random.Random(f"{seed}/{width}:{count}:64:192:{PROMPT}")
+        asks = [(draw(rng, PROMPT), rng.randint(64, 192)) for _ in range(width * count)]
+        yield width, True, [asks[i : i + count] for i in range(0, len(asks), count)]
+    rng, (width, count), (low, high) = random.Random(f"{seed}/unequal"), UNEQUAL, TEXT
+    sizes = (low * (high / low) ** (i / (TEXTS - 1)) for i in range(TEXTS))
+    texts = [draw(rng, round(size)) for size in sizes]
+    starts = texts * LONGS + [[]] * (width * count - TEXTS * LONGS)
+    rng.shuffle(starts)
+    asks = [(s + draw(rng, _spread(rng, *NEW)), rng.randint(*ANSWERS)) for s in starts]
+    yield "1 text", False, [[(text, 2) for text in texts]]
+    yield f"{width} unequal", True, [asks[i::width] for i in range(width)]
+    if engine == "vllm":
+        yield "1 past", False, [[(draw(rng, PAST), 64)]]
+
+
+def loops(address: str, model: str, seed: str, out: str, engine: str) -> None:
     run, began = os.environ.get("ATOM_COMPASS_RUN"), time.time() - time.perf_counter()
     events: queue.SimpleQueue = queue.SimpleQueue()
     if run:
@@ -103,7 +134,7 @@ def loops(address: str, model: str, seed: str, out: str) -> None:
                 if run and line.startswith(b": compass"):
                     at, seq = sse_stamp(line.decode().strip())
                 if line.startswith(b"data: "):
-                    if b'"error":' in line:
+                    if b'"error":' in line or b'"finish_reason":"abort"' in line:
                         raise ValueError(line.decode())
                     ended = line.strip() == b"data: [DONE]"
                     events.put((seq, stream, at if run else now(), ended))
@@ -147,10 +178,6 @@ def loops(address: str, model: str, seed: str, out: str) -> None:
             raise event
         return event
 
-    def ask(rng: random.Random) -> tuple[list[int], int]:
-        prompt = [rng.randrange(1000, 100000) for _ in range(PROMPT)]
-        return prompt, rng.randint(64, 192)
-
     def wait(seconds: float) -> None:
         if not run:
             return time.sleep(seconds)
@@ -159,13 +186,10 @@ def loops(address: str, model: str, seed: str, out: str) -> None:
             clock.next_event(until)
 
     early: list[tuple] = []
-    with open(out, "w") as sink:
-        for width, count in LOOPS.items():
-            # The draw of the loops SGLang was first timed on, so both ask the same.
-            rng = random.Random(f"{seed}/{width}:{count}:64:192:{PROMPT}")
-            todo = [[ask(rng) for _ in range(count)] for _ in range(width)]
+    with open(out, "w") as sink, open(f"{out}.apart", "w") as apart:
+        for width, graded, todo in _asked(engine, seed):
             wait(2)
-            live, firsts = {}, []
+            live, firsts, uneven = {}, [], []
             for stream, asks in enumerate(todo):
                 if stream == 1:
                     wait(EARLY)
@@ -175,21 +199,34 @@ def loops(address: str, model: str, seed: str, out: str) -> None:
                     told = live[stream]
                     if not ended:
                         if "first" not in told:
-                            told["first"] = at
+                            told |= {"first": at, "context": told["inputs"]}
                             firsts.append(at)
+                        else:  # a decode step, seen once: in its longest row's tokens
+                            told["context"] += 1
+                            rows = [r["context"] for r in live.values() if "first" in r]
+                            if told["context"] == max(rows):
+                                uneven.append(max(rows) * len(rows) / sum(rows))
                         told["last"] = at
                         continue
                     del live[stream]
                     told.pop("connection").close()
-                    first, last = told.pop("first"), told.pop("last")
+                    first, last, _ = map(told.pop, ("first", "last", "context"))
                     told |= {"ttft": first - told["from"], "decode": last - first}
                     told |= {"streams": width, "left": len(todo[stream])}
-                    sink.write(json.dumps({"stream": stream} | told) + "\n")
+                    line = json.dumps({"stream": stream} | told)
+                    print(line, file=sink if graded else apart)
                     if todo[stream]:
                         live[stream] = send(stream, *todo[stream].pop(0))
             # The next batch's first tokens come a prompt step later, over 0.1 s.
             batch = sum(at < min(firsts) + 0.02 for at in firsts)
             print(f"{width} streams: the first prompt batch held {batch}")
+            past = [
+                f"{sum(u > n for u in uneven) / len(uneven):.0%} past {n}"
+                for n in (2, 4)
+            ]
+            print(
+                f"  longest context over the mean, {len(uneven)} decodes: {', '.join(past)}"
+            )
     if run:
         while clock.next_event(math.inf) != math.inf:
             pass
@@ -436,9 +473,9 @@ def tokenizer(model: str, laws: str, at: str) -> None:
 
 
 def streams(file: str | Path) -> dict[str, dict]:
-    """`vllm_laws.turns` of each number of streams of `file`, which `loops` wrote."""
+    """`vllm_laws.turns` of each number of streams of `file`, which `loops` wrote, if it did."""
     found: dict[str, dict] = {}
-    for line in Path(file).read_text().splitlines():
+    for line in Path(file).read_text().splitlines() if Path(file).exists() else ():
         r = json.loads(line)
         key = r["stream"], -r["left"], r["inputs"], r["outputs"]
         told = {k: r[k] for k in ("from", "ttft", "decode")}
@@ -601,7 +638,6 @@ def split(sim: str, stamped: str, laws: str) -> None:
         def less(a: str, b: str, m: dict = m) -> list[float]:
             return [x - y for x, y in zip(m[a], m[b])]
 
-        neither = map(sum, zip(less("sim", "no wait"), less("itself", "real")))
         table = {
             "simulated": m["sim"],
             "stamped serve": m["real"],
@@ -610,7 +646,8 @@ def split(sim: str, stamped: str, laws: str) -> None:
             "    graph decodes on an idle card, in it": less("step law", "but idle"),
             "  the host law": less("host law", "step law"),
             "  the launch's wait, unpriced": less("no wait", "host law"),
-            "  neither": list(neither),
+            "  the replay itself": less("itself", "real"),
+            "  neither": less("sim", "no wait"),
         }
         print(f"\n{name}, {len(ran)} requests, {len(asked)} simulated")
         print(f"{'':<40}", *(f"{metric:>16}" for metric in GRADED))

@@ -1027,8 +1027,9 @@ and shuffled rows keep most of the gain, since where n divides `k` the slot is n
 - vLLM's two prompt vectors share one `k`, since neither has 100 steps in each load. Alone they
   disagree: prompt-only steps read 7.8% at 1 and 13.4% at 16, mixed ones 94.5% and 51.5%.
 - With under two loads of 100 steps, `k` is 1, a plain sum that claims no order, and the law
-  says so. That is vLLM's case today, prompts and decodes, until #6588's loads decide both.
-  #6203's two loads decide SGLang's decodes: 16, at a held-out p90 of 3.3%.
+  says so. #6203's two loads decide SGLang's decodes: 16, at a held-out p90 of 3.3%.
+- *Revised (2026-12-31, #6588):* #6588's two loads decide vLLM's: 8 for decodes, at a held-out p90
+  of 3.4% against 13.0% at 1, and 16 for prompts, at 21.4% against 86.3%.
 
 **SGLang's prompts take no `k`.** They take plain sums, and the law says why. A step of one
 prompt weighs the same at any `k`, while one of uneven rows weighs more at 2 than at 1. One
@@ -1052,11 +1053,15 @@ timed alone at every row count, since their time jumps with it: 7,000 rows take 
 **What was split and no longer is.** vLLM's decodes at 5 rows, where its small product kernel
 ends: within a point held out (3.2% split, 4.2% not), and the products hold that change. Also
 its steps at 131,072 tokens of context, where it leaves its paged attention kernel: the hull
-marks a step past the recorded contexts, 84,021 at most today, as `EXTRAPOLATED`.
+marks a step past the recorded contexts as `EXTRAPOLATED`.
+*Revised (2026-12-31, #6588):* past 131,072 tokens a one-request decode takes 501 ms and is priced
+at 19, for no recording holds such a step
+([#6877](https://github.com/jgong5/ATOM/issues/6877)).
 
 **Recordings.** Rows, longest context, mean context and a long row's place vary apart, and
 prompts of unequal length share a step; else the columns take each other's cost. SGLang has
-two such loads, #6203's. vLLM has one, #6315's, so its `k` is 1 until #6588 records a second.
+two such loads, #6203's, and vLLM two, #6588's. #6315's is left out: that start of the server ran its
+one-request decodes 0.8 to 1.0 ms slower than either (#6768).
 `fit` refuses #5988's and #6092's first together: they come from two cards and two KV cache
 settings.
 
@@ -1072,24 +1077,32 @@ said. vLLM's are #6092's second load and an earlier recording of #5988's.
 | vLLM prompt steps | 20.1% at p90 on #6092's, 15.0% on #5988's; the slowest tenth, 20 steps of #5988's, 14.6%. Held out of the fit, 43.5% |
 | vLLM steps with two or three unequal prompts | #5988's: 71.3 s priced 49% low, 11.0 s 29% low. #6092's: 0.07 s, 35% low |
 | vLLM prompts of a few tokens, 2 to 8 rows, both loads | 8 of 14 are 20 to 63% dear, the rest within 11% |
+| vLLM decodes of 9 to 16 rows on #6588's real serve, by longest context | 32,000 to 48,000 tokens 14.1% low, to 64,000 21.3%, past it 28.7%; every other decode +0.5% |
+| vLLM prompts on that serve | up to 512 new tokens 16.8% high, longer 3.4%; one step of 15 prompts, 24.2 s, 68.5% low |
 
 On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 
 | Serve | TTFT p90 | TPOT p90 | Tokens/s |
 |---|---|---|---|
 | vLLM, #5988's conversation | +0.3% | +0.8% | −1.1% |
+| vLLM, #6588's conversation | +2.6%, +2.6%, +2.7% | +4.5%, +2.1%, +3.6% | −3.0%, −2.4%, −2.6% |
+| vLLM, 16 unequal streams | +9.3%, +9.3%, +9.4% | +0.9% each | +5.5%, +5.5%, +5.6% |
 | SGLang, the conversation | +1.4% each | −1.4%, −1.1%, −1.2% | +0.8%, +0.5%, +0.6% |
 | SGLang, 1 stream | −1.1%, −1.3%, −1.5% | −1.0%, −0.8%, −0.8% | +1.0%, +0.9%, +1.0% |
 | SGLang, 8 streams | −1.0%, −1.1%, −1.1% | −1.8%, −1.7%, −1.8% | +1.9%, +1.8%, +1.9% |
 | SGLang, 32 streams | −1.4% each | −1.2% each | +1.4%, +1.4%, +1.5% |
+| SGLang, 16 unequal streams | +1.1%, +0.8%, +0.8% | +1.0% each | +0.2%, +0.2%, +0.3% |
 
 - *Revised (2026-12-31, #6203):* SGLang's rows are three valid serves against one simulated run,
   under laws fitted once on two loads with every step kept, prompts on plain sums. All meet the
   10% bar. With `slot(2)` for prompts the conversation's TTFT p90 was 11.1% low, a miss.
-- vLLM's TPOT p90 tests no decode law: every decode there has one row, whose end the host law
-  sets. Its laws are fitted on a recording that holds that conversation.
-- No serve has uneven contexts in a batch or a context past 131,072 tokens, so `slot(k)`
-  and the dropped split are untried until [#6588](https://github.com/jgong5/ATOM/issues/6588).
+- *Revised (2026-12-31, #6588):* #6588's rows are three valid serves of each engine, all inside the
+  bar; one more vLLM serve was void. vLLM's laws were fitted once, on two loads that hold neither
+  graded load; #6203's were not fitted again.
+- vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
+  sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
+  mean, 80% past 4. On vLLM the totals hold while the decodes with the longest contexts are priced
+  low, so `slot(k)` is not yet that engine's whole shape (#6626).
 
 *Rejected:* plain sums alone, which meet the bar on the serves these do (read with #6481's double
 fit), but with even a vector a graph size are 13.7% off at p90 on SGLang's very uneven decodes, and
@@ -2046,9 +2059,9 @@ SGLang's `fake` ends every transfer at once and carries no metadata.
   opening check settles the first and can stop the task.
 - **D134: SGLang's held steps.** #6149 and #6164 held prompt steps and graph replays. A mixed
   batch and a prompt behind a cached prefix are not tried, and S3 opens with them.
-- **D134: `slot(k)` off the recorded steps.** No real serve has batched uneven contexts. The law
-  could miss there though its held-out steps hold. #6588 decides it. Every law is one model's, on
-  one card model with PTL disabled.
+- **D134: `slot(k)` off the recorded steps.** #6588's serves of uneven contexts meet the bar, but
+  vLLM's decodes with a longest context past 32,000 tokens read 14 to 29% low. A load of longer
+  such batches could miss. Every law is one model's, on one card model with PTL disabled.
 - **D132: `build_arch` for ATOM on H100.** A8 checks `roofline_nogpu.sh --device h100`,
   and A4 defines that script as ATOM's. Pricing ATOM's module list on a device ATOM does
   not run on reads A8 as a test of the device schema, which is what A8's text checks.
