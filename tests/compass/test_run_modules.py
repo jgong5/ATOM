@@ -356,6 +356,24 @@ def test_a_shared_expert_run_apart_is_summed_in_one_launch_where_no_kernel_takes
     assert ran == [f"@ {one}"] * sums + [f"taken {one}"] * taken
 
 
+def test_compressed_tensors_fp8_experts_run_on_fp8_activations():
+    fp8 = {"num_bits": 8, "type": "float", "symmetric": True}
+    fmts = {
+        "weights": {**fp8, "strategy": "channel", "dynamic": False},
+        "input_activations": {**fp8, "strategy": "token", "dynamic": True},
+    }
+    quant = {"quant_method": "compressed-tensors", "format": "float-quantized"}
+    quant["config_groups"] = {"group_0": {**fmts, "targets": ["Linear"]}}
+    walked = mla._build("tp4", {**GLM4, "quantization_config": quant})
+    assert not [m.name for m in walked if m.kind == "unclassified"]
+    # A quarter of each expert's 2048 on a rank, gate, up and down, and an fp32 scale
+    # a row of each; the shared one is fused beside the 256 routed.
+    held = 3 * 512 * 7168 + 4 * (2 * 512 + 7168)
+    moe = (256, 256, 8, 512, 7168, 4, 1, 0, held, 1)
+    found = [(m.dims, m.fmt, m.act) for m in walked if m.kind == "moe"]
+    assert found == [(moe, "fp8", "fp8")] * 2
+
+
 #: Every norm that moves a residual, and how many bf16 values of it.
 RESIDUALS = """
 import sys

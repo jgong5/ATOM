@@ -464,7 +464,9 @@ DENSE_MHA = tuple(
 #: lower bound.
 SPARSE_MHA = OPS + "attention_mha.SparseMHAPagedAttentionImpl"
 SPARSE_CACHES = {"bf16": "bf16", "fp8": "fp8", "fp4": "fp4", "nvfp4": "fp4"}
-FP8_MOE = OPS + "moe.Fp8MoEMethod"
+FP8_MOE = tuple(
+    OPS + "moe." + n for n in ("Fp8MoEMethod", "CompressedTensorsFp8MoEMethod")
+)
 NORMS = tuple(
     OPS + "layernorm." + n
     for n in ("RMSNorm", "GemmaRMSNorm", "RMSNormGated", "LayerNorm")
@@ -2819,7 +2821,7 @@ def _moe(module, name, parent):
     Its Triton experts under expert parallelism, and its fused SiLU ones
     without, run fp8 or, under `ATOM_USE_TRITON_MOE_A4W4`, fp4 ones; its other
     Triton experts run `act_quant`'s. aiter's run fp8 ones when the method
-    asks for them or is the FP8 method, and otherwise `act_quant`'s, or the
+    asks for them or is an FP8 method, and otherwise `act_quant`'s, or the
     weights' format when it has a quant type: the kernel quantizes them to it.
     The unquantized method's experts read its weights' format.
     A method that picks its experts by phase (`ATOM_USE_TRITON_MOE_DECODE`) is
@@ -2861,7 +2863,7 @@ def _moe(module, name, parent):
     elif tp:
         a4w4 = envs.ATOM_USE_TRITON_MOE_A4W4 or act == "fp4"
         act = ("fp4" if a4w4 else "fp8") if module.use_fused_silu_gugu else act
-    elif getattr(method, "fp8_activations", False) or _is(method, FP8_MOE):
+    elif getattr(method, "fp8_activations", False) or _is(method, *FP8_MOE):
         act = "fp8"
     elif getattr(getattr(method, "quant_type", None), "value", 0):
         act = act and fmt
