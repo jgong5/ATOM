@@ -8,6 +8,7 @@ import importlib.util
 import json
 import re
 import sys
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -503,19 +504,28 @@ def test_split_replays_a_serve_by_the_laws_as_a_worker_charges_them(
     _record(tmp_path / "record")
     (tmp_path / "host.json").write_text(json.dumps({"laws": HOST}))
     D = 5e-3  # past a launch, so that the second step waits for the first
-    monkeypatch.setattr(split, "_law", lambda laws: lambda step: D)
-    first = split._steps(tmp_path / "record")[0]
-    steps = [first, first | {"now": first["launch_end"]}]
-    split._priced(steps, tmp_path)
+    monkeypatch.setattr(split, "_law", lambda laws: lambda step: step["D"])
+    first, *others = split._steps(tmp_path / "record")
+    alone = [s for s in others if "W_graph" in s and not s["graph_rows"]]
+    steps = [first | {"D": D}, first | {"D": D, "now": first["launch_end"]}]
+    # Two prompt steps on an idle card, past their launch: the law prices one of them.
+    refused = {"D": None, "took": (0.1, alone[1]["W_graph"])}
+    steps += [alone[0] | {"D": 0.1}, alone[1] | refused]
+    assert split._priced(steps, tmp_path) == 1
     rows = len(first["requests"])
     s = serve_laws.seconds(HOST, "graph_decode", rows, rows)
     handed, returned, end = [], first["now"], float("-inf")
-    for _ in steps:
+    for _ in range(2):
         read = returned + s["E"]
         idle = end < read
         returned, end = serve_laws.charge(read, s["W_launch"], D, end, s["W_graph"])
         handed.append(end + s["W_post"])
     assert not idle
+    for before, step in pairwise(steps[1:]):
+        tokens = sum(r.query_tokens for r in step["requests"])
+        s = serve_laws.seconds(HOST, "prefill", tokens, len(step["requests"]))
+        pause = step["now"] - before["handed"]
+        handed.append(handed[-1] + pause + s["E"] + s["W_graph"] + 0.1 + s["W_post"])
     replayed = split._replay(steps, lambda s: s["D"], lambda s: s["law"])
     assert replayed == pytest.approx(handed, rel=1e-12)
 
@@ -530,6 +540,34 @@ def test_split_starts_an_eager_step_on_an_idle_card_after_its_wait(
         wait = 0 if s["graph_rows"] else s["W_graph"]
         want = s["launched"] + wait, s["arrived"], s["elapsed_s"], wait
         assert (s["started"], s["end"], *s["took"]) == pytest.approx(want, rel=1e-9)
+
+
+def test_split_finds_the_card_idle_only_where_the_worker_did(
+    sgl, split, tmp_path  # noqa: F811
+):
+    _record(out := tmp_path / "record")
+    ends, lines = 100.0, []
+    for i in range(6):  # each launched 10 us before the one before ends, or after it
+        exposed = i % 3 == 0
+        launched = ends + (1e-4 if exposed else -1e-5)
+        ends = max(launched, ends) + 1e-3
+        line = {"step": i, "now": launched, "arrived": ends, "handed": ends}
+        line |= {"launched": launched, "launch_end": launched + 5e-4}
+        line |= {"elapsed_s": 1e-3 - 2e-5, "exposed": exposed}  # 20 us are missed
+        line |= {"kind": "free", "graph_s": 1e-4, "graph_rows": 4 if i else None}
+        lines.append(line)
+    for file in out.glob("*-dp0*.jsonl"):
+        head, first = file.read_text().splitlines()[:2]
+        ran = [json.dumps(json.loads(first) | line) for line in lines]
+        file.write_text("\n".join([head, *ran, ""]))
+    steps = split._steps(out)
+    assert [s["step"] for s in steps if s["before"] < s["launched"]] == [0, 3]
+    for last, step in pairwise(steps):
+        end = last["started"] + last["elapsed_s"]  # what no launch says is late
+        end = end if step["step"] == 3 else last["arrived"]
+        wait = 0 if last["graph_rows"] else last["W_graph"]
+        want = end, end, (end - last["started"], wait)
+        assert (step["before"], last["end"], last["took"]) == want
 
 
 @pytest.mark.parametrize("field", ["dtype", "host_cpu"])  # of both keys, of the host's
