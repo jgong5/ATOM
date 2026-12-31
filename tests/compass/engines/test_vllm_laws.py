@@ -266,6 +266,9 @@ def test_the_worker_refuses_laws_it_would_not_charge(
     both["step_roofline"] = None
     with pytest.raises(ValueError, match=message):
         init_device(run=both | run)
+    # A pair's worker takes its side's laws, and this one is of no side.
+    with pytest.raises(ValueError, match="^step_linear: side None"):
+        init_device(run=both | {"step_linear": [both["step_linear"]]})
     # The laws' keys state the variables a roofline run is refused for.
     assert init_device(run=both, env={"VLLM_BATCH_INVARIANT": "1"}) == ["gloo"]
 

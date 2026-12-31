@@ -396,6 +396,20 @@ def test_a_side_with_no_laws_of_its_own_is_refused_by_name(monkeypatch, side, ro
             kv.pick_laws(_run(**{law: listed}))
 
 
+def test_an_engine_core_takes_its_sides_laws(monkeypatch):
+    core, made = NS(name="EngineCore"), []
+    process = NS(parent_process=lambda: 1, current_process=lambda: core)
+    monkeypatch.setenv(kv.SIDE, "D")
+    monkeypatch.setattr(plugin, "multiprocessing", process)
+    monkeypatch.setattr(plugin.hooks, "install", lambda modules: None)
+    monkeypatch.setattr(kv, "install", lambda: None)
+    monkeypatch.setattr(runfile, "spec", lambda: _run(**_laws(*kv.ROLES)))
+    monkeypatch.setattr(plugin, "_engine", lambda run, lp: made.append((run, lp)))
+    plugin.general()
+    [(run, lp)] = made
+    assert (run["host"]["of"], lp) == ("host kv_consumer", LpId("engine-D"))
+
+
 @pytest.mark.parametrize(
     "run, match",
     [
