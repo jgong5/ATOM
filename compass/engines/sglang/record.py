@@ -17,7 +17,10 @@ kind of step (`laws.KINDS`).
 Eager steps go in fours, as vLLM's do (`serve_record.KINDS`): a long kernel, queued once
 the attention's metadata is made, holds the first's kernels until all are launched, and
 that step gives its device seconds. A step that replays a graph is not held: it launches
-in 1 to 2 ms, and its own events time it. `--stamps` holds no step.
+in 1 to 2 ms, and its own events time it. `--stamps` holds no step. What a queued step
+waits on the device behind the one before it is its ``gap_s``. The recorder's own part of
+that and of the step, ``recorder_s``, is timed at the start: an event's to the second one
+after it, with nothing between.
 
 The API server stamps each chat or completion request it takes in (`Intake`) into `D`'s
 `INTAKE_RECORD`, by which `fit` states the host law's ``http_intake`` term.
@@ -109,16 +112,21 @@ class Recorder:
             runner = scheduler.model_worker.model_runner
             self.graphs, _ = get_batch_sizes_to_capture(runner)
         self.kfd = node.KFD / "proc" / node.kfd_pid()
-        self.blocked, self.hold, hold_s = serve_record._blocked(), None, None
-        if told["hold"]:
-            group = ranks.tp_group.device_group if ranks.tp_size > 1 else None
-            self.hold, hold_s = serve_record._size(self.kfd, group)
+        self.blocked = serve_record._blocked()
+        group = ranks.tp_group.device_group if ranks.tp_size > 1 else None
+        hold, hold_s = serve_record._size(self.kfd, group)
+        hold()  # until all of these are queued
+        events = [_event() for _ in range(201)]
+        events[-1].synchronize()
+        apart = (a.elapsed_time(b) for a, b in zip(events, events[2:]))
+        self.hold, self.ended = hold if told["hold"] else None, None
         settings = {name: getattr(resolved, name) for name in sorted(laws.RECORDED)}
         allowed, self.out = serve_record._allowed(), []
         head = {
             "keys": keys,
             "settings": settings,
-            "hold_s": hold_s,
+            "hold_s": hold_s if told["hold"] else None,
+            "recorder_s": statistics.median(apart) / 1e3,
             "allowed": allowed,
         }
         files = (f"worker-dp{dp}-{self.tp}", head), (f"engine-dp{dp}", allowed)
@@ -167,7 +175,9 @@ class Recorder:
         step.engine["logprobs"] = view.logprobs is not None
         step.engine["graph_rows"] = view.graph_rows
         step.row["evicted_s"] = -_evicted_s(self.kfd)
-        self.stream, step.start = torch.cuda.current_stream(), _event()
+        self.stream = torch.cuda.current_stream()
+        if view.graph_rows is not None:  # an eager one starts once it is `prepared`
+            step.start = _event()
         self.blocked_before = _blocked_s(self.blocked)
         step.row["read_s"] = time.monotonic() - launched
         return orig(worker, batch, *args, **kwargs)
@@ -250,6 +260,11 @@ class Recorder:
                     return
                 step.row["elapsed_s"] = step.start.elapsed_time(step.end) / 1e3
                 step.row["evicted_s"] += _evicted_s(self.kfd)
+                if self.ended and not (
+                    step.row["exposed"] or step.row["kind"] == "held"
+                ):
+                    step.row["gap_s"] = self.ended.elapsed_time(step.start) / 1e3
+                self.ended = step.end
             self.steps.popleft()
             for file, line in zip(self.out, (step.row, step.engine)):
                 file.write(json.dumps(line) + "\n")

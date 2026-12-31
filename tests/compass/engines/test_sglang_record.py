@@ -83,10 +83,12 @@ def test_both_keys_state_what_sizes_rccl_where_ranks_connect(monkeypatch):
 
 
 class Event:
-    def __init__(self, device):
-        self.device = device
+    def __init__(self, device, takes=0):
+        self.device, self.takes = device, takes
 
     def record(self):
+        if self.device.free > self.device.now:
+            self.device.free += self.takes
         self.at = max(self.device.now, self.device.free)
 
     def query(self):
@@ -115,7 +117,8 @@ def serve(monkeypatch, tmp_path):
     2 ms and what follows it 1, a launch 5 ms, 2 of them blocked, or 1 of a graph,
     0.25 of it before the replay, 0.1 of it blocked, and 0.25 in it, after 1 of the
     metadata, the copy's 1, and what follows the read 3. An event of the recorder's
-    takes 0.2."""
+    takes 0.2, and on a busy device `event_ms`. SGLang's own work on it ahead of a
+    step's start takes `between`, by the step's rows."""
     evicted = tmp_path / "kfd/proc/7/stats_1/evicted_ms"
     evicted.parent.mkdir(parents=True)
     evicted.write_text("0\n")
@@ -125,11 +128,13 @@ def serve(monkeypatch, tmp_path):
 
     def event(enable_timing):
         tick(0.2)
-        return Event(device)
+        return Event(device, device.event_s)
 
-    device.event = event
+    device.event, device.event_s = event, 0
     streams = NS(current_stream=lambda: 0, stream=contextlib.nullcontext)
-    monkeypatch.setattr(serve_record, "torch", device.torch())
+    faked, joined = device.torch(), []
+    faked.distributed = NS(all_reduce=lambda one, group: joined.append(group))
+    monkeypatch.setattr(serve_record, "torch", faked)
     monkeypatch.setattr(record, "torch", NS(cuda=streams))
     monkeypatch.setattr(record, "time", NS(monotonic=lambda: device.now))
     monkeypatch.setattr(node, "loaded", lambda: lambda: (int(device.blocked * 1e9), 0))
@@ -143,8 +148,19 @@ def serve(monkeypatch, tmp_path):
     def tick(ms):
         device.now += ms / 1e3
 
-    def run(batches, overlap=True, hold=True, tp=0, dp=None, **moved):
+    def run(
+        batches,
+        overlap=True,
+        hold=True,
+        tp=0,
+        dp=None,
+        event_ms=0,
+        between=(0,) * 6,
+        **moved,
+    ):
+        device.event_s = event_ms / 1e3
         ranks = NS(tp_rank=tp, dp_rank=dp, tp_size=moved.get("tp_size", 1))
+        ranks.tp_group = NS(device_group="tp" if ranks.tp_size > 1 else None)
         context = NS(get_parallel=lambda: ranks)
         monkeypatch.setitem(sys.modules, srt + "runtime_context", context)
         view = NS(resolved_view=lambda args: resolved(overlap=overlap, **moved))
@@ -165,6 +181,7 @@ def serve(monkeypatch, tmp_path):
             device.blocked += 0 if batch.graph else 0.002
 
         def launch_and_copy(scheduler, batch):
+            device.run(between[len(batch.seq_lens_cpu)] / 1e3)
             forward(launch, None, batch)
             tick(1)
             done = None
@@ -190,6 +207,7 @@ def serve(monkeypatch, tmp_path):
         (tmp_path / "node.json").write_text(json.dumps(ended))
         return serve_record.read(tmp_path)
 
+    run.joined = joined
     return run
 
 
@@ -249,6 +267,22 @@ def test_a_recorded_serve_reads_back_pass_by_pass(serve, overlap):
     assert lines[3] == "idle: 2 steps, 2 with host seconds, 0 with device seconds"
 
 
+def test_a_decodes_device_seconds_hold_the_gap_before_it_less_the_recorders_part(serve):
+    eager, graph, prompt = step(*[7] * 5), step(9, 9, 9), step(prompt=6)
+    late = step(9)  # by a gap that moves the mean of its kind and not the median
+    load = [prompt, graph, graph, *[eager] * 5, prompt, graph, late, None, graph, None]
+    between = (0.05, 0.3, 0, 0.02, 0, 0.05)
+    steps = serve(load, event_ms=0.005, between=between)["steps"]
+    # A prompt step has its own events' time alone, as before.
+    timed = {0: 20.005, 1: 20.02, 2: 20.02, 4: 20.05, 8: 20.005, 9: 20.02, 10: 20.02}
+    assert ms(steps, "device_s") == timed
+    # The steps that waited: not 12, on an idle card, nor the two a long kernel held.
+    gaps = dict.fromkeys((3, 5, 6, 7), 0.055) | dict.fromkeys((1, 2, 9), 0.025)
+    assert ms(steps, "gap_s") == gaps | {10: 0.305}
+    # So a queued step's result is `device_s` and the recorder's 0.01 ms after the last's.
+    assert 1e3 * (steps[2]["arrived"] - steps[1]["arrived"]) == pytest.approx(20.03)
+
+
 def test_a_serve_with_stamps_alone_holds_no_step(serve):
     recorded = serve(LOAD, hold=False)
     assert recorded["settings"]["hold_s"] is None
@@ -260,6 +294,7 @@ def test_a_serve_with_stamps_alone_holds_no_step(serve):
 def test_each_rank_writes_its_own_file_and_the_first_the_passes(serve, tmp_path):
     with pytest.raises(ValueError, match="holds 1 of DP rank 0's 2 TP ranks' files"):
         serve(LOAD, hold=False, tp_size=2)
+    assert set(serve.joined) == {"tp"}  # their long kernels end together
     steps = serve(LOAD, hold=False, tp=1, tp_size=2)["steps"]
     assert [s["kind"] for s in steps].count("idle") == 2
     worker, engine = tmp_path / "worker-dp0-1.jsonl", tmp_path / "engine-dp0.jsonl"
