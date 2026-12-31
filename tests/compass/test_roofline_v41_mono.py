@@ -728,7 +728,7 @@ def test_ordinary_mono_splits_a_long_requests_index_keys_over_the_ranks():
     """At the layers that compress two tokens into an entry, where a share's tree has a
     level less or the step 16 rows. A token-parallel step's ranks split its rows."""
     walked, every = _walks("hi off")[0], {32769, 65536, 65537, 131072, 131073}
-    held = [m for m in walked if m.kind == "sparse_attention" and m.mono_dims[8:]]
+    held = [m for m in walked if m.mono_dims[10:] and any(m.mono_dims[10])]
     assert [m.layer for m in held] == [2, 8, 14]
     d, levels = held[0].mono_dims, {32769, 65536, 131073}
     for rows, split in (1, levels), (15, levels), (16, every), (47, every), (48, set()):
@@ -750,12 +750,14 @@ def test_ordinary_mono_splits_a_long_requests_index_keys_over_the_ranks():
     [
         # 16 rows split 100,000 keys, 12 alone do not: at each of three layers a rank
         # reads 67.2 MB less, 10.609 us of the bandwidth curve between 222.9 and 290.1.
-        (12, 1, 16, True, True, 1416.914 - 3 * 10.609),
-        (3, 4, 4, True, True, 1322.345),
-        # 33 rows split them, but 48 are divided over the ranks instead.
-        (33, 1, 48, True, False, 3063.724),
+        (12, 1, 16, True, 7 / 8, 1416.914 - 3 * 10.609),
+        (3, 4, 4, True, 7 / 8, 1322.345),
+        # 33 rows split them, but 48 are divided over the ranks instead: 6 requests' keys
+        # each, so of 3063.724 us of all 33's, a rank reads 172.8 MB less at each of three
+        # layers, 345.6 MB at layer 20 and 28.3 MB at each that scores 16,384 candidates.
+        (33, 1, 48, True, 27 / 33, 2912.821),
         # Mono has no kernel of 64 rows; the real rows are priced in one all the same.
-        (41, 1, 64, False, False, 3473.060),
+        (41, 1, 64, False, 0, 3473.060),
     ],
 )
 def test_a_graphs_pad_rows_count_where_its_index_keys_split(
@@ -765,15 +767,56 @@ def test_a_graphs_pad_rows_count_where_its_index_keys_split(
     walked = _walks("hi off")[0]
     step = _step(*[(query, 200000, True)] * rows)
     step = dataclasses.replace(step, graph_rows=graph)
-    held = next(m for m in walked if m.kind == "sparse_attention" and m.mono_dims[8:])
+    held = next(m for m in walked if m.mono_dims[10:])
     d = held.mono_dims
     whole, own = (
         _work(dataclasses.replace(held, dims=dims), step, 0, 0).bytes
         for dims in (d[:8], d)
     )
-    assert whole - own == split * rows * 100000 * 64 * 7 / 8
+    assert whole - own == pytest.approx(split * rows * 100000 * 64)
     cost = StepRooflineBackend(_machine(), walked, padded=padded).price(step)
     assert sum(t.seconds for t in cost.terms) * 1e6 == pytest.approx(us, abs=0.002)
+
+
+@pytest.mark.parametrize("name,key", [("hi off", 64), ("tp8", 128)])
+@pytest.mark.parametrize(
+    "queries,contexts,graph,held",
+    [
+        ((1,) * 40, (100000,) * 40, None, slice(5)),
+        ((6,) * 8, (100000,) * 8, None, slice(1)),
+        ((1,) * 33, (100000,) * 33, 40, slice(5)),  # the pads are the last ranks'
+        ((1,) * 33, (100000,) * 33, 48, slice(6)),
+        ((4,) * 10, (100000,) * 10, None, slice(2)),  # five rows, of two requests
+        ((5,) * 7 + (6,), (100000,) * 8, 8, slice(1)),  # each padded to six rows
+        ((1,) * 40, range(2000, 82000, 2000), None, slice(35, 40)),
+    ],
+)
+def test_a_token_parallel_decodes_rank_reads_the_index_keys_of_its_rows(
+    name, key, queries, contexts, graph, held
+):
+    """At every layer that selects, those over another's candidates too; the price is the
+    rank's that reads the most."""
+    step = _step(*[(q, c, True) for q, c in zip(queries, contexts)])
+    step, layers = dataclasses.replace(step, graph_rows=graph), []
+    for m in _walks(name)[0]:
+        if m.kind == "sparse_attention" and m.mono_dims[8:]:
+            layers.append(m.layer)
+            d, own = m.mono_dims, []
+            for dims in d[:8], d:
+                one = dataclasses.replace(m, dims=dims)
+                own.append(_work(one, step, sum(queries), sum(queries)).bytes)
+            keys = [min(c // d[3], d[7] or c) * key for c in contexts]
+            assert own[0] - own[1] == sum(keys) - sum(keys[held])
+    assert layers == [2, 8, 14, 20, 24, 28, 32, 36]
+
+
+def test_a_token_parallel_decodes_price_leaves_out_other_ranks_index_keys():
+    """Of 3372.080 us, 35 requests' keys of 64 bytes: 112 MB at each of layers 2, 8 and
+    14, 224 MB at layer 20 and 36.7 MB at each that scores 16,384 candidates."""
+    step = _step(*[(1, 100000, True)] * 40)
+    cost = StepRooflineBackend(_machine(), _walks("hi off")[0]).price(step)
+    target = sum(t.seconds for t in cost.terms) * 1e6
+    assert target == pytest.approx(3262.961, abs=0.001)
 
 
 def _ran(name: str, step, **run) -> tuple[dict, float]:
@@ -816,7 +859,8 @@ def test_the_hi_path_runs_a_verify_short_at_its_end_alone_whole(name, context, u
     "queries,bs,context,us",
     [
         # As on the graph of 48 rows, and as a graph's keys split by its pad rows too.
-        ((1,) * 33, 48, 1024, 2881.565),
+        # 2881.565 with every row's index keys, of which a rank's six rows read 6 in 33.
+        ((1,) * 33, 48, 1024, 2879.795),
         ((1,) * 12, 16, 200000, 1416.914 - 3 * 10.609),
         ((4,) * 3, 4, 200000, 1322.345),
         # 1555.734 at 15 rows, which split no keys: 16 read 22.4 MB less at each of three

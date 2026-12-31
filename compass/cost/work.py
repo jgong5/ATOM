@@ -34,8 +34,9 @@ import bisect
 import dataclasses
 import functools
 import re
+from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from itertools import cycle
+from itertools import count, cycle
 from math import comb, inf
 
 import numpy as np
@@ -312,9 +313,10 @@ class Module:
     most compressed entries the indexer scores, 0 for all, and the bytes an entry of
     the index lists it reads, then the ranks that share a request's scoring, and by the
     step's rows, pads too, the counts of its entries past which they start to, or
-    stop), `block_sparse_attention` (heads, KV heads, head dim, top-k blocks, block width, indexer heads and
-    head dim, no indexer heads where the layer reuses an earlier layer's
-    selection, then the indexer's context-parallel width where above 1),
+    stop, None where they share its rows), `block_sparse_attention` (heads, KV heads,
+    head dim, top-k blocks, block width, indexer heads and head dim, no indexer heads
+    where the layer reuses an earlier layer's selection, then the indexer's
+    context-parallel width where above 1),
     `latent_attention` (heads, KV heads, latent, rope: SGLang's latent kernels, on
     prefill and decode rows alike, then the no-rope and value widths where some of
     its prefills run over up-projected keys, then the heads aiter's fp8 prefill
@@ -1380,6 +1382,21 @@ def _index_scores(rows, ratio, heads, dim, fmt, cap=None) -> Work:
     return Work({fmt: 2 * heads * dim * scored}, entries * dim * ELEMENT_BYTES[fmt])
 
 
+def _held_rows(rows, share: int) -> list[list[RequestShape]]:
+    """`rows` as a token-parallel step's ranks hold them, `share` query rows each, in
+    order, a request on as many as the longest: one that straddles two ranks reads its
+    keys on both."""
+    ranks, most = defaultdict(list), max(r.query_tokens for r in rows)
+    for start, r in zip(count(0, most), rows):
+        end = start + r.query_tokens
+        for rank in range(start // share, (end - 1) // share + 1):
+            last = min(end, (rank + 1) * share)
+            own = last - max(start, rank * share)
+            own = RequestShape(own, r.context_tokens - end + last, r.decode)
+            ranks[rank].append(own)
+    return list(ranks.values())
+
+
 def _windowed_attention(m: Module, rows) -> Work:
     """Dense attention over a sliding `window`, as `PagedAttentionImpl` runs
     it: a query at position `p` attends the last `min(p, window)` keys, every
@@ -1415,7 +1432,8 @@ def _sparse_attention(m: Module, view: BatchView, tokens: int, share=1) -> Work:
     context's. V4.1's kernels read each key's id off the lists `_index_lists` prices. They
     share a request's scoring over `cp` ranks, or stop, past each entry count that
     `edges` holds for the step's rows, its pad rows too, a graph's even where `tokens`
-    leaves them out.
+    leaves them out. Where it holds None they share its rows instead, and the rank that
+    reads the most is the price.
 
     On a prefill split over `share` ranks, the mean rank's share of it: its
     queries are one in `share` of the step's, each over its request's whole
@@ -1435,11 +1453,17 @@ def _sparse_attention(m: Module, view: BatchView, tokens: int, share=1) -> Work:
         ran = max(ran, tokens)  # an eager step's pad rows
         # Priced without its pads, a step may replay a graph Mono has no kernel for.
         at = edges and edges[min(ran, len(edges)) - 1]
+        scorer = {"heads": index_heads, "dim": index_dim, "fmt": m.index, "cap": cap}
+        scores = functools.partial(_index_scores, ratio=ratio, **scorer)
+        scored = rows
+        if at is None:
+            held = _held_rows(rows, ran // cp if ran <= len(edges) else ran)
+            scored, at = max(held, key=lambda own: scores(own).bytes), ()
         for ranks in dict.fromkeys((1, cp)):
-            past = (bisect.bisect_left(at, r.context_tokens // ratio) for r in rows)
-            own = [r for r, n in zip(rows, past) if n % 2 == (ranks > 1)]
+            past = (bisect.bisect_left(at, r.context_tokens // ratio) for r in scored)
+            own = [r for r, n in zip(scored, past) if n % 2 == (ranks > 1)]
             if own:
-                part = _index_scores(own, ratio, index_heads, index_dim, m.index, cap)
+                part = scores(own)
                 flops = {f: n / ranks for f, n in part.flops_by_format.items()}
                 work += Work(flops, part.bytes / ranks)
     if size:

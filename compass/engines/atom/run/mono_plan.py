@@ -563,8 +563,8 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
             sharded = sliced and not m.draft
         part = next(part for start, part in V41_PARTS if name.startswith(start))
         shares = ()
-        if name == "attn" and d[8:] and d[5] and not d[7]:
-            shares = split(d[3])
+        if name == "attn" and d[8:] and d[5]:
+            shares = split(d[3], d[7])
         own = {
             "attn.index_lists": (0,),  # K1 writes none, and K2 reads none
             "attn": d[:8] + (shares and (0, plan.tp, shares)) if d[8:] else (),
@@ -659,27 +659,27 @@ def _v41_hi(tree, config, deploy, drafted, kernels) -> tuple:
     knobs = schedules.knobs(schedules.KV1, widths[0], tokens=hi_gate.MAX_CTX)
     steps = tuple((rows // hi_compose.REQ_ROWS, hi_compose.REQ_ROWS) for rows in widths)
 
-    def split(ratio):
-        return ((knobs["IDX_PCAP"] // ratio,),) * widths[-1]
+    def split(ratio, cap):
+        return () if cap else ((knobs["IDX_PCAP"] // ratio,),) * widths[-1]
 
     return draft, columns, split, steps
 
 
-def _v41_split(plan, ratio: int) -> tuple:
+def _v41_split(plan, ratio: int, cap: int) -> tuple:
     """By a step's rows, the counts of a request's index keys past which `plan`'s ranks
-    start to split them, or stop, at a layer of `ratio` (`dsa_indexer.plan.row_shares`);
-    none where they split none."""
+    start to split them, or stop, at a layer of `ratio` (`dsa_indexer.plan.row_shares`),
+    none at one that scores `cap` candidates; None where they split its rows instead
+    (`index_score._own_rows`); () where they split nothing."""
     from atom.mono.dsa_indexer import plan as index
 
-    if not index.splits(plan.tp, ratio):
-        return ()
     keys, edges = np.arange(plan.index_bound_max // ratio + 2), []
+    splits = not cap and index.splits(plan.tp, ratio)
     for s in range(1, plan.max_rows + 1):
         split = (keys > index.SPLIT_FROM) & index.split_gains(keys, plan.tp, s)
-        # A token-parallel step's ranks split its rows instead.
-        split &= plan.post_key(s).index_split
-        edges.append(tuple(np.flatnonzero(np.diff(split)).tolist()))
-    return tuple(edges) if any(edges) else ()
+        split &= splits and plan.post_key(s).index_split
+        cuts = tuple(np.flatnonzero(np.diff(split)).tolist())
+        edges.append(None if plan.tok_par(s) else cuts)
+    return tuple(edges) if any(e != () for e in edges) else ()
 
 
 def _v41_metadata(found: list, tree, config, layers: int = 0, rest=False) -> list:
