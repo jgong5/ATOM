@@ -312,9 +312,10 @@ class Module:
     most compressed entries the indexer scores, 0 for all, and the bytes an entry of
     the index lists it reads, then the ranks that share a request's scoring, and by the
     step's rows, pads too, the counts of its entries past which they start to, or
-    stop), `block_sparse_attention` (heads, KV heads, head dim, top-k blocks, block width, indexer heads and
-    head dim, no indexer heads where the layer reuses an earlier layer's
-    selection, then the indexer's context-parallel width where above 1),
+    stop, None where they share its rows), `block_sparse_attention` (heads, KV heads,
+    head dim, top-k blocks, block width, indexer heads and head dim, no indexer heads
+    where the layer reuses an earlier layer's selection, then the indexer's
+    context-parallel width where above 1),
     `latent_attention` (heads, KV heads, latent, rope: SGLang's latent kernels, on
     prefill and decode rows alike, then the no-rope and value widths where some of
     its prefills run over up-projected keys, then the heads aiter's fp8 prefill
@@ -342,8 +343,10 @@ class Module:
     tokens, or none: its floor alone, or V4.1's index lists: compression ratio, top k,
     window, bytes an entry on a prefill and on a decode), `copy` (as `launch`, of a slice
     of each token's row: one token's is contiguous, a view), `replay_launch` (as
-    `launch`, on an unsplit prefill), `pick_rows` (as `hc_mix`, only
-    where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
+    `launch`, on an unsplit prefill), `accept` (a verify's drafts, from the ids its head
+    picked), `sampler` (vocabulary, of each real row the LM head runs on), `pick_rows` (as
+    `hc_mix`, only where its `most` leaves rows out or repeats some), `pcp_gather` (bytes
+    a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
     the format its matrix products read activations in; `ranks` the group of the
@@ -403,8 +406,8 @@ class Module:
     does so on, or of a block drafter's pass, the narrowest first (`mono_plan`), None where
     none does, "" where they do not import, a norm's own kind where it launches alone on
     rows the kernel before it reduced, `steps` the decodes' (requests, tokens a
-    request), () for any whose requests run alike, `ANY` for any; `parts` the modules a
-    kernel runs;
+    request), one more with False where not beside a rank that prefills, () for any whose
+    requests run alike, `ANY` for any; `parts` the modules a kernel runs;
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
     `apart` what ATOM launches beside that kernel in place of its own launch, one with `mono`
     at the rows it names a launch for alone, () where not;
@@ -472,7 +475,7 @@ class Module:
     write: tuple[float, float] = (0, 0)
     kernels: int = 1
     mono: tuple[tuple[int, str], ...] = ()
-    steps: tuple[tuple[int, int], ...] = ()
+    steps: tuple[tuple[int, ...], ...] = ()
     parts: tuple[Module, ...] = ()
     again: tuple[int, ...] = ()
     apart: tuple[Module, ...] = ()
@@ -596,6 +599,13 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
         return None if fused else Work({}, 2 * rows * d[0])
     split = view.micro_batch_tokens is not None
+    if m.kind == "accept":
+        # A row: the head's id and the index of the draft's read, the id kept written.
+        rows = sum_tokens(view.decode)
+        return Work({}, 16 * rows) if rows > len(view.decode) else None
+    if m.kind == "sampler":
+        rows = min(sampled, len(view.prefill) + sum_tokens(view.decode))
+        return Work({}, rows * (d[0] * act + 4))
     if m.kind == "replay_launch" and (view.decode or split):
         return None  # steps ATOM replays no decoder on
     if m.kind == "launch" and len(d) == 5:
@@ -1380,6 +1390,21 @@ def _index_scores(rows, ratio, heads, dim, fmt, cap=None) -> Work:
     return Work({fmt: 2 * heads * dim * scored}, entries * dim * ELEMENT_BYTES[fmt])
 
 
+def _held_rows(rows, share: int) -> list[list[RequestShape]]:
+    """`rows` as a token-parallel step's ranks hold them, `share` query rows each, in
+    order, a request on as many as the longest: one that straddles two ranks reads its
+    keys on both."""
+    ranks, most = {}, max(r.query_tokens for r in rows)
+    for n, r in enumerate(rows):
+        start, end = n * most, n * most + r.query_tokens
+        for rank in range(start // share, (end - 1) // share + 1):
+            last = min(end, (rank + 1) * share)
+            own = last - max(start, rank * share)
+            own = RequestShape(own, r.context_tokens - end + last, r.decode)
+            ranks.setdefault(rank, []).append(own)
+    return list(ranks.values())
+
+
 def _windowed_attention(m: Module, rows) -> Work:
     """Dense attention over a sliding `window`, as `PagedAttentionImpl` runs
     it: a query at position `p` attends the last `min(p, window)` keys, every
@@ -1415,7 +1440,8 @@ def _sparse_attention(m: Module, view: BatchView, tokens: int, share=1) -> Work:
     context's. V4.1's kernels read each key's id off the lists `_index_lists` prices. They
     share a request's scoring over `cp` ranks, or stop, past each entry count that
     `edges` holds for the step's rows, its pad rows too, a graph's even where `tokens`
-    leaves them out.
+    leaves them out. Where it holds None they share its rows instead, and the rank that
+    reads the most is the price.
 
     On a prefill split over `share` ranks, the mean rank's share of it: its
     queries are one in `share` of the step's, each over its request's whole
@@ -1430,16 +1456,20 @@ def _sparse_attention(m: Module, view: BatchView, tokens: int, share=1) -> Work:
     work = _sparse_products(near, heads, dim, m.act, m.fmt, window, 0)
     work += _sparse_products(rows, heads, dim, m.act, m.fmt, 0, ratio, top or None)
     if ratio and index_heads:
-        pads = (view.graph_rows or len(rows)) - len(rows)
-        ran = sum_tokens(rows) + pads * max(r.query_tokens for r in rows)
+        ran = (view.graph_rows or len(rows)) * max(r.query_tokens for r in rows)
         ran = max(ran, tokens)  # an eager step's pad rows
         # Priced without its pads, a step may replay a graph Mono has no kernel for.
         at = edges and edges[min(ran, len(edges)) - 1]
+        scorer, scored = (ratio, index_heads, index_dim, m.index, cap), rows
+        if at is None:
+            held = _held_rows(rows, ran // cp if ran <= len(edges) else ran)
+            scored = max(held, key=lambda own: _index_scores(own, *scorer).bytes)
+            at = ()
         for ranks in dict.fromkeys((1, cp)):
-            past = (bisect.bisect_left(at, r.context_tokens // ratio) for r in rows)
-            own = [r for r, n in zip(rows, past) if n % 2 == (ranks > 1)]
+            past = (bisect.bisect_left(at, r.context_tokens // ratio) for r in scored)
+            own = [r for r, n in zip(scored, past) if n % 2 == (ranks > 1)]
             if own:
-                part = _index_scores(own, ratio, index_heads, index_dim, m.index, cap)
+                part = _index_scores(own, *scorer)
                 flops = {f: n / ranks for f, n in part.flops_by_format.items()}
                 work += Work(flops, part.bytes / ranks)
     if size:

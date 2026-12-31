@@ -1433,7 +1433,12 @@ def _replay_launches(tree, drafted=None) -> list[Module]:
     index pointers, a few words each; the window's and the last row's own index pointers
     and the latter's lists, a few KiB; and the last row written into the output. A tail
     of padding gathers its rows, residual and position, reduces its streams, and runs
-    none of the others."""
+    none of the others.
+
+    And of those after its head, each on requests' rows alone: where one TP rank holds the
+    whole vocabulary, the pick of its ids (`Sampler`), which the head's own launch makes
+    over more (`atom.mono.lm_head`); and with a DSpark `drafted`, the launch that accepts
+    a verify's drafts (`_verify_ids_kernel`, or `RejectionSampler`'s)."""
     from atom.config import get_current_atom_config
 
     config, replay, kind = tree.config, _replay(tree), "replay_launch"
@@ -1442,6 +1447,12 @@ def _replay_launches(tree, drafted=None) -> list[Module]:
     taps = drafted.config.dspark_target_layer_ids if _is(drafted, DSPARK) else ()
     reduced = (copies + width, width)
     found = [Module("end_forward.zeros", kind, (0, 0), runs=pads)]
+    alone = (True, False, False, False)
+    if tree.head.tp_size == 1:
+        dims = (config.vocab_size,)
+        found.append(Module("sampler", "sampler", dims, head=True, runs=alone))
+    if taps:
+        found.append(Module("accept", "accept", runs=alone))
     for n, layer in enumerate(tree.layers):
         attn, at = layer.attn, f"layers.{n}"
         own = [Module(f"{at}.attn.zeros", kind, (0, width), runs=zeros)]
@@ -1450,7 +1461,6 @@ def _replay_launches(tree, drafted=None) -> list[Module]:
             planes = (0, (config.q_lora_rank + attn.heads * attn.head_dim) * 33 // 64)
             own += [Module(f"{at}.attn.planes", kind, planes, runs=graph, kernels=4)]
         if n in taps:
-            alone = (True, False, False, False)
             own += [Module(f"{at}.tap", "hc_mix", reduced, layer=n, runs=alone)]
         if layer is tree.layers[-1]:
             own += [Module(f"{at}.streams", "hc_mix", reduced, layer=n)]

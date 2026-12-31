@@ -28,6 +28,7 @@ import collections
 import contextlib
 import copy
 import functools
+import itertools
 import logging
 import os
 from dataclasses import replace
@@ -477,8 +478,8 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
 
     Where the hi monokernels serve the deployment, `_v41_hi` places the verifies they
     run, and `Module.other` holds a target's module as ATOM's own plan places it on the
-    `rest` of the decodes. The draft's passes stay hi's after those too. The launches
-    that open a verify and accept its drafts stand beside its embedding. The hi
+    `rest` of the decodes. The draft's passes stay hi's after those too. The launch
+    that opens a verify stands beside its embedding. The hi
     kernels run a shorter last verify whole (`Module.full`), masking only its pad rows'
     KV writes, which the price counts all the same; a shorter one before it ATOM refuses
     (`check_batch_layout`)."""
@@ -501,23 +502,23 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
     except ImportError as error:
         return _unread("DeepSeek-V4.1", MAX_ROWS, found, error, steps=ANY)
     plan, deploy = _target(config)
+    # A hi deployment has none, so leaves it no width (`HiDecodeModel`).
+    standalone = not rest and dispatch._standalone_indexer(config, plan.dp)
+    model = SimpleNamespace(_plan=plan, _standalone_indexer=standalone)
+    served = functools.partial(dispatch.MonoDecodeModel.layer_rows_supported, model)
+    widest = sum(map(served, range(1, plan.max_rows + 1)))
     try:  # as `V41MonoDecodeRunner._bind`
         runner.refuse_mixed_moe(tree.layers)
         weights.refuse_unsorted_experts(tree.config.n_routed_experts)
         weights.bind_model(tree, Dims(plan.tp, plan.ep), plan.moe_tp)
-    except MonoUnsupported:  # ATOM runs its own modules
-        return found
+    except MonoUnsupported:  # ATOM runs its own modules, its indexer past those rows
+        return opened(widest, rest, runs=False)
     # `compress_launch` writes this index alone; the model's compressor any other.
     launched = deploy.index_layout == FP4_MFMA
-    # A hi deployment has none, so leaves it no width (`HiDecodeModel`).
-    standalone = not rest and dispatch._standalone_indexer(config, plan.dp)
-    model = SimpleNamespace(_plan=plan, _standalone_indexer=standalone)
     spans = SimpleNamespace(plan=plan, _run_spans={})
     kernels = collections.defaultdict(list)
     with patch.object(runner, "logger"):  # it logs each width's runs
-        for s in () if hi else range(1, plan.max_rows + 1):
-            if not dispatch.MonoDecodeModel.layer_rows_supported(model, s):
-                break
+        for s in () if hi else range(1, widest + 1):
             keys, posts = plan.layer_keys(s), plan.stage_post_keys(s)
             layers = tree.topology, tree.layers, plan.layers, tree.layers, keys, posts
             runs = runner.V41MonoDecodeRunner._runs(spans, s, list(zip(*layers)))
@@ -535,7 +536,7 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
     else:
         draft = draft and _v41_draft(config, deploy, draft, kernels)
         split = functools.partial(_v41_split, plan)
-        found = opened(len(kernels[0, "k1"]), rest)
+        found = opened(widest, rest)
     seams = set()  # layers whose first `mhc`, the attention's, is placed
 
     def placed(m):
@@ -544,9 +545,10 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
             mono = ((len(kernels[0, "k1"]), "mono_context"),)
             own = (d[0] // plan.tp, d[1]) if m.name.endswith("main_proj") else ()
             return replace(m, mono=mono, steps=steps, mono_dims=own)
-        if hi and m.kind == "embedding" and not m.draft:
+        if hi and m.kind in ("embedding", "accept") and not m.draft:
             most = steps[-1][0] * steps[-1][1]
-            apart = m, OPENS, OPENS  # `HiLayers.begin_step`, `PostVerify.launch`
+            # `HiLayers.begin_step`, and `PostVerify.launch` in the place of the accept's.
+            apart = (m, OPENS) if m.kind == "embedding" else (OPENS,)
             mono = ((most, m.kind),)
             return replace(m, mono=mono, steps=steps, apart=apart, full=True)
         verify = hi and m.name in ("norm", "head")
@@ -563,8 +565,8 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
             sharded = sliced and not m.draft
         part = next(part for start, part in V41_PARTS if name.startswith(start))
         shares = ()
-        if name == "attn" and d[8:] and d[5] and not d[7]:
-            shares = split(d[3])
+        if name == "attn" and d[8:] and d[5]:
+            shares = split(d[3], d[7])
         own = {
             "attn.index_lists": (0,),  # K1 writes none, and K2 reads none
             "attn": d[:8] + (shares and (0, plan.tp, shares)) if d[8:] else (),
@@ -659,50 +661,57 @@ def _v41_hi(tree, config, deploy, drafted, kernels) -> tuple:
     knobs = schedules.knobs(schedules.KV1, widths[0], tokens=hi_gate.MAX_CTX)
     steps = tuple((rows // hi_compose.REQ_ROWS, hi_compose.REQ_ROWS) for rows in widths)
 
-    def split(ratio):
-        return ((knobs["IDX_PCAP"] // ratio,),) * widths[-1]
+    def split(ratio, cap):
+        return () if cap else ((knobs["IDX_PCAP"] // ratio,),) * widths[-1]
 
     return draft, columns, split, steps
 
 
-def _v41_split(plan, ratio: int) -> tuple:
+def _v41_split(plan, ratio: int, cap: int) -> tuple:
     """By a step's rows, the counts of a request's index keys past which `plan`'s ranks
-    start to split them, or stop, at a layer of `ratio` (`dsa_indexer.plan.row_shares`);
-    none where they split none."""
+    start to split them, or stop, at a layer of `ratio` (`dsa_indexer.plan.row_shares`),
+    none at one that scores `cap` candidates; None where they split its rows instead
+    (`index_score._own_rows`); () where they split nothing."""
     from atom.mono.dsa_indexer import plan as index
 
-    if not index.splits(plan.tp, ratio):
-        return ()
     keys, edges = np.arange(plan.index_bound_max // ratio + 2), []
+    splits = not cap and index.splits(plan.tp, ratio)
     for s in range(1, plan.max_rows + 1):
         split = (keys > index.SPLIT_FROM) & index.split_gains(keys, plan.tp, s)
-        # A token-parallel step's ranks split its rows instead.
-        split &= plan.post_key(s).index_split
-        edges.append(tuple(np.flatnonzero(np.diff(split)).tolist()))
-    return tuple(edges) if any(edges) else ()
+        split &= splits and plan.post_key(s).index_split
+        cuts = tuple(np.flatnonzero(np.diff(split)).tolist())
+        edges.append(None if plan.tok_par(s) else cuts)
+    return tuple(edges) if any(e != () for e in edges) else ()
 
 
-def _v41_metadata(found: list, tree, config, layers: int = 0, rest=False) -> list:
+def _v41_metadata(found, tree, config, layers=0, rest=False, runs=True) -> list:
     """`found` with the launch that writes a decode's metadata (`write_step_meta`) beside
-    the target's embedding: on the steps of up to `layers` rows, whose layers are Mono's,
-    and on those whose indexer alone is, which `rest`, the steps hi leaves, has not.
+    the target's embedding: on the steps of up to `layers` rows, whose layers are Mono's
+    where it `runs` them, and past those on the steps whose indexer alone is, which `rest`,
+    the steps hi leaves, has not.
+
+    The indexer serves the row counts it built before the first step
+    (`MonoIndexer._precompile`), any where it built none, of a step padded to a capture
+    size, or not where another rank prefills (`ForwardMode.decide`).
 
     It reads a row's position and request, and writes its ring row and key range, and
     each walk plan's 256 tasks, one plan a compression ratio whose full layers score an
     fp4 index. The words of a row's share are left out, a lower bound, and so is the
-    launch of 43 to 64 verifies of 6, and of a decode the indexer serves beside a rank
-    that prefills. 129 to 255 one-token decodes are 1.57 us high: ATOM pads them to 256,
-    which its indexer refuses."""
+    launch that writes the rows the indexer pads a step with."""
     from atom.model_ops.deepseek_v41.index_plane import FP4_MFMA
     from atom.models.deepseek_v41.mono.config import indexer_enabled
-    from atom.mono.dsa_indexer.build import DP_MAX_ROWS
+    from atom.models.deepseek_v41.mono.indexer_dispatch import graph_widths
+    from atom.models.deepseek_v41.mono.indexer_plan import key_plan
+    from atom.mono.dsa_indexer.plan import WALK_ROWS
     from atom.mono.plan.execution import BLOCKS
     from atom.mono.runtime.deployment import dp_attention_ranks
+    from compass.engines.atom.runner.overrides import schedulable_ladder
 
     fp4, dp = config.index_cache_dtype == "fp4", dp_attention_ranks(_Folded(config))
     mfma = fp4 and config.index_cache_layout == FP4_MFMA
     alone = not rest and indexer_enabled(mfma, dp_ranks=dp if dp > 1 else 0)
-    if not (layers or alone):
+    ran = layers * runs
+    if not (ran or alone):
         return found
     scored = {
         spec.ratio
@@ -710,15 +719,33 @@ def _v41_metadata(found: list, tree, config, layers: int = 0, rest=False) -> lis
         if block.attn.indexer is not None and spec.candidate_source is None
     }
     meta = Module("", "launch", (6, 10, 2048 * len(scored) * fp4))
-    most = (DP_MAX_ROWS if dp > 1 else BLOCKS - 1) if alone else layers
-    return [
-        (
-            replace(m, mono=((most, m.kind),), steps=ANY, apart=(m, meta))
-            if m.kind == "embedding" and not m.draft
-            else m
+    steps, most = set(), 0
+    if alone:
+        plan = key_plan(tree, config.max_model_len, config.tensor_parallel_size, dp)
+        most, sizes = plan.rows, schedulable_ladder(config)
+        widths = [w for w in graph_widths(config) if layers < w <= most]
+        built = set(map(plan.width, widths)) or set(map(plan.width, range(most + 1)))
+        spec = config.speculative_config
+        longest = 1 + (spec.num_speculative_tokens or 0 if spec else 0)
+        for n, q in itertools.product(range(1, most + 1), range(1, longest + 1)):
+            bs = next((s for s in sizes if s >= n), n)
+            fits = bs * -(-q // WALK_ROWS) < BLOCKS  # `pieces_fit`
+            if fits and layers < bs * q <= most and plan.width(bs * q) in built:
+                # A batch of unlike verifies runs at its longest.
+                steps |= {(n, q), (bs * q, 0)}
+                if plan.width(n * q) not in built:
+                    steps.add((n, q, False))
+
+    def opens(m):
+        apart = {"apart": (m, meta)}
+        own = replace(m, mono=((ran, m.kind),), steps=ANY, **apart) if ran else None
+        if not steps:
+            return own or m
+        return replace(
+            m, mono=((most, m.kind),), steps=tuple(sorted(steps)), other=own, **apart
         )
-        for m in found
-    ]
+
+    return [opens(m) if m.kind == "embedding" and not m.draft else m for m in found]
 
 
 def _v41_beside(plan, deploy, hidden: int, context) -> tuple:
