@@ -250,6 +250,9 @@ class SerialServe(StageServe):
     #: ``COMPASS_KV_HELPER_HOST=1`` (`helper_host.HelperHost`): the stage's helper-host law, set by the connector with
     #: ``hh_b`` (each write's B, the worker's time past its write-done); None: unset, nothing is read.
     hh = None
+    #: The decode rank whose write of the transfer is this one's first: 0, but where each rank's is a `SerialServe`
+    #: of its own (``COMPASS_KV_WRITE_TASKS``, `write_tasks`).
+    first = 0
 
     def __init__(self, serve: ServeModel, a: float, nbytes: int, workers, serial, launched) -> None:
         super().__init__(serve, a, nbytes)
