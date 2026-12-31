@@ -17,7 +17,10 @@ module's own per-rank parameter shapes and attributes:
 - `VocabParallelEmbedding`, `ParallelLMHead`: a lookup and its all-reduce; a
   GEMM and its all-gather. A target's at TP 1 under a data-parallel group
   that shards its vocabulary on a decode (`_dp_head`) carries that group's
-  width and the logits a row its exchange holds.
+  width and the logits a row its exchange holds. After it, the pick of the ids where
+  one TP rank holds the vocabulary (`Sampler`, or `topk_select` on a verify's rows),
+  and with a drafter the launch that accepts a verify's drafts (`_verify_ids_kernel`,
+  or `RejectionSampler`'s).
 - `RMSNorm`, `GemmaRMSNorm`, `RMSNormGated`, `LayerNorm`: one pass over the
   weight's width; one built with `fused_allreduce` joins its all-reduce
   inside the norm, and so do the norms MiniMax-M3's decoder reduces the
@@ -750,8 +753,16 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     found[:] = [_dp_head(m) if m.kind == "lm_head" else m for m in found]
     if any(_is(m, K3_LAYER) for m in tree.modules()):
         found[:] = k3_kernels(tree, found) + _k3_taps(drafted, found)
+    # Each on requests' rows alone, for ATOM drops what it picks and accepts on padding.
+    # At more ranks the head's own launch can pick the ids (`atom.mono.lm_head`).
+    alone = (True, False, False, False)
+    head = next((m for m in found if m.kind == "lm_head"), None)
+    if head and head.ranks == 1:
+        dims = head.dims[:1]
+        found.append(Module("sampler", "sampler", dims, head=True, runs=alone))
     if drafted is None:
         return mono_layers(tree, drafted, found)
+    found.append(Module("accept", "accept", runs=alone))
     if not _is(drafted, *SERIAL, EAGLE3):
         start, width = len(found), _block_width(drafted)
         visit(drafted, "drafter", None, width)
@@ -1433,12 +1444,7 @@ def _replay_launches(tree, drafted=None) -> list[Module]:
     index pointers, a few words each; the window's and the last row's own index pointers
     and the latter's lists, a few KiB; and the last row written into the output. A tail
     of padding gathers its rows, residual and position, reduces its streams, and runs
-    none of the others.
-
-    And of those after its head, each on requests' rows alone: where one TP rank holds the
-    whole vocabulary, the pick of its ids (`Sampler`), which the head's own launch makes
-    over more (`atom.mono.lm_head`); and with a DSpark `drafted`, the launch that accepts
-    a verify's drafts (`_verify_ids_kernel`, or `RejectionSampler`'s)."""
+    none of the others."""
     from atom.config import get_current_atom_config
 
     config, replay, kind = tree.config, _replay(tree), "replay_launch"
@@ -1448,11 +1454,6 @@ def _replay_launches(tree, drafted=None) -> list[Module]:
     reduced = (copies + width, width)
     found = [Module("end_forward.zeros", kind, (0, 0), runs=pads)]
     alone = (True, False, False, False)
-    if tree.head.tp_size == 1:
-        dims = (config.vocab_size,)
-        found.append(Module("sampler", "sampler", dims, head=True, runs=alone))
-    if taps:
-        found.append(Module("accept", "accept", runs=alone))
     for n, layer in enumerate(tree.layers):
         attn, at = layer.attn, f"layers.{n}"
         own = [Module(f"{at}.attn.zeros", kind, (0, width), runs=zeros)]
