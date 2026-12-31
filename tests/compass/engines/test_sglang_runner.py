@@ -1318,6 +1318,7 @@ HOST = {
     "prefill": {
         "E": [0.125, 0, 0.0625],
         "W_launch": [0, 1 / 256, 0],
+        "W_graph": [0, 1 / 512, 0],
         "W_post": [0.125, 0, 0],
     },
     "idle": {"E": [1 / 32, 0, 0]},
@@ -1407,7 +1408,7 @@ def test_a_decode_in_a_prompts_batch_is_a_request_of_one_token(runner, overlap):
     if overlap:
         assert worker.model_runner.rt.now == launched + 32 / 256
     end.synchronize()
-    assert worker.model_runner.rt.now == launched + 0.5 + 0.125
+    assert worker.model_runner.rt.now == launched + 32 / 512 + 0.5 + 0.125
 
 
 def test_a_kind_of_step_the_host_law_leaves_out_is_refused(runner):
@@ -1480,9 +1481,10 @@ def _scheduler(worker, batches):
 @pytest.mark.parametrize(
     "loop, reads",
     [
-        # The second queues behind the first and ends 0.5 after it, the third starts idle.
-        ("overlap", [1.3125 + 0.0625, 1.8125 + 0.0625, 3.1875 + 0.0625]),
-        ("normal", [1.3125 + 0.0625, 2.1875 + 0.0625, 3.5625 + 0.0625]),
+        # The second queues behind the first and ends 0.5 after it. The third starts
+        # idle and ends with its launch. Under overlap an idle pass, of 1/32, reads it.
+        ("overlap", [1.3125 + 0.0625, 1.8125 + 0.0625, 2.25 + 1 / 32 + 0.0625]),
+        ("normal", [1.3125 + 0.0625, 2.1875 + 0.0625, 2.625 + 0.0625]),
     ],
 )
 def test_sglangs_loops_start_a_step_on_an_idle_card_as_its_graph_launches(
@@ -1496,7 +1498,7 @@ def test_sglangs_loops_start_a_step_on_an_idle_card_as_its_graph_launches(
     base = runner.tp_worker.TpModelWorker
     monkeypatch.setattr(base, "__init__", lambda self, **told: vars(self).update(told))
     monkeypatch.setattr(runner.Worker, "model_runner", None, raising=False)
-    worker = _priced_by_laws(runner, 0.0, loop == "overlap", 1.0, 0.5, 1.0)
+    worker = _priced_by_laws(runner, 0.0, loop == "overlap", 1.0, 0.5, 1 / 32)
     decode, log = _decode(2), []
     decode.copy = lambda: decode
     s = _scheduler(worker, [decode, decode, None, decode])

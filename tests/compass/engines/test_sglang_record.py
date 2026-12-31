@@ -98,15 +98,21 @@ def step(*contexts, prompt=0, evicted_ms=0):
 def serve(monkeypatch, tmp_path):
     """The record of a scheduler that runs a batch a pass, or none: its intake takes
     2 ms and what follows it 1, a launch 5 ms, 2 of them blocked, or 1 of a graph,
-    0.25 of it before the replay, after 1 of the metadata, the copy's 1, and what
-    follows the read 3."""
+    0.25 of it before the replay, 0.1 of it blocked, and 0.25 in it, after 1 of the
+    metadata, the copy's 1, and what follows the read 3. An event of the recorder's
+    takes 0.2."""
     evicted = tmp_path / "kfd/proc/7/stats_1/evicted_ms"
     evicted.parent.mkdir(parents=True)
     evicted.write_text("0\n")
     monkeypatch.setattr(node, "KFD", tmp_path / "kfd")
     monkeypatch.setattr(node, "kfd_pid", lambda: "7")
     device = Device(evicted)
-    device.event = lambda enable_timing: Event(device)
+
+    def event(enable_timing):
+        tick(0.2)
+        return Event(device)
+
+    device.event = event
     streams = NS(current_stream=lambda: 0, stream=contextlib.nullcontext)
     monkeypatch.setattr(serve_record, "torch", device.torch())
     monkeypatch.setattr(record, "torch", NS(cuda=streams))
@@ -132,11 +138,12 @@ def serve(monkeypatch, tmp_path):
         def launch(worker, batch):
             if batch.graph:
                 tick(0.25)
-                replay(lambda backend: None, None)
+                device.blocked += 0.0001
+                replay(lambda backend: tick(0.25), None)
             else:
                 prepared(lambda backend: tick(1), None)
             device.run(0.020, batch.evicted_ms)
-            tick(0.75 if batch.graph else 5)
+            tick(0.5 if batch.graph else 5)
             device.blocked += 0 if batch.graph else 0.002
 
         def launch_and_copy(scheduler, batch):
@@ -202,13 +209,14 @@ def test_a_recorded_serve_reads_back_pass_by_pass(serve, overlap):
     assert ms(steps, "device_s") == held
     free = [n for n, kind in enumerate(kinds) if kind == "free"]
     assert ms(steps, "E") == dict.fromkeys([*free, 5, 11], 3)
-    assert ms(steps, "W_launch") == dict.fromkeys(free, 2) | {3: 5}
+    assert ms(steps, "W_launch") == dict.fromkeys(free, 1.9) | {3: 5}
     assert ms(steps, "W_post") == dict.fromkeys(free, 3)
-    idle = {6: 0.25} if overlap else dict.fromkeys(free, 0.25) | {3: 1}
+    idle = {6: 0.15} if overlap else dict.fromkeys(free, 0.15) | {3: 1}
     assert ms(steps, "W_graph") == idle
-    if not overlap:  # the spans and the wait are the whole pass
+    if not overlap:  # with the recorder's time and 0.1 ms blocked, the whole pass
         for s, after in itertools.pairwise(steps[6:10]):
             whole = s["E"] + s["W_launch"] + s["arrived"] - s["launch_end"]
+            whole += s["read_s"] + 0.0001
             assert whole + s["W_post"] == pytest.approx(after["now"] - s["now"])
     stated = laws.host_key(server_args(), resolved(overlap=overlap), NS(), "a")
     assert stated.items() <= recorded["keys"]["host_laws"].items()
