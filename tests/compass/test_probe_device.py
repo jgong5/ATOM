@@ -2,6 +2,7 @@
 refuse."""
 
 import types
+from pathlib import Path
 
 import pytest
 
@@ -115,6 +116,45 @@ def test_cards_disagreeing_with_the_spec_ptl_holding_vram_or_another_process_are
     assert "0000:c8:00.0 (ptl enabled, 300000000 B used, processes ['4242'])" in str(
         refused.value
     )
+
+
+def _unreadable(monkeypatch, *files):
+    """Fail each read of `files` as KFD does for a card outside the job's device
+    cgroup: the open succeeds and the read is not permitted, even to root."""
+    read = Path.read_text
+
+    def read_text(path, *args, **kwargs):
+        if path in files:
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+
+@pytest.mark.parametrize("file", ["properties", "gpu_id"])
+def test_a_card_is_read_beside_one_whose_kfd_node_may_not_be(
+    tmp_path, monkeypatch, file
+):
+    _card(tmp_path, "card1", "0000:0a:00.0", 3 * 10**8, None, [("4242", 2**20)])
+    _card(tmp_path, "card9", "0000:80:00.0", 3 * 10**8)
+    kfd = tmp_path / "kfd"
+    _unreadable(monkeypatch, kfd / "topology" / "nodes" / "card9" / file)
+    (read,) = device_probe.cards(["0000:0a:00.0"], tmp_path, kfd, me="77")
+    assert (read["vram_used"], read["processes"]) == (3 * 10**8, ["4242"])
+
+
+def test_an_asked_card_whose_kfd_node_may_not_be_read_is_refused_by_name(
+    tmp_path, monkeypatch
+):
+    _card(tmp_path, "card1", "0000:0a:00.0", 3 * 10**8)
+    _card(tmp_path, "card9", "0000:80:00.0", 3 * 10**8)
+    kfd = tmp_path / "kfd"
+    node = kfd / "topology" / "nodes" / "card9"
+    _unreadable(monkeypatch, node / "properties", node / "gpu_id")
+    # No process is listed, so nothing looks the card's `gpu_id` up.
+    with pytest.raises(SpecRefusal, match="card 0000:80:00.0 has no KFD") as refused:
+        device_probe.cards(["0000:0a:00.0", "0000:80:00.0"], tmp_path, kfd, me="77")
+    assert refused.value.rule is Rule.MEASURED
 
 
 #: aiter's MXFP4 GEMM on an MI455 card, as it refused on 2026-10-27.

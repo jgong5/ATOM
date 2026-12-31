@@ -32,12 +32,12 @@ from compass.pricing.step.step_linear import (
     engine_counts,
     engine_key,
 )
-from compass.pricing.step.step_linear_fit import fit, mark_held_out
+from compass.pricing.step.step_linear_fit import _hull, fit, mark_held_out
 
 #: Seconds per unit of each feature, by the vector that prices it.
 KNOWN = {
-    "prefill": (9e-3, 4e-7, 2e-4, 4e-10, 5e-10, 6e-8, 1),
-    "prefill_ones": (1e-2, 5e-7, 1e-4, 5e-10, 4e-10, 7e-8, 3e-8, 1),
+    "prefill": (9e-3, 4e-7, 2e-4, 4e-10, 5e-10, 6e-8, 7e-7, 1),
+    "prefill_ones": (1e-2, 5e-7, 1e-4, 5e-10, 4e-10, 7e-8, 6e-7, 3e-8, 1),
     "eager": (6e-3, 2e-4, 5e-8, 3e-8, 6e-8, 1),
 }
 KNOWN = {key: dict(zip(ENGINE_COLUMNS[key], c)) for key, c in KNOWN.items()}
@@ -103,7 +103,8 @@ INSIDE = {
 }
 
 
-#: (N_Q, N_KV) as scheduled; less N_Q, their cached tokens are 8, 4, 4, 0, 3 and 5.
+#: (N_Q, N_KV) as scheduled; less N_Q, their cached tokens are 8, 4, 4, 0, 3 and 5: the
+#: longest is 5 where the one-token rows weigh nothing.
 UNEVEN = [(1, 9), (1, 5), (6, 10), (2, 2), (4, 7), (3, 8)]
 LASTS = [(1, 9, False), (1, 5, False), *UNEVEN[2:]]
 
@@ -114,10 +115,10 @@ LASTS = [(1, 9, False), (1, 5, False), *UNEVEN[2:]]
         # Every second row's sum, twice the larger: 1 + 36 + 16 over 1 + 4 + 9.
         (SCHEDULED, UNEVEN, None, 4, "prefill", (17, 6, 106, 88, 30, 34)),
         # By N_Q: 1, 1, 2, 3, 4, 6, the ones weighing nothing: 9 + 36 over 4 + 16.
-        (BY_TOKENS, UNEVEN, None, 4, "prefill_ones", (17, 6, 90, 78, 18, 12, 34)),
+        (BY_TOKENS, UNEVEN, None, 4, "prefill_ones", (17, 6, 90, 78, 18, 5, 12, 34)),
         # The same with two prompts' last tokens for the decode rows.
-        (BY_TOKENS, LASTS, None, 4, "prefill_ones", (17, 6, 90, 78, 18, 12, 34)),
-        (BY_TOKENS, UNEVEN[2:], None, 2, "prefill", (15, 4, 90, 78, 18, 30)),
+        (BY_TOKENS, LASTS, None, 4, "prefill_ones", (17, 6, 90, 78, 18, 5, 12, 34)),
+        (BY_TOKENS, UNEVEN[2:], None, 2, "prefill", (15, 4, 90, 78, 18, 5, 30)),
         # Four contexts, 9, 5, 10 and 2, in a graph of six rows: 9 + 10 + 1 a side.
         (SCHEDULED, [9, 5, 10, 2], 6, 4, "eager", (6, 28, 32, 40, 600)),
         (BY_TOKENS, [9, 5, 10, 2], None, 2, "eager", (4, 26, 14, 38, 400)),
@@ -144,7 +145,10 @@ def test_the_fit_finds_the_known_k_and_coefficients_and_prices_each_step(law):
     for key, known in KNOWN.items():
         vector = law["decode"].get(key) or law[key]
         assert vector["coefficients"] == pytest.approx(known, rel=1e-5), key
-        assert vector["slot"] == K and vector["hull"]["kind"] == "exact"
+        assert vector["slot"] == K
+        # Seven features vary there, one past the most qhull takes.
+        pairs = key == "prefill_ones"
+        assert vector["hull"]["kind"] == ("pairwise" if pairs else "exact")
         assert vector.get("order") == (None if key == "eager" else BY_TOKENS)
         assert vector["fit"]["vif"].keys() == {*known} - {"step", "products"}
         seconds, source = _price(law, *INSIDE[key])
@@ -176,6 +180,25 @@ def test_a_k_stated_for_one_kind_is_kept_and_the_others_picked(law, kind, other)
     told = {"k": 2, "why": "stated"}
     slots = fit(_run(1) + _run(2), FORM | {"slots": {kind: told}})[0]["slots"]
     assert slots == {kind: told, other: law["slots"][other]}
+
+
+@pytest.mark.parametrize("twelves, k", [(50, 4), (49, 2)])
+def test_a_larger_k_needs_100_steps_that_tell_it_from_a_smaller(twelves, k):
+    # Six rows are in pairs at 2 and at 4; twelve are in fours at 4, and are few enough
+    # for the p90 over all of the steps not to see them.
+    rng, samples = np.random.default_rng(3), []
+    for step in range(1400):
+        rows = 12 if step < 2 * twelves else 6
+        view = _view([], rng.integers(100, 30000, rows).tolist())
+        told = {"source": f"serve{step % 2}", "run": "run", "requests": []}
+        samples.append(Sample(step, 0, view, _seconds(view), None, {}, False, told))
+    told = fit(samples, FORM)[0]["slots"]["decode"]
+    assert told["held_out_p90"]["2"] < told["held_out_p90"]["4"] + 0.01
+    assert told["k"] == k
+    if k == 4:
+        by = told["beaten"]["2"]
+        assert (by["by"], by["steps"]) == (4, 100)
+        assert by["p90"][0] > by["p90"][1] + 0.01
 
 
 def test_a_load_is_priced_by_the_vectors_solved_on_the_others():
@@ -282,9 +305,35 @@ def test_held_out_runs_validate_each_vector_and_grade_every_step():
         assert all(t.provenance.validated for t in cost.terms), name
 
 
+def test_short_prompts_beside_8_or_more_one_token_rows_are_graded_apart():
+    runs = _run(1, rows=8) + _run(2, rows=8)  # at most 7 decode rows
+    # A step of 504 + 8 tokens is no longer under 512.
+    short = [(400, 8)] * 3 + [(400, 7)] * 2 + [(504, 8)] * 4
+    for step, (query, ones) in enumerate(short, 360):
+        view = _view([(query, 4000)], [9000 + step] * ones)
+        for run in (1, 2):
+            told = {"source": f"serve{run}", "run": f"run{run}", "requests": []}
+            runs.append(Sample(step, 0, view, _seconds(view), None, {}, False, told))
+    law, report = fit(runs, FORM)
+    mark_held_out(law, report, runs, FORM | {"slots": law["slots"]})
+    for bands in report["held_out"].values():
+        steps = {b: v["steps"] for b, v in bands.items() if "8 or more" in b}
+        assert steps == {"prefill tokens 0-512, beside 8 or more one-token rows": 3}
+
+
+def test_the_hull_of_a_set_is_that_of_its_distinct_points_in_any_order():
+    points = np.random.default_rng(4).integers(0, 9, (60, 4)).astype(float)
+    names = ("a", "b", "c", "d")
+    hull = _hull(points, names, flat=True)
+    assert hull["kind"] == "exact"
+    assert _hull(np.concatenate([points[::-1], points]), names, flat=True) == hull
+
+
 def test_the_mixed_form_refuses_what_it_cannot_hold(law):
     with pytest.raises(ValueError, match="does not take padded"):
         fit(_run(1), {**FORM, "padded": True})
+    with pytest.raises(ValueError, match="does not take a slot's k for prompts"):
+        fit(_run(1), FORM | {"slots": {"prompts": {"k": 1}}})
     for kinds in (("prefill",), ("decode",)):
         with pytest.raises(ValueError, match="no operators are given"):
             fit(_run(1, kinds), {"form": "mixed", "order": BY_TOKENS})
@@ -298,6 +347,16 @@ def _old_prompts(law):
     law["prefill"]["coefficients"] = dict.fromkeys(
         ("step", "rows", "attention", "products"), 1
     )
+
+
+def _no_longest_context(law):
+    law["prefill"]["coefficients"].pop("longest_cached")
+
+
+def _two_orders(law):
+    _no_longest_context(law)
+    law["prefill"].update(order=SCHEDULED)
+    law["prefill"]["hull"]["facets"] = [[1] * 5 + [-1e9]]
 
 
 def _old_decode(law):
@@ -316,7 +375,8 @@ def _old_decode(law):
             "eager_wide vector is over .*no such vector: fit the law again",
         ),
         (lambda law: law.pop("operators"), "the law states no operators"),
-        (lambda law: law["prefill"].update(order=SCHEDULED), "rows in two orders"),
+        (_no_longest_context, "has it over .*longest_cached.*: fit the law again"),
+        (_two_orders, "rows in two orders"),
         (lambda law: law["prefill"].pop("order"), "order"),
         (lambda law: law["decode"]["eager"].pop("slot"), "slot"),
     ],
