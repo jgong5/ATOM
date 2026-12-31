@@ -344,7 +344,8 @@ class Module:
     window, bytes an entry on a prefill and on a decode), `copy` (as `launch`, of a slice
     of each token's row: one token's is contiguous, a view), `replay_launch` (as
     `launch`, on an unsplit prefill), `accept` (a verify's drafts, from the ids its head
-    picked), `ratio_stats` and `ratio_draw` (vocabulary, on a verify that draws),
+    picked), `ratio_stats` and `ratio_draw` (vocabulary, on a verify that draws; what a
+    top-k or top-p filter launches stays uncharged, as the view cannot tell it),
     `sampler` (vocabulary, of each real row the LM head runs on, then 1 where a verify
     that draws has those two in its place), `pick_rows` (as
     `hc_mix`, only where its `most` leaves rows out or repeats some), `pcp_gather` (bytes
