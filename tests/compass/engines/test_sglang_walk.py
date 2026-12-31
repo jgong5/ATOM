@@ -704,6 +704,58 @@ def test_the_logits_all_gather_ends_in_a_copy_of_two_rows_or_more(ranks):
             assert spent.get("roofline.copy", 0) == pytest.approx(want)
 
 
+def _past_norm(tree, tokens, sampled, graph=0) -> list[tuple[int, float]]:
+    """The launches past the last norm but the head's own, and the bytes each moves, on a
+    prefill of `tokens` or, with `graph`, on `tokens` decodes compiled at that size."""
+    modules = walk.walk(tree, torch.bfloat16)
+    batch, sizes = _extend([_req("a")], [0], [tokens]), []
+    if graph:
+        modules = walk.compiled(modules, graph)
+        batch, sizes = _decode(*[512] * tokens), [[graph]]
+    view = project.batch_view(batch, *sizes)
+    names = "divide", "logit_scale", "softcap", "lm_head.gather_copy"
+    rows = graph or tokens, graph or sampled
+    works = [_work(m, view, *rows) for m in modules if m.name in names]
+    return [(1 + w.launches, w.bytes) for w in works if w]
+
+
+def test_a_minicpm_divides_every_row_of_its_last_norm_compiled_or_not():
+    tree = _qwen3_8b()
+    assert _past_norm(tree, 512, 1) == []
+    tree.scale_width = 10.0
+    assert _past_norm(tree, 512, 1) == [(1, 512 * 4 * HIDDEN)]
+    assert _past_norm(tree, 512, 0) == [(1, 512 * 4 * HIDDEN)]  # a chunk not the last
+    assert _past_norm(tree, 5, 5, graph=8) == [(1, 8 * 4 * HIDDEN)]  # the pads' too
+
+
+@pytest.mark.parametrize("fp32", [False, True])
+@pytest.mark.parametrize("scale", [None, 0.25, 1.0])
+def test_a_logit_scale_is_a_launch_unless_inductor_writes_the_product(scale, fp32):
+    tree = _qwen3_8b()
+    tree.lm_head.weight = nn.Parameter(tree.lm_head.weight[: VOCAB // 2])
+    attrs = {"logit_scale": scale, "use_fp32_lm_head": fp32}
+    tree.logits_processor.__dict__.update(attrs)
+    # The rank's shard, read and written, of the sampled rows. The cast has no price.
+    row, runs = (1 + fp32) * 4 * VOCAB // 2, scale is not None
+    assert _past_norm(tree, 512, 1) == [(1, row)] * runs
+    assert _past_norm(tree, 512, 0) == []
+    assert _past_norm(tree, 5, 5, graph=8) == [(1, 8 * row)] * (runs and fp32)
+    assert _past_norm(tree, 1, 1, graph=1) == []
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("fp32", [False, True])
+def test_a_soft_cap_is_one_kernel_with_the_cast_and_the_gathers_copy(fp32, ranks):
+    tree = _qwen3_8b()
+    tree.lm_head.tp_size = ranks
+    attrs = {"final_logit_softcapping": 30.0, "vocab_size": VOCAB - 8}
+    tree.logits_processor.__dict__.update(attrs, use_fp32_lm_head=fp32)
+    cap = (1, 8 * (8 if fp32 else 6) * (VOCAB - 8))  # the head's padding is not read
+    assert _past_norm(tree, 5, 5, graph=8) == [cap]
+    tree.logits_processor.final_logit_softcapping = None
+    assert _past_norm(tree, 5, 5, graph=8) == [(1, 0)] * (ranks == 2)
+
+
 def _sandwich(self, h):  # Muse Glimmer's
     h = h + self.post_norm(self.self_attn(self.input_layernorm(h)))
     return h + self.post_norm(self.mlp(self.input_layernorm(h)))
