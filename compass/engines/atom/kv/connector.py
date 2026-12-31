@@ -164,6 +164,12 @@ request that arrived inside a forward is taken before any of its writes can
 end (an NER already returns at each release). Its calls are still decided
 once, when asked, by what the stage knows then (`transfer.settle_serial`).
 
+Under ``COMPASS_HOST_LAUNCH_RUN=<law file>`` (opt-in, `contention`, with that
+one) such a stage's launches and its send threads are priced on the
+interpreter lock they share: the stage's clock runs through each launch, its
+writes taken and decided at the same stops, then the worker prices the
+forward again with the launch as it ran (`run_launch`).
+
 The worker half reports nothing. The engine still builds and polls it.
 """
 
@@ -187,6 +193,7 @@ from compass.core.switches import switch_on
 from compass.cost.json_file import finite
 from compass.cost.kv_transfer import Link, TransferModel
 from compass.cost.records import engine_id
+from compass.engines.atom.kv.contention import LAUNCH_RUN, Contention, launch_run_on
 from compass.engines.atom.kv.handoff import transfer_params, whole_number
 from compass.engines.atom.kv.transfer import (
     CALL_GAP,
@@ -470,6 +477,13 @@ def _input_seen(stage, at: float) -> None:
         kept.new = min(kept.new, at)
 
 
+def _launch_seen(stage) -> None:
+    """`contention.LAUNCH_RUN`: a launch that `stage`'s projections read began,
+    moved or ended: its projected stop and its kept note (`KeptNote`) go,
+    whatever the stage's state and the asks whose wait they read say."""
+    stage._stop_at = stage._note = None
+
+
 class KeptNote:
     """`pd_note` under `NOTICE_AT_DONE`: a later stage's last projected note -- its
     time `t`, the `transfer.Projection` that gave it, the calls it told ahead less
@@ -655,15 +669,17 @@ def refuse_unserved_switches() -> None:
     its arrival order (`TAKE_ARRIVAL`), its workers (`SERIAL_SLOTS`), the call
     law (`transfer.CALL_GAP`), the NIC's fluid (`transfer.CALL_NIC_PS`) and
     what joins it (`CALL_NIC_STORE`, `transfer.GET_NIC`), the stops at a
-    transfer's end (`NOTICE_AT_DONE`) and the helper host
-    (`helper_host.HELPER_HOST`)."""
+    transfer's end (`NOTICE_AT_DONE`), the helper host
+    (`helper_host.HELPER_HOST`) and the contention law
+    (`contention.LAUNCH_RUN`, which names its file)."""
     from compass.engines.atom.kv.helper_host import HELPER_HOST
 
     names = (SEND_POOL, TAKE_ARRIVAL, SERIAL_SLOTS, CALL_GAP, CALL_NIC_PS)
     names += (CALL_NIC_STORE, GET_NIC, NOTICE_AT_DONE, HELPER_HOST)
-    if on := [name for name in names if switch_on(name)]:
+    on = [f"{name}=1" for name in names if switch_on(name)]
+    if on := on + [LAUNCH_RUN] * launch_run_on():
         raise ValueError(
-            f"{', '.join(f'{name}=1' for name in on)} is refused: it prices a "
+            f"{', '.join(on)} is refused: it prices a "
             "serving stage's writes, and this producer's link states no serving "
             "(no serve_* field); state the link's serve_* fields or unset it"
         )
@@ -691,6 +707,143 @@ def helper_host_check(stage):
     hh = HelperHost.load(os.environ.get(CALL_LAW, ""))
     logger.info("compass: KV helper host, stage %d: on, m_fixed %r", stage._stage, hh.m_fixed)
     return hh
+
+
+def launch_run_check(stage) -> None:
+    """`contention.LAUNCH_RUN`: hand a serving producer stage's fluid the law its
+    launches and its send threads are priced by (`NicPS.contend`), and run each
+    of its forwards' launches on its clock (`run_launch`); nothing unset, on
+    decode or without a stage's serving. Refused without `HOST_LAUNCH_POOL`,
+    whose launch it prices, `NOTICE_AT_DONE`, at whose stops the writes beside a
+    launch are decided while it runs, and `helper_host.HELPER_HOST`, whose tables
+    it takes the place of; and in a data-parallel group, whose members' forwards
+    leave as one step."""
+    from compass.engines.atom.kv import stage_stream
+    from compass.engines.atom.kv.helper_host import HELPER_HOST
+
+    if not (launch_run_on() and stage.is_producer and stage._serve is not None):
+        return
+    needs = {
+        HOST_LAUNCH_POOL: launch_pool_on(),
+        NOTICE_AT_DONE: notice_at_done_on(),
+        HELPER_HOST: stage._hh is not None,
+    }
+    if off := [f"{name}=1" for name, on in needs.items() if not on]:
+        raise ValueError(
+            f"{LAUNCH_RUN} prices {HOST_LAUNCH_POOL}=1's launch and "
+            f"{HELPER_HOST}=1's send threads at {NOTICE_AT_DONE}=1's stops: set "
+            f"{' and '.join(off)}"
+        )
+    if stage._rt.member is not None:
+        raise ValueError(
+            f"{LAUNCH_RUN} is refused on a DP group's member LP ({stage._rt.me}): a "
+            "stage's clock runs through its own launch, and the group's members "
+            "leave a step as one"
+        )
+    law = Contention.load(os.environ[LAUNCH_RUN], stage._stage, stage._pp_size)
+    stage._nic.contend(law)
+    # The last hook: the others have read the forward at its price by then.
+    if _launch_priced not in stage_stream.PRICE_HOOKS:
+        stage_stream.PRICE_HOOKS.append(_launch_priced)
+    logger.info(
+        "compass: launch priced while it runs, stage %d: on, %r", stage._stage, law
+    )
+
+
+def _contention(stage) -> Contention | None:
+    """The law of `contention.LAUNCH_RUN` that prices `stage`, None without one."""
+    return getattr(getattr(stage, "_nic", None), "contention", None)
+
+
+def _contending():
+    """This process's serving stage that `contention.LAUNCH_RUN` prices, None
+    without one."""
+    priced = (stage for stage in list(_SERVING) if _contention(stage) is not None)
+    return next(priced, None)
+
+
+def launch_called(now: float, workers):
+    """`contention.LAUNCH_RUN`: what a forward called at `now` knows of its launch,
+    the write starts that may still pause it and `contention_at`'s counts; None
+    where no stage of this process states the law. `workers`, the engine's worker
+    manager, will price that forward again once its launch has run
+    (`run_launch`)."""
+    stage = _contending()
+    if stage is None:
+        return None
+    stage._workers = workers
+    return tuple(stage.launch_pauses(now)), stage.contention_at(now)
+
+
+def _launch_priced(reply) -> None:
+    """`contention.LAUNCH_RUN`: a forward reply that states a launch, at its price
+    (`stage_stream.PRICE_HOOKS`): run it."""
+    from compass.core import runtime as clock
+
+    if getattr(reply, "launch_run", None) is not None:
+        run_launch(clock.installed(), _contending(), reply)
+
+
+def run_launch(rt, stage, reply) -> None:
+    """`contention.LAUNCH_RUN`: run the clock through the launch of the forward
+    `reply` prices, ``launch_run`` its start, lone work and factor. At each stop
+    `stage` takes and decides its writes, which then meet the launch as far as
+    known; the launch goes on at the speed the writes as decided leave it. The
+    worker then prices the forward again with the launch as it ran: the reply
+    takes that price, its ``predicted_s`` what is left from here, and the stage's
+    timeline that window. Whenever the launch begins, moves or ends the stage
+    drops what it projected with the launch as it was (`_launch_seen`)."""
+    from compass.engines.atom.kv.stage_stream import window_of
+
+    law, called, (start, work, z) = _contention(stage), rt.now, reply.launch_run
+    t, left, steps, launch = start, work, 0, [start, math.inf]
+    stage._nic.launches.append(launch)
+    del stage._nic.launches[:-8]
+    _launch_seen(stage)
+    if rt.now < start:
+        rt.advance_to(start)
+    while rt.now < math.inf:
+        starts, cuts = stage.launch_pauses(t), stage.contention_cuts(t)
+        t, left = law.run(t, left, stage.contention_at, cuts, starts, rt.now, z)
+        if not left:
+            break
+        launch[1], _ = law.run(t, left, stage.contention_at, cuts, starts, z=z)
+        _launch_seen(stage)
+        stage._serial_tl.launching(launch[1])
+        rt.advance_to(min(launch[1], stage._next_stop(), rt.now + rt.stop_every))
+        if rt.now < math.inf:
+            stage._at_stop(rt.now)
+        steps += 1
+    if rt.now == math.inf:
+        return  # the run ended in it
+    # Again whole, on the writes as decided by now and not as its stops read them.
+    ran, cuts = t - start, stage.contention_cuts(start)
+    starts = stage.launch_pauses(start)
+    again, _ = law.run(start, work, stage.contention_at, cuts, starts, z=z)
+    m, r = stage.contention_mean(start, t)
+    logger.info(
+        "compass: launch run, stage %d: from %r, %r s of work took %r s (%r s on the "
+        "writes as decided), %d steps, %.3f writes contending, %.3f calls on the "
+        "wire, factor %r",
+        stage._stage,
+        start,
+        work,
+        ran,
+        again - start,
+        steps,
+        m,
+        r,
+        z,
+    )
+    priced = stage._workers.call_func("compass_relaunch", ran, steps, wait_out=True)
+    for name, value in priced.items():
+        setattr(reply, name, value)
+    # The clock can be past its exit: a call decided since the last stop may end the
+    # launch sooner than that stop projected.
+    reply.predicted_s = max(0.0, called + reply.predicted_s - rt.now)
+    stage._serial_tl.amend(*window_of(reply))
+    launch[1] = t
+    _launch_seen(stage)
 
 
 #: How far past a note's time `pd_note` projects the calls on the wire and
@@ -1012,6 +1165,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 self._nic.done, self._nic.done_new = Wire(), []
         # COMPASS_KV_HELPER_HOST: the send workers' host time under contention (None: unset).
         self._hh = helper_host_check(self)
+        # COMPASS_HOST_LAUNCH_RUN: the fluid holds the law (None: unset).
+        launch_run_check(self)
         if self._serve is not None and self.is_producer:
             # A later stage then polls at the head's idle cadence, as a chunked
             # producer's does (`PPEngineCoreProc._downstream_busy_loop`), so its
@@ -2310,6 +2465,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         arrived at `a` from decode rank pair `pair`."""
         if getattr(self, "_pool_cap", None) is not None:  # COMPASS_KV_SEND_POOL
             self._pool_waiting.append((pair, transfer_id, a, blocks))
+            if _contention(self) is not None and a < self._rt.now:
+                # COMPASS_HOST_LAUNCH_RUN: it starts before any call past its arrival
+                # is decided, which then meets its writes.
+                SimulatedKVConnectorScheduler._serve_settle(self, self._rt.now, a)
             SimulatedKVConnectorScheduler._serve_settle(self, self._rt.now)
             return
         nbytes = self._transfer[self._stage].bytes_moved(blocks)
@@ -2326,6 +2485,59 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         if getattr(self, "_serial", None) is not None:  # COMPASS_KV_SERIAL_SLOTS: each write until its own end
             return list(self._tasks_ended) + [(job.a, math.inf, 1) for job, *_ in self._jobs for _ in job.open_asks()]
         return list(self._tasks_ended) + [(job.a, math.inf, job.serve.writes) for job, *_ in self._jobs]
+
+    def launch_pauses(self, t: float) -> list[float]:
+        """`contention.LAUNCH_RUN`: the starts of this stage's writes, as far as
+        decided, whose pause of a launch is not over at `t`. They are read off the
+        writes, and none is forgotten by it: a later stage's launch can begin before
+        its forward's call."""
+        law, writes = _contention(self), self._serve.writes
+        begun = {job.a for job, *_ in self._jobs}
+        begun.update(self._wspans.started(t - law.tau_s - writes * law.spread_s))
+        starts = (s for a in sorted(begun) for s in law.write_starts(a, writes))
+        return [s for s in starts if s > t - law.tau_s]
+
+    def _in_service(self, t: float) -> tuple[int, int, int]:
+        """`contention.LAUNCH_RUN`: at `t`, this stage's write tasks in
+        service, its calls on the wire and its writes waiting for the device."""
+        jobs = [job for job, *_ in self._jobs if job.a <= t]
+        live = sum(1 for job in jobs for w in job.writes if w[1] > 0)
+        tasks = min(self._pool_cap, live + self._wspans.count(t))
+        return tasks, self._nic.on_wire(t), self._nic.idle.count(t)
+
+    def contention_at(self, t: float) -> tuple[int, int]:
+        """`contention.LAUNCH_RUN`: the writes that contend with a launch at
+        `t` and the calls on the wire, as far as decided."""
+        tasks, wire, idle = self._in_service(t)
+        wire = min(wire, tasks)
+        return max(0, tasks - wire - idle), wire
+
+    def contention_cuts(self, t: float) -> list[float]:
+        """`contention.LAUNCH_RUN`: the times past `t` at which
+        `contention_at` changes, as far as decided."""
+        nic = self._nic
+        cuts = [f[2] for f in nic.flows.values()] + [job.a for job, *_ in self._jobs]
+        for wire in (self._wspans, nic.ended, nic.idle):
+            cuts += wire.after(t)
+        return [x for x in cuts if x > t]
+
+    def contention_mean(self, start: float, end: float) -> tuple[float, float]:
+        """`contention.LAUNCH_RUN`: `contention_at` over a launch from `start`
+        to `end`, by time."""
+        cuts = [x for x in self.contention_cuts(start) if x < end]
+        cuts = sorted({start, end, *cuts})
+        spans = [(b - a, self.contention_at(a)) for a, b in itertools.pairwise(cuts)]
+        whole = max(end - start, 1e-12)
+        return tuple(sum(s * x[i] for s, x in spans) / whole for i in (0, 1))
+
+    def _contention_heads(self, job, t: float) -> None:
+        """`contention.LAUNCH_RUN`: `job`, a transfer that starts its writes
+        at `t` one after the other: each one's first ask lies its head after."""
+        tasks, wire, idle = self._in_service(t)
+        law, launching = _contention(self), self._nic.launching(t)
+        for j, w in enumerate(job.writes):
+            m = min(self._pool_cap, tasks + j + 1) - wire - idle
+            w[0] += law.head(job.n, max(1, m) + launching)
 
     def _serve_settle(self, now: float, horizon: float | None = None) -> None:
         """Decide this stage's writes up to `now` (`_serve_decide`); under
@@ -2377,6 +2589,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 job = StageServe(self._serve, t, self._transfer[self._stage].bytes_moved(blocks))
             if serial is not None and getattr(self, "_hh", None) is not None:  # COMPASS_KV_HELPER_HOST: the law, B per write
                 job.hh, job.hh_b = self._hh, [0.0] * len(job.writes)
+            if _contention(self) is not None:  # COMPASS_HOST_LAUNCH_RUN: its heads
+                SimulatedKVConnectorScheduler._contention_heads(self, job, t)
             self._jobs.append((job, pair, transfer_id, blocks))
             if getattr(self, "_notice", False):  # a projected stop never saw it
                 _input_seen(self, -math.inf)
