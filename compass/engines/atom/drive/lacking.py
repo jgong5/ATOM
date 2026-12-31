@@ -877,7 +877,7 @@ def _unclassified(atom_args, machine, config) -> list[str]:
             halves = (total // 2,), (total - total // 2,)
             steps["P"].append(asked(rows, micro_batch_tokens=halves))
     if config.enable_tbo_decode and schedulable_bound(config) > 2:
-        steps["D"].append(asked((decode,) * 4, micro_batch_tokens=((2,), (2,))))
+        steps["D"].append(asked((decode,) * 4, micro_batch_tokens=((2 * n,), (2 * n,))))
     names, reasons, stages = [], {}, engine.pipeline_parallel_size
     for stage in range(stages):
         on = f" on pipeline stage {stage}" if stages > 1 else ""

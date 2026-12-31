@@ -508,31 +508,32 @@ def test_the_steps_asked_of_the_roofline_are_those_the_arguments_schedule(
 
 SPLIT = ((8192,), ((4096,), (4096,)))
 DECODES = ((1,) * 4, ((2,), (2,)))
+VERIFIES = ((4,) * 4, ((8,), (8,)))
 
 
 @pytest.mark.parametrize(
-    "stated, role, bar, asked",
+    "stated, args, bar, asked",
     [
-        ({}, None, "8192", [SPLIT, DECODES]),
-        ({"enable_tbo_decode": False}, None, "8192", [SPLIT]),
-        ({"enable_tbo": False, "enable_tbo_decode": False}, None, "8192", []),
-        ({}, "kv_producer", "8192", [SPLIT]),
-        ({}, "kv_consumer", "8192", [DECODES]),
-        ({}, None, "0", [((2,), ((1,), (1,))), DECODES]),
+        ({}, MTP3, "8192", [SPLIT, VERIFIES]),
+        ({"enable_tbo_decode": False}, [], "8192", [SPLIT]),
+        ({"enable_tbo": False, "enable_tbo_decode": False}, [], "8192", []),
+        ({}, on_side("kv_producer"), "8192", [SPLIT]),
+        ({}, on_side("kv_consumer"), "8192", [DECODES]),
+        ({}, [], "0", [((2,), ((1,), (1,))), DECODES]),
         (
             {"max_model_len": 3000},
-            None,
+            [],
             "8192",
             [((3000, 3000, 2192), SPLIT[1]), DECODES],
         ),
         (
             {"long_prefill_token_threshold": 4096},
-            None,
+            [],
             "8192",
             [((4096,) * 2, SPLIT[1]), DECODES],
         ),
-        ({"max_num_batched_tokens": 8191}, None, "8192", [DECODES]),
-        ({"max_model_len": 4095, "max_num_seqs": 2}, None, "8192", []),
+        ({"max_num_batched_tokens": 8191}, [], "8192", [DECODES]),
+        ({"max_model_len": 4095, "max_num_seqs": 2}, [], "8192", []),
     ],
     ids=[
         "all",
@@ -548,11 +549,11 @@ DECODES = ((1,) * 4, ((2,), (2,)))
     ],
 )
 def test_the_split_steps_asked_are_the_least_the_configuration_schedules(
-    tmp_path, monkeypatch, unrated, views, stated, role, bar, asked
+    tmp_path, monkeypatch, unrated, views, stated, args, bar, asked
 ):
     monkeypatch.setenv("ATOM_TBO_PREFILL_MIN_TOKENS", bar)
     config = SimpleNamespace(**vars(WHOLE) | TBO | stated)
-    args = ["--model", str(tmp_path), *(on_side(role) if role else [])]
+    args = ["--model", str(tmp_path), *args]
 
     found = lacking._unclassified(args, MachineSpec.from_mapping(A0), config)
 
