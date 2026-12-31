@@ -37,8 +37,8 @@ from compass.pricing.step.step_linear import (
 #: Device seconds per unit of each feature, by vector. One serve picks no `slot(k)`: at
 #: 1 a decode's is its context again, whose seconds a fit may split between the two.
 KNOWN = {
-    "prefill": (9e-3, 4e-6, 2e-4, 4e-10, 5e-10, 6e-8, 1),
-    "prefill_ones": (1e-2, 5e-6, 1e-4, 5e-10, 4e-10, 7e-8, 3e-8, 1),
+    "prefill": (9e-3, 4e-6, 2e-4, 4e-10, 5e-10, 6e-8, 9e-8, 1),
+    "prefill_ones": (1e-2, 5e-6, 1e-4, 5e-10, 4e-10, 7e-8, 8e-8, 3e-8, 1),
     "eager": (5e-3, 6e-4, 1e-8, 5e-9, 0, 1),
 }
 KNOWN = {key: dict(zip(ENGINE_COLUMNS[key], c)) for key, c in KNOWN.items()}

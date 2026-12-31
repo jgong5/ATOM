@@ -249,7 +249,7 @@ an intercept per rung; `cached_seqs`, prefill plus its rows with cached
 context, each a cost whatever its history's length.
 `MIXED_FORM` is a form of its own, `fit`'s and not the command's: `StepLinearLaw`'s
 mixed form, for the steps of an engine that batches prefill and decode rows in one.
-Its vectors are over `ENGINE_COLUMNS`, the products of `fit`'s `operators` option at a
+Its vectors are over `engine_columns`, the products of `fit`'s `operators` option at a
 coefficient of 1, the prompt ones in the row order of its `order` option. `slots`
 gives `slot`'s `k` by kind, `pick_slots` those left out. No step is dropped as an
 outlier, nor so called warm: where nearly every step has one row, those of more are the
@@ -411,6 +411,7 @@ from compass.pricing.step.step_linear import (
     decode_key,
     dummy_view,
     eager_dummy,
+    engine_columns,
     engine_counts,
     engine_key,
     gather_column,
@@ -482,7 +483,7 @@ MOE_BANDS = 4
 #: 430k facets; pooled with real_pw_c1's, joggled, to 2.9M, a 1.8 GB law
 #: whose runs advanced about 3x slower).
 HULL_EXACT_FREE = 6
-#: How far above the least held-out p90 a smaller `k` is taken (`pick_slots`).
+#: How far above a larger `k`'s held-out p90 a smaller one is taken (`pick_slots`).
 SLOT_P90 = 0.01
 HOST_KINDS = ("decode", "prefill", "middle")
 HOST_FEATURES = ("step", "tokens", "seqs")
@@ -3693,7 +3694,9 @@ def _hull(
     holds every point and may hold more. A feature affine in an earlier one on
     the set is held to it by two opposed facets, as a constant one is by
     `equal`, unless `affine` is false: then qhull refuses that flat set. With `flat`
-    a set that spans none gets `_pair_hull`'s too, and the hull states its `kind`."""
+    a set that spans none gets `_pair_hull`'s too, the hull states its `kind`, and
+    its distinct points are hulled first: qhull ran without end on 130 prompt steps
+    of which 58 repeat another's point."""
     from scipy.spatial import ConvexHull, QhullError
 
     kind = "exact"
@@ -3723,10 +3726,10 @@ def _hull(
         elif len(free) > HULL_EXACT_FREE:
             hulled, kind = _pair_hull(unit[:, free]), "pairwise"
         else:
+            distinct = np.unique(unit[:, free], axis=0)
             try:
-                hulled = ConvexHull(unit[:, free]).equations
+                hulled = ConvexHull(distinct if flat else unit[:, free]).equations
             except QhullError:
-                distinct = np.unique(unit[:, free], axis=0)
                 try:
                     hulled = ConvexHull(distinct).equations
                 except QhullError:
@@ -4036,6 +4039,8 @@ def _check_mixed(samples, options, draft: bool) -> None:
     """Refuses `samples` and `options` the mixed form cannot be fitted on."""
     taken = ("form", "dp", "operators", "order", "slots")
     other = [k for k, v in (options or {}).items() if v and k not in taken]
+    kinds = {*(options.get("slots") or {})} - {"decode", "prefill"}
+    other += [f"a slot's k for {kind}" for kind in sorted(kinds)]
     if _options(options)[1] > 1 or draft or any(_drafted(s) for s in samples):
         other.append("a data-parallel group or a draft")
     if other:
@@ -4052,13 +4057,31 @@ def _slot_kind(key: str) -> str:
     return "prefill" if key.startswith("prefill") else "decode"
 
 
+def _beaten(errors: dict, rows, k: int) -> dict | None:
+    """The first larger `k` of `errors`, each one's over the same steps of `rows` rows,
+    whose p90 is over `SLOT_P90` less than `k`'s: over all steps, or over those the two
+    count apart, where they are `SLOT_CELL_STEPS` or more. Few steps of a recording may
+    be of row counts that tell the two, and the p90 over all does not see them."""
+    for other in (o for o in errors if o > k):
+        apart = np.gcd(rows, k) != np.gcd(rows, other)
+        for on in (rows > 0, apart):
+            if not on.all() and on.sum() < SLOT_CELL_STEPS:
+                continue
+            had, has = (
+                float(np.percentile(np.array(errors[j])[on], 90)) for j in (k, other)
+            )
+            if had > has + SLOT_P90:
+                return {"by": other, "steps": int(on.sum()), "p90": [had, has]}
+    return None
+
+
 def pick_slots(samples, options) -> dict:
     """The `k` of the mixed form's decode and of its prompt vectors (`_slot_kind`), each
     beside its evidence. A load is one recorded serve, a sample's `source`. Of the powers
-    of two up to the most rows a step has, the smallest whose p90 error, on each load
-    priced by the vectors solved on the others, is within `SLOT_P90` of the least; 1, and
-    why, where no two loads of `SLOT_CELL_STEPS` steps price each other. A kind's entry
-    in the `slots` option is kept as given."""
+    of two up to the most rows a step has, the smallest no larger one beats (`_beaten`)
+    on each load priced by the vectors solved on the others; 1, and why, where no two
+    loads of `SLOT_CELL_STEPS` steps price each other. A kind's entry in the `slots`
+    option is kept as given."""
     picked, given = {}, options.get("slots") or {}
     for kind in ("decode", "prefill"):
         if kind in given:
@@ -4072,7 +4095,7 @@ def pick_slots(samples, options) -> dict:
         most = max((max(len(v.requests), v.graph_rows or 0) for v in views), default=0)
         if sum(len(steps) >= SLOT_CELL_STEPS for steps in loads.values()) < 2:
             most = 0
-        p90 = {}
+        errors, counts = {}, []
         for k in (2**i for i in range(most.bit_length())):
             cols = _columns({**options, "slots": {kind: {"k": k}}})
             rows = [
@@ -4080,20 +4103,24 @@ def pick_slots(samples, options) -> dict:
                 for load, steps in loads.items()
                 for r in _features(steps, MIXED_FORM, 1, cols=cols)[0]
             ]
-            errors = []
+            errors[k], counts = [], []
             for load, key in dict.fromkeys((load, r[0]) for load, r in rows):
-                names = ENGINE_COLUMNS[key]
+                names = engine_columns(key, cols["order"])
                 on = [[(0, *r)] for o, r in rows if o != load and r[0] == key]
                 if len(on) <= len(names):
                     continue  # as `fit` has it, no vector: nothing prices these
                 solved = _fit_steps(on, names, lambda r: r[2], drops=False, given=1)
                 mine = [r for o, r in rows if o == load and r[0] == key]
-                errors += [abs(np.dot(solved["coef"], r[1]) / r[2] - 1) for r in mine]
-            if errors:
-                p90[str(k)] = float(np.percentile(errors, 90))
-        if p90:
-            k = min(int(k) for k, p in p90.items() if p <= min(p90.values()) + SLOT_P90)
-            picked[kind] = {"k": k, "held_out_p90": p90}
+                counts += [r[1][names.index("rows")] for r in mine]
+                errors[k] += [
+                    abs(np.dot(solved["coef"], r[1]) / r[2] - 1) for r in mine
+                ]
+        if counts:
+            beaten = {k: _beaten(errors, np.array(counts), k) for k in errors}
+            k = next(k for k, by in beaten.items() if not by)
+            p90 = {str(k): float(np.percentile(e, 90)) for k, e in errors.items()}
+            passed = {str(j): by for j, by in beaten.items() if j < k}
+            picked[kind] = {"k": k, "held_out_p90": p90, "beaten": passed}
         else:
             told = ", ".join(f"{len(v)} of {load}" for load, v in loads.items())
             why = f"no two loads of {SLOT_CELL_STEPS} steps price each other: "
@@ -4306,8 +4333,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         solves += [(k, base) for k in rungs]
     if mixed:
         solves = [
-            (k, list(columns))
-            for k, columns in ENGINE_COLUMNS.items()
+            (k, list(engine_columns(k, cols["order"])))
+            for k in ENGINE_COLUMNS
             if k != PREFILL_ONES or cols["order"] == BY_TOKENS
         ]
     for key, names in solves:
@@ -4856,11 +4883,15 @@ def token_band(tokens: int) -> str:
     return f"{lo}+" if hi is None else f"{lo}-{hi}"
 
 
-def _band(key: str, counts) -> str:
+def _band(key: str, counts, ones: int = 0) -> str:
+    """The band a step of `counts` is graded in, `ones` its one-token rows, where the
+    step is of the mixed form."""
     if not key.startswith("prefill"):
         return f"decode rung {key}"
-    ones = ", beside one-token rows" if key == PREFILL_ONES else ""
-    return f"prefill tokens {token_band(counts[1])}{ones}"
+    beside = ", beside one-token rows" if key == PREFILL_ONES else ""
+    if ones >= 8 and counts[1] < TOKEN_BANDS[0]:
+        beside = ", beside 8 or more one-token rows"
+    return f"prefill tokens {token_band(counts[1])}{beside}"
 
 
 def priced_rank(ranks: dict):
@@ -4912,6 +4943,11 @@ def _held_out(samples, options, seed, whole=None, draft: bool = False, folds=Non
     for i, (run, ranks, law) in enumerate(folds):
         routing = _law_routing(law)
         ran = _eager_steps(ranks, _buckets(options)) if apart else {}
+        ones = {
+            s.step: sum(r.query_tokens == 1 for r in s.view.requests)
+            for s in ranks[0]
+            if form == MIXED_FORM
+        }
         for group in _groups(
             ranks,
             form,
@@ -4947,7 +4983,7 @@ def _held_out(samples, options, seed, whole=None, draft: bool = False, folds=Non
                 ]
                 error = max(price) / seconds - 1.0
             top = mine[priced_rank({j: (p, mine[j][0]) for j, p in enumerate(price)})]
-            yield run, name, _band(key, top[0]), top, error
+            yield run, name, _band(key, top[0], ones.get(step, 0)), top, error
 
 
 def _row_rungs(rungs, groups=None) -> list:
