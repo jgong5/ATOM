@@ -434,7 +434,7 @@ def _laid_on_roofline(stores, config, spec, side, one, args, env, seen) -> dict:
     walked = (ROOFLINE, spec.digest(), tuple(args), tuple(env.items()))
     if walked not in seen:
         with _env(env):
-            seen[walked] = _or_refused(_classified, args, spec)
+            seen[walked] = _or_refused(_classified, args, spec, config)
     return _layout_state([seen[walked]], read)
 
 
@@ -1017,7 +1017,8 @@ def _judged(
                 elif (walked := (ROOFLINE, machine.digest(), *instance)) in seen:
                     law = seen[walked]
                 else:
-                    law = seen[walked] = _or_refused(_classified, args, machine)
+                    given = args, machine, config
+                    law = seen[walked] = _or_refused(_classified, *given)
                 machine = runfile.at_own_aiter(machine, law)
                 given = store, config, machine, None if roofline else law
                 readings = _readings(*given, side, one, env)
@@ -1068,12 +1069,12 @@ def _readings(store, config, machine, law, side: str, one: dict, env: dict) -> d
     return readings
 
 
-def _classified(args, machine) -> dict:
+def _classified(args, machine, config) -> dict:
     """The step roofline's verdict on the model ATOM's arguments `args` build
     on the meta device of `machine`'s arch: ``refused`` with the line `compass run
     --check` prints where it leaves a module unclassified or refuses their steps;
     else ``classified``."""
-    if left := lacking._unclassified(args, machine):
+    if left := lacking._unclassified(args, machine, config):
         return {"verdict": "refused", "requirement": None, "reason": left[0]}
     return {"verdict": "classified", "requirement": None, "reason": CLASSIFIED}
 

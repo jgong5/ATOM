@@ -19,6 +19,7 @@ import pathlib
 
 import pytest
 from test_backend_step_roofline_dsa import GLM53, MTP3, PRODUCER
+from test_run_lacking import WHOLE
 
 from compass.cost import node
 from compass.cost.spec import MachineSpec
@@ -54,7 +55,7 @@ def test_a_pp_side_under_its_partition_walks_every_layer_once_on_its_stage(
         node, "_child", lambda fn, *a: stages.append(child(fn, *a)) or stages[-1]
     )
 
-    assert lacking._unclassified(args, MACHINE) == []
+    assert lacking._unclassified(args, MACHINE, WHOLE) == []
     layers = [
         sorted({m.layer for m in s if m.kind == "mla_attention" and not m.passes})
         for s in stages
@@ -99,5 +100,5 @@ def test_a_module_left_unclassified_is_named_with_its_stage_above_width_1(
 ):
     args = ["--model", str(tmp_path), "-pp", width]
 
-    assert lacking._unclassified(args, MACHINE) == [LEFT + named]
+    assert lacking._unclassified(args, MACHINE, WHOLE) == [LEFT + named]
     assert stand_in == list(range(int(width)))
