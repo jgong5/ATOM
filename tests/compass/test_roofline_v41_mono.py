@@ -223,6 +223,9 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
     assert us is None or more * 1e6 == pytest.approx(us, abs=0.001)
 
 
+UNLIKE = _step((5, 1024, True), *[(6, 1024, True)] * 8)
+
+
 @pytest.mark.parametrize(
     "name,step,us",
     [
@@ -245,6 +248,7 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
         ("hi off", _step(*[(6, 1024, True)] * 8), 3.030),  # Mono's layers wait too
         ("hi off", _step(*[(6, 1024, True)] * 9), 1.572),  # 16 verifies' 96 rows
         ("hi off", _step(*[(6, 1024, True)] * 43), 1.572),
+        ("hi off", dataclasses.replace(UNLIKE, target_bs=16), 1.572),  # 96 rows too
         ("hi off", _step(*[(6, 1024, True)] * 64), 1.597),  # 20,480 bytes
         ("hi off", _step(*[(6, 1024, True)] * 65), 0),
         ("hi 256 experts", _decode(48), 0),  # no layer of Mono's, its indexer past them
