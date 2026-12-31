@@ -34,9 +34,8 @@ import bisect
 import dataclasses
 import functools
 import re
-from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from itertools import count, cycle
+from itertools import cycle
 from math import comb, inf
 
 import numpy as np
@@ -1395,14 +1394,14 @@ def _held_rows(rows, share: int) -> list[list[RequestShape]]:
     """`rows` as a token-parallel step's ranks hold them, `share` query rows each, in
     order, a request on as many as the longest: one that straddles two ranks reads its
     keys on both."""
-    ranks, most = defaultdict(list), max(r.query_tokens for r in rows)
-    for start, r in zip(count(0, most), rows):
-        end = start + r.query_tokens
+    ranks, most = {}, max(r.query_tokens for r in rows)
+    for n, r in enumerate(rows):
+        start, end = n * most, n * most + r.query_tokens
         for rank in range(start // share, (end - 1) // share + 1):
             last = min(end, (rank + 1) * share)
             own = last - max(start, rank * share)
             own = RequestShape(own, r.context_tokens - end + last, r.decode)
-            ranks[rank].append(own)
+            ranks.setdefault(rank, []).append(own)
     return list(ranks.values())
 
 
@@ -1461,17 +1460,16 @@ def _sparse_attention(m: Module, view: BatchView, tokens: int, share=1) -> Work:
         ran = max(ran, tokens)  # an eager step's pad rows
         # Priced without its pads, a step may replay a graph Mono has no kernel for.
         at = edges and edges[min(ran, len(edges)) - 1]
-        scorer = {"heads": index_heads, "dim": index_dim, "fmt": m.index, "cap": cap}
-        scores = functools.partial(_index_scores, ratio=ratio, **scorer)
-        scored = rows
+        scorer, scored = (ratio, index_heads, index_dim, m.index, cap), rows
         if at is None:
             held = _held_rows(rows, ran // cp if ran <= len(edges) else ran)
-            scored, at = max(held, key=lambda own: scores(own).bytes), ()
+            scored = max(held, key=lambda own: _index_scores(own, *scorer).bytes)
+            at = ()
         for ranks in dict.fromkeys((1, cp)):
             past = (bisect.bisect_left(at, r.context_tokens // ratio) for r in scored)
             own = [r for r, n in zip(scored, past) if n % 2 == (ranks > 1)]
             if own:
-                part = scores(own)
+                part = _index_scores(own, *scorer)
                 flops = {f: n / ranks for f, n in part.flops_by_format.items()}
                 work += Work(flops, part.bytes / ranks)
     if size:

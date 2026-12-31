@@ -28,6 +28,7 @@ import collections
 import contextlib
 import copy
 import functools
+import itertools
 import logging
 import os
 from dataclasses import replace
@@ -718,7 +719,7 @@ def _v41_metadata(found, tree, config, layers=0, rest=False, runs=True) -> list:
         if block.attn.indexer is not None and spec.candidate_source is None
     }
     meta = Module("", "launch", (6, 10, 2048 * len(scored) * fp4))
-    steps, most = (), 0
+    steps, most = set(), 0
     if alone:
         plan = key_plan(tree, config.max_model_len, config.tensor_parallel_size, dp)
         most, sizes = plan.rows, schedulable_ladder(config)
@@ -726,21 +727,14 @@ def _v41_metadata(found, tree, config, layers=0, rest=False, runs=True) -> list:
         built = set(map(plan.width, widths)) or set(map(plan.width, range(most + 1)))
         spec = config.speculative_config
         longest = 1 + (spec.num_speculative_tokens or 0 if spec else 0)
-
-        def serves(bs, q):  # `MonoIndexerModel.forward`
+        for n, q in itertools.product(range(1, most + 1), range(1, longest + 1)):
+            bs = next((s for s in sizes if s >= n), n)
             fits = bs * -(-q // WALK_ROWS) < BLOCKS  # `pieces_fit`
-            return layers < bs * q <= most and plan.width(bs * q) in built and fits
-
-        runs_at = {
-            (n, q): next((s for s in sizes if s >= n), n)
-            for n in range(1, most + 1)
-            for q in range(1, 1 + longest)
-        }
-        steps = [(n, q) for (n, q), bs in runs_at.items() if serves(bs, q)]
-        # A batch of unlike verifies runs at its longest.
-        unlike = {(runs_at[n, q] * q, 0) for n, q in steps}
-        ragged = [(n, q, False) for n, q in steps if plan.width(n * q) not in built]
-        steps += [*unlike, *ragged]
+            if fits and layers < bs * q <= most and plan.width(bs * q) in built:
+                # A batch of unlike verifies runs at its longest.
+                steps |= {(n, q), (bs * q, 0)}
+                if plan.width(n * q) not in built:
+                    steps.add((n, q, False))
 
     def opens(m):
         apart = {"apart": (m, meta)}
