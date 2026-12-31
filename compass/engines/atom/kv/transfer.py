@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from compass.core.switches import switch_on
 from compass.cost.json_file import finite
 from compass.cost.kv_transfer import Link, ServeModel, TransferModel
+from compass.engines.atom.kv.send_card import CardLaw, Played
 
 
 def _number(path: str, name: str, v) -> float:
@@ -593,7 +594,8 @@ class NicPS:
     before `tl` (learned late: a write request taken after the fluid ran past its
     post) joins at `tl` with what it would have moved since its bytes started at
     the rate there taken off; the calls ended before are not re-priced --
-    `settle_serial`'s 'decided once' carried to the fluid."""
+    `settle_serial`'s 'decided once' carried to the fluid. Under a
+    `send_card.CardLaw` a call ends once it is back, after its last byte."""
 
     def __init__(self, law: PSLaw) -> None:
         self.law = law
@@ -618,11 +620,21 @@ class NicPS:
         # its calls ended on the wire (each a Wire), and its latest launches, each
         # ``[start, end as far as known]``.
         self.contention = self.idle = self.ended = self.launches = None
+        # COMPASS_KV_SEND_CARD (`set_card`; None and empty: unset): the rank's Store
+        # copies as the card has played them, and when each call whose bytes are
+        # through is back, by its seq.
+        self.played = None
+        self.back: dict = {}
 
     def contend(self, law) -> None:
         """`contention.LAUNCH_RUN`: price the stage's send threads by `law`."""
         self.contention, self.launches = law, []
         self.idle, self.ended = Wire(), Wire()
+
+    def set_card(self, law: CardLaw) -> None:
+        """`send_card.SEND_CARD`: price the stage's calls by `law` in the fair-share
+        law's place, beside the rank's Store copies in its windows' (`gets`, `puts`)."""
+        self.law, self.played = law, Played()
 
     def launching(self, t: float) -> bool:
         """`contention.LAUNCH_RUN`: whether the stage's main thread launches a
@@ -639,6 +651,7 @@ class NicPS:
         clones); the windows are copied, the original left as it was."""
         c = NicPS(self.law)
         c.seq, c.tl, c.token = self.seq, self.tl, self.token
+        c.back = dict(self.back)
         c.gets, c.puts = self.gets.copy(), self.puts.copy()
         for s, f in self.flows.items():
             job = remap[id(f[3])]
@@ -710,12 +723,14 @@ class NicPS:
         start (None with none)."""
         if not self.flows:
             return None
-        # what the answer reads: the flows change only with tl (`advance`), seq (a post) or their count (an end)
-        key = (self.tl, self.seq, len(self.flows), self.gets, self.gets.ver, self.puts, self.puts.ver)
+        # what the answer reads: the flows change only with tl (`advance`), seq (a post) or their count (an end),
+        # and a call's time back is set once (the count of `back`)
+        key = (self.tl, self.seq, len(self.flows), len(self.back))
+        key += (self.gets, self.gets.ver, self.puts, self.puts.ver)
         if key == self._ne_key:
             return self._ne_val
         fl, copied = self.flows, False  # read in place; copied (bytes left, bytes start) once a window passes a boundary
-        t, n = self.tl, len(self.flows)
+        t, n, back = self.tl, len(self.flows), self.back
         while True:
             gets, puts, nb = self._wstate(t)
             r = self.law.rate(n, gets, puts)
@@ -723,7 +738,7 @@ class NicPS:
             best = None
             for s, f in fl.items():
                 if f[1] <= t:
-                    e = t + max(f[0], 0.0) / r
+                    e = back[s] if s in back else t + max(f[0], 0.0) / r
                     if best is None or (e, s) < best:
                         best = (e, s)
             if best is not None and best[0] <= nxt:
@@ -739,9 +754,10 @@ class NicPS:
         return best
 
     def ends(self) -> dict:
-        """Each call's end on the wire were no call to start, by seq."""
+        """Each call's end on the wire were no call to start, by seq; its last byte's
+        time where a `send_card.CardLaw` still has to say when it is back."""
         c = NicPS(self.law)
-        c.tl, c.gets, c.puts = self.tl, self.gets, self.puts
+        c.tl, c.gets, c.puts, c.back = self.tl, self.gets, self.puts, self.back
         c.flows = {s: [f[0], f[1], f[2], None, f[4], f[5]] for s, f in self.flows.items()}
         out = {}
         while c.flows:
@@ -1021,13 +1037,16 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
     calls on the NIC at the post (``nsum``) are kept as `decide` keeps them. A
     fluid that holds a `contention.Contention` prices its send threads by it: a
     call asked is ready after its worker's wait alone, and each gap and tail is
-    the law's at the contenders of the call's end.
+    the law's at the contenders of the call's end. Under a `send_card.CardLaw` a
+    call whose bytes are moved ends `CardLaw.back_s` later, at the threads that
+    want the lock by then.
     With `first` (`first_done`, ``until`` inf) it stops once nothing left
     can end before the earliest transfer (with `writes`, write) end past `after`
     it has decided, and returns it (``inf`` for none) as a `Projection`, with what
     deciding it read that the stage's later passes could read otherwise; without,
     the pass's own `Projection`, its `at` ``inf`` (a note's, `project_ps`)."""
     ps, lock = nic.law, nic.contention
+    card = ps if isinstance(ps, CardLaw) else None  # COMPASS_KV_SEND_CARD
     hold = ps.call_ps_issue_hold_s
     # For a `Projection`: the latest ask whose serial wait was read, whether a first slot's helper-host head was
     # priced, the earliest push of a call popped after a tied one of a later write, and the end that set `best`.
@@ -1038,11 +1057,15 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
         live = sum(1 for job in jobs if job.a <= t for w in job.writes if w[1] > 0)
         return min(cap, live + spans.count(t))
 
+    def wanting(t: float, own: int = 0) -> int:
+        """`contention.LAUNCH_RUN`: the send threads that want the lock at `t`; `own`
+        counts a write that has no bytes left."""
+        return min(cap, tasks(t) + own) - len(nic.flows) - nic.idle.count(t)
+
     def contenders(t: float, own: int = 0) -> int:
         """`contention.LAUNCH_RUN`: what the thread of a call that ended at `t`, off
-        the wire, meets; `own` counts its write once that has no bytes left."""
-        m = min(cap, tasks(t) + own) - len(nic.flows) - nic.idle.count(t)
-        return max(1, m) + nic.launching(t)
+        the wire, meets, itself included; `own` as `wanting` counts it."""
+        return max(1, wanting(t, own)) + nic.launching(t)
 
     def asked(w) -> bool:
         return w[1] > 0 and (w[0] < until if before else w[0] <= until)
@@ -1087,6 +1110,7 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
     def end_call(seq: int, t: float) -> None:
         nonlocal best, found
         f = nic.flows.pop(seq)
+        nic.back.pop(seq, None)
         job, j = f[3], f[4]
         del nic.where[(id(job), j)]
         w = job.writes[j]
@@ -1149,6 +1173,13 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
                 break  # the rest past until: undecided
             nic.advance(te)
             at = te
+            if card is not None:  # COMPASS_KV_SEND_CARD: the last byte, then the return
+                if ne[1] in nic.back:
+                    end_call(ne[1], te)
+                else:
+                    k = wanting(te) + nic.launching(te)
+                    nic.back[ne[1]] = te + card.back_s(k)
+                continue
             end_call(ne[1], te)
             # calls that end with it but for rounding (equal shares from equal starts) end there too
             for s in [s for s, f in nic.flows.items() if f[1] <= te and f[0] <= 1e-9 * f[5]]:
