@@ -426,7 +426,9 @@ which `python -m compass.engines.sglang.operators` writes on that card, with the
 - `stamped` records the same serve with its loads, no step held. It is not a compared serve;
 - `split` divides each metric's gap between the simulated run and the stamped serve into the step
   law's part, the host law's, the wait in a launch, which no law prices, and the rest, by timing
-  the serve's own steps again with one law at a time in place of their own seconds.
+  the serve's own steps again with one law at a time in place of their own seconds. Its row "the
+  replay itself" is near zero by construction: an error in a step's recorded seconds lands in the
+  step law's row.
 
 **The 10% bar is met on hjbog-srdc-21** by each of six valid serves: three at `f953884b63` without the
 unequal streams, three at `2ae4651819` with them, each three against one simulated run. Both laws
