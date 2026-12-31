@@ -504,19 +504,27 @@ def test_split_replays_a_serve_by_the_laws_as_a_worker_charges_them(
     _record(tmp_path / "record")
     (tmp_path / "host.json").write_text(json.dumps({"laws": HOST}))
     D = 5e-3  # past a launch, so that the second step waits for the first
-    monkeypatch.setattr(split, "_law", lambda laws: lambda step: D)
-    first = split._steps(tmp_path / "record")[0]
-    steps = [first, first | {"now": first["launch_end"]}]
-    split._priced(steps, tmp_path)
+    monkeypatch.setattr(split, "_law", lambda laws: lambda step: step["D"])
+    first, *others = split._steps(tmp_path / "record")
+    alone = [s for s in others if "W_graph" in s and not s["graph_rows"]]
+    steps = [first | {"D": D}, first | {"D": D, "now": first["launch_end"]}]
+    # Two prompt steps on an idle card: the law prices one past its launch, not the other.
+    steps += [alone[0] | {"D": 0.1}, alone[1] | {"D": None}]
+    assert split._priced(steps, tmp_path) == 1
     rows = len(first["requests"])
     s = serve_laws.seconds(HOST, "graph_decode", rows, rows)
     handed, returned, end = [], first["now"], float("-inf")
-    for _ in steps:
+    for _ in range(2):
         read = returned + s["E"]
         idle = end < read
         returned, end = serve_laws.charge(read, s["W_launch"], D, end, s["W_graph"])
         handed.append(end + s["W_post"])
     assert not idle
+    for before, step, D in zip(steps[1:], alone, (0.1, alone[1]["elapsed_s"])):
+        tokens = sum(r.query_tokens for r in step["requests"])
+        s = serve_laws.seconds(HOST, "prefill", tokens, len(step["requests"]))
+        pause = step["now"] - before["handed"]
+        handed.append(handed[-1] + pause + s["E"] + s["W_graph"] + D + s["W_post"])
     replayed = split._replay(steps, lambda s: s["D"], lambda s: s["law"])
     assert replayed == pytest.approx(handed, rel=1e-12)
 
