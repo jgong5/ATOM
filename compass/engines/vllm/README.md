@@ -271,7 +271,7 @@ step of more rows than they were timed at.
 Each launch waits behind kernels that only read, so its products follow one another as in
 the recorded serve's held steps. Under 5 rows torch's `linear`, which times a layer's, picks a
 slower kernel than vLLM's function: 7.5 ms against 4.0 for a step of one row. So a decode step's are timed
-whole. A step with a prompt has too many row counts for that.
+whole. A step with a prompt has too many row counts for that. A TP rank's are timed with `--tp`; the fitted terms hold its all-reduces.
 
 The three runs that make the laws, in the image they are for:
 
@@ -305,9 +305,9 @@ step before no sooner.
 
 `W_loop` is the rest of the engine core's loop: from a launch's end to the update from the
 output it then takes, and from that output's hand-over to the next schedule. A law may leave
-it out, as one fitted from an older record does, or at a TP width over 1, whose loop
-[#6031](https://github.com/jgong5/ATOM/issues/6031) has to time: the run charges 0 s for it
-and the worker logs one warning. In four real serves of one request at a time, timed without
+it out, as one fitted from an older record does: the run charges 0 s for it
+and the worker logs one warning. At a TP or DP width over 1 the worker is a process of its own:
+the first part runs from the step's end, or from its launch's where that is later. In four real serves of one request at a time, timed without
 the recorder ([#6225](https://github.com/jgong5/ATOM/issues/6225)), the two parts of a decode
 step take 0.05 to 0.06 ms and 0.04 to 0.05 ms, the mean of each serve. Each step pays both at
 once, with `W_post`, which has two limits:
@@ -325,11 +325,16 @@ built the worker compares it, and the rest of the start, with each law's key
 host law's own and refuses nothing, as is a NUMA binding vLLM took unasked, which a
 run without cards never takes: only a run with `--no-numa-bind` refuses it. The host
 law's key also states `--disable-log-stats`, without which each step counts its
-statistics. The start is eager. Refused too: one law without the
+statistics. Both keys state each variable of `SIZING` (Memory readings, below) off its default:
+RCCL's move a TP rank's all-reduces. The start is eager. Refused too: one law without the
 other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two nodes or
 of none, and a host law of another kind, segment or number of coefficients. A step of a
 kind a law has no vector for ends the run. A start under laws other than by
 `vllm serve` is refused.
+
+The run file of a prefill-decode pair lists both sides' laws under `step_linear` and `host`.
+Each process takes the one whose key has its `kv_role`, as an ATOM stage does, and refuses none
+or two by name before it loads the model. Neither law holds the KV read, which `kv_link` prices.
 
 `node.processes` states the CPUs and memory nodes the recorded serve's engine core and
 each worker might use, as Linux lists them, such as
@@ -344,8 +349,9 @@ older than this list each process is `null`. Its host law's key states no
 `disable_log_stats` either, so every start refuses that law by that name.
 
 The worker logs `compass laws predict node and cards:`, that `node` and the host law's
-`numa_bind_auto` once, and on every run, laws or not, `compass step batch:` and each
-request's id, tokens and tokens computed before, as JSON, once a step. A request that
+`numa_bind_auto` once. On every run, laws or not, the engine core logs `compass step batch:`
+once a step, with JSON of its `requests`, each one's id, tokens and tokens computed before, and
+its `elapsed_s` as vLLM's iteration log times it, any KV read included. A request that
 asks for output logprobs has a fourth value, the top tokens it asks for, -1 for the whole
 vocabulary. A step priced outside the range its law was fitted on also logs
 `compass step extrapolated:` and the price's source.

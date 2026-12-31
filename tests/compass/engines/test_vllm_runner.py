@@ -442,7 +442,7 @@ READERS = ["vllm::unified_attention_with_output", "vllm::unified_kv_cache_update
     ],
 )
 def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
-    runner, monkeypatch, caplog, submodule, mode, compiler, eager, cuts, whole
+    runner, monkeypatch, submodule, mode, compiler, eager, cuts, whole
 ):
     # Held here, so that the worker plants no stand-in past this test.
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
@@ -496,7 +496,6 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     worker.load_model()
     once = not eager and mode != 1
     walk.assert_called_once_with(worker.model, whole, once)
-    caplog.set_level("INFO", "compass")
     for so, lens in (_step(5), _step(1, new=100)):
         so.total_num_scheduled_tokens, worker.lens, worker.asks = 1, lens, {}
         for new in so.scheduled_new_reqs:
@@ -516,7 +515,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     asked = Logprobs(2, project.LOGPROB_PASSES, top=5)
     assert [v.logprobs for v in priced] == [None, asked]
     # The batch line's fourth value is of the request that asks alone.
-    assert caplog.messages[-1].endswith(': [["r0", 1, 512], ["p", 100, 0, 5]]')
+    assert fields["batch"] == [("r0", 1, 512), ("p", 100, 0, 5)]
 
 
 @pytest.mark.parametrize(

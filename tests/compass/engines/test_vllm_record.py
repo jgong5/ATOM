@@ -144,6 +144,18 @@ def test_a_law_is_keyed_by_what_moves_its_time(monkeypatch, start, case, step, h
     assert (moved(STEP, before, after), moved(HOST, before, after)) == (step, host)
 
 
+def test_a_key_states_what_sizes_an_all_reduce_where_a_rank_has_a_peer(
+    monkeypatch, tmp_path, start
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    before = {w: {k: key(k, start(), widths=w) for k in (STEP, HOST)} for w in WIDTHS}
+    monkeypatch.setenv("NCCL_SHM_DISABLE", "1")
+    for widths, stated in {"one": [], "dp2": [], "tp2": ["NCCL_SHM_DISABLE"]}.items():
+        after = {k: key(k, start(), widths=widths) for k in (STEP, HOST)}
+        for kind in (STEP, HOST):
+            assert moved(kind, before[widths], after) == stated
+
+
 @pytest.mark.parametrize(
     "name, value, message",
     [
@@ -560,6 +572,31 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
         head["allowed"] = name.removesuffix(".jsonl")
         text = "".join(json.dumps(line) + "\n" for line in [head, *lines])
         (out / name).write_text(text)
+
+    # A worker outside the engine core: a step is taken from its end on the device, or
+    # from when the worker was done with its launch where that is later.
+    engine = (out / "engine-dp0.jsonl").read_text()
+    ran = [json.loads(line) for line in engine.splitlines()[1:]]
+    assert "W_loop" in read()["steps"][3]  # by the engine core's own worker
+    width["executor"] = "mp"
+    (out / "engine-dp0.jsonl").write_text(engine.replace("W_take", "own"))
+    for late, longer in ((2e-4, 0), (0, 3e-4)):
+        told = [dict(line) for line in lines]
+        told[4]["left_before"] = lines[3]["launch_end"] + late
+        told[3]["elapsed_s"] += longer
+        write("worker-dp0-0.jsonl", told)
+        taken = ran[3]["arrived"] - lines[3]["launch_end"] - late - longer
+        loop = pytest.approx(taken + ran[4]["W_loop_before"])
+        assert read()["steps"][3]["W_loop"] == loop
+    # The next is scheduled before the launch is over, so it waits for the worker: its
+    # `E` is no schedule's, and the rest stands. Behind a long kernel no end is known.
+    told[2]["launch_end"] = ran[3]["now"] + 1e-6
+    write("worker-dp0-0.jsonl", told)
+    timed = {"E", "W_launch", "W_post", "W_loop"} & read()["steps"][3].keys()
+    assert timed == {"W_launch", "W_post", "W_loop"}
+    told[0]["elapsed_s"] = 9
+    write("worker-dp0-0.jsonl", told)
+    assert "W_loop" not in read()["steps"][3]
 
     width["tensor_parallel_size"] = 2
     write("worker-dp0-0.jsonl")

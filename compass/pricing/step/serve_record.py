@@ -240,9 +240,10 @@ def _step(
     timed = worker["kind"] == "held" or engine.get("graph_rows")
     if timed and not (exposed or step["evicted_s"]):
         step["device_s"] = worker["elapsed_s"]
-    if worker["kind"] == "free" and engine["now"] >= free_at:
+    if worker["kind"] == "free":
         launched = worker["launched"]
-        step["E"] = launched - engine["now"]
+        if engine["now"] >= free_at:
+            step["E"] = launched - engine["now"]
         launch = worker["launch_end"] - launched
         step["W_launch"] = launch - worker["read_s"] - worker["blocked_s"]
         step["W_post"] = engine["handed"] - engine["arrived"]
@@ -263,9 +264,9 @@ def read(out) -> dict:
     it met a ``burst`` of the host's CPUs, None where nothing read them, ``now``,
     ``launch_end``, ``arrived``, ``read_s`` and ``elapsed_s``, on one clock, and
     ``evicted_s``, the most KFD stopped a rank's queues for in or near it; a held one
-    has ``device_s``, and a free one that did not wait for the launch before it ``E``,
-    ``W_launch`` and ``W_post``, and ``W_loop`` where its engine core timed both its
-    parts, and ``W_graph`` where its first kernel was timed on an idle card. An engine
+    has ``device_s``, and a free one ``W_launch`` and ``W_post``, ``E`` where it did not
+    wait for the launch before it, ``W_loop`` where both its parts were timed, and
+    ``W_graph`` where its first kernel was timed on an idle card. An engine
     that replays graphs gives each step its ``graph_rows``, None where it is eager: a
     replayed one has ``device_s`` whatever its kind. A pass that launched nothing is of
     the kind "idle", has no request, and its time is ``E``."""
@@ -278,7 +279,8 @@ def read(out) -> dict:
     for dp in range(len(list(out.glob("worker-dp*-0.jsonl")))):
         files = sorted(out.glob(f"worker-dp{dp}-*.jsonl"))
         (head, *others), *ranks = zip(*map(_lines, files))
-        tp = head["keys"][Kind.HOST_LAWS.value]["tensor_parallel_size"]
+        key = head["keys"][Kind.HOST_LAWS.value]
+        tp, apart = key["tensor_parallel_size"], key.get("executor") == "mp"
         if len(files) != tp:
             raise ValueError(
                 f"{out} holds {len(files)} of DP rank {dp}'s {tp} TP ranks' files"
@@ -288,9 +290,21 @@ def read(out) -> dict:
         core = None if not ran or "step" in ran[0] else ran.pop(0)  # an older record's
         processes[f"engine-dp{dp}"] = core
         processes |= {f.stem: r.get("allowed") for f, r in zip(files, (head, *others))}
-        free_at = -math.inf
+        free_at, ended_at, known = -math.inf, -math.inf, True
         # The last steps' device seconds, or their outputs, may be of no line.
-        for engine, lines, after in zip(ran, ranks, [*ran[1:], {}]):
+        for engine, lines, after, later in zip(
+            ran, ranks, [*ran[1:], {}], [*ranks[1:], [{}]]
+        ):
+            launched = lines[0].get("launched", ended_at)
+            known = known or launched >= ended_at
+            ended_at = max(ended_at, launched) + lines[0]["elapsed_s"]
+            if lines[0]["kind"] == "held":
+                # Good to 0.5 ms, longer than `W_take`: no end is known until a launch
+                # finds the device idle.
+                ended_at, known = ended_at + head["hold_s"], False
+            if apart and known and "left_before" in later[0]:
+                done = max(ended_at, later[0]["left_before"])
+                engine["W_take"] = engine["arrived"] - done
             steps.append(_step(dp, engine, lines, free_at, after))
             near = bisect.bisect_left(bursts, engine["now"], key=lambda b: b[1])
             met = any(began <= engine["handed"] for began, _ in bursts[near : near + 1])

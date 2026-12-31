@@ -85,7 +85,7 @@ fit() {
 tokenizer() { mvp_smi "$rec" python3 "$here/sglang_laws.py" tokenizer "$model" "$out/laws" "$(hostname)"; }
 compare() {
     local rc=0
-    mvp_beside sglang || rc=$?
+    mvp_beside sglang tp1 || rc=$?
     ((rc && rc != 3)) || mvp_smi "$rec" python3 "$here/sglang_laws.py" state "$out/compare/real" "$out/card.json" || return
     return $rc
 }
