@@ -2833,7 +2833,8 @@ def _moe(module, name, parent):
     Triton experts run `act_quant`'s. aiter's run fp8 ones when the method
     asks for them or is an FP8 method, and otherwise `act_quant`'s, or the
     weights' format when it has a quant type: the kernel quantizes them to it.
-    The unquantized method's experts read its weights' format.
+    The unquantized method's experts read its weights' format. The packed 2-bit
+    method's kernels unpack their weights to fp8 and read fp8 activations.
     A method that picks its experts by phase (`ATOM_USE_TRITON_MOE_DECODE`) is
     unclassified. Under expert parallelism with no all-to-all, on one
     data-parallel rank, aiter's top-k table deals each row's fused shared
@@ -2868,6 +2869,14 @@ def _moe(module, name, parent):
     if tp or ep:
         # Its Triton prep re-lays the weights as bytes, in a layout of its own.
         fmt, inter = FORMATS.get(method.quant_dtype), method.intermediate_size
+    elif _is(method, OPS + "moe.Iq2rMoEMethod"):
+        from aiter.jit.utils.chip_info import get_gfx
+
+        if get_gfx() != "gfx950":
+            return None  # aiter's kernels run on no other
+        # Its weights are flat bytes: neither format nor width is in their shape.
+        fmt = act = "fp8"
+        inter = method.intermediate_size
     if ep:
         act = "fp4" if envs.ATOM_USE_TRITON_MOE_A4W4 else "fp8"
     elif tp:

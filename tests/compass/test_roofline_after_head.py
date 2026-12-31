@@ -8,6 +8,7 @@ import dataclasses
 from types import SimpleNamespace
 
 import pytest
+import torch
 from test_roofline_kimi_mono_launches import _step, kernel_seconds
 from test_roofline_v41_mono import (
     DP_PROMPT,
@@ -63,23 +64,34 @@ def test_the_launches_after_a_head_run_on_the_ranks_own_rows(
 
 def test_a_verify_by_the_ratio_draws_its_bonus_id_in_the_ratios_own_launch():
     """At one TP rank, where a sampler of its own picks an exact match's: the sampler
-    stays on a step that draws no id or verifies no draft."""
+    stays on a step that draws no id or verifies no draft. Behind a filter the draw reads
+    one tile of its 32, the last of 2,304 ids; 163,840 ids leave no short one."""
     walked = [Module("sampler", "sampler", (129280, 1), head=True)]
     walked += [Module(k, k, (129280,)) for k in ("ratio_stats", "ratio_draw")]
     drawn = dataclasses.replace(VERIFY, draws=True)
+    stats = {"ratio_stats": 5 * (PICK - 4)}
+    one_of_two = _step((6, 1024, True), (2, 1024, True))
+    one_of_two = dataclasses.replace(one_of_two, draws=True, filtered=1)
     for step, rows in (
-        (drawn, {"ratio_stats": 5 * (PICK - 4), "ratio_draw": PICK - 4}),
+        (drawn, {**stats, "ratio_draw": PICK - 4}),
+        (dataclasses.replace(drawn, filtered=1), {**stats, "ratio_draw": 4608}),
+        (one_of_two, {"ratio_stats": 6 * (PICK - 4), "ratio_draw": PICK - 4 + 4608}),
         (VERIFY, {"sampler": 6 * PICK}),
         (dataclasses.replace(_decode(3), draws=True), {"sampler": 3 * PICK}),
     ):
         want = {f"roofline.{k}": kernel_seconds(Work({}, b)) for k, b in rows.items()}
         assert _seconds(walked, step) == pytest.approx(want)
+    whole = [Module("ratio_draw", "ratio_draw", (163840,))]
+    price = _seconds(whole, dataclasses.replace(drawn, filtered=1))
+    assert price["roofline.ratio_draw"] == pytest.approx(kernel_seconds(Work({}, 8192)))
 
 
 @pytest.mark.parametrize(
     "change,armed",
     [
         ({}, True),
+        ({"torch_dtype": torch.float16}, True),
+        ({"torch_dtype": torch.float32}, False),  # no kernel draws from its Markov head
         ({"pipeline_parallel_size": 2}, False),
         ({"prefill_context_parallel_size": 2}, False),
         ({"sequence_parallel_size": 2}, False),
@@ -91,6 +103,7 @@ def test_a_verify_by_the_ratio_draws_its_bonus_id_in_the_ratios_own_launch():
 )
 def test_the_ratio_rule_is_armed_where_atom_arms_it(monkeypatch, change, armed):
     config = SimpleNamespace(
+        torch_dtype=torch.bfloat16,
         pipeline_parallel_size=1,
         prefill_context_parallel_size=1,
         sequence_parallel_size=1,
