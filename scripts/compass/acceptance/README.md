@@ -358,18 +358,21 @@ of seeds 6588 and 7588 and the products
 
 | Load | TTFT p90 | TPOT p90 | Requests/s and output tokens/s |
 |---|---|---|---|
-| the conversation, 7 turns | +2.6% each | +4.5%, +2.1%, +5.4% | -3.0%, -2.4%, -3.3% |
-| 16 unequal streams, 256 requests | +9.3% each | +0.9% each | +5.5%, +5.5%, +5.4% |
+| the conversation, 7 turns | +2.4% each | +4.5%, +2.1%, +5.4% | -3.0%, -2.3%, -3.2% |
+| 16 unequal streams, 256 requests | +3.2% each | +2.4% each | +3.7%, +3.6%, +3.5% |
 
 - **The unequal streams** alone have decodes of more than one row: 89% of the real ones have a longest
-  context past 2 times the mean, 80% past 4. In serve 1, decodes of 9 to 16 rows with a context past 32,000
-  tokens are priced 14% to 29% low, 19.0 s in all, one step of 15 prompts 16.6 s low, other prompts 12.8 s
-  high, other decodes within 0.5%. Hence the +5.5%. In TPOT p90 those decodes' -5.5% and the prompts' +5.7%
-  cancel; TTFT p90's +9.3% is the prompts' alone ([#6626](https://github.com/jgong5/ATOM/issues/6626)).
+  context past 2 times the mean, 80% past 4. In serve 1, decodes with a longest context past 32,768 tokens
+  are priced 2.9% low, 2.6 s, other decodes within 3.3%, prompts under 512 new tokens beside 8 or more
+  one-token requests 8.5% high, 2.6 s, and other prompts 0.9%. Two steps of several long prompts are 66%
+  low, 17.0 s: the recordings hold too few of them. The laws before these
+  ([#6626](https://github.com/jgong5/ATOM/issues/6626)) gave +9.3%, +0.9% and +5.5%, where errors offset.
+- **Serve 3 is [void](https://github.com/jgong5/ATOM/pull/6885#issuecomment-8243005185)** for a KFD stop in its
+  uncounted loops. Its figures stand last, and nothing rests on them.
 - **Past 131,072 tokens the laws are wrong.** No bar holds the one request of 140,000 tokens. Its TTFT is
   1.1% low, but each decode takes 501 ms and is priced at 19: vLLM leaves its own attention kernel there,
   and no recording holds such a step ([#6877](https://github.com/jgong5/ATOM/issues/6877)).
-- **`k` is 8 for decodes and 16 for prompts**, held out 3.4% and 21.4% off at p90 (13.0% and 86.3% at 1).
+- **`k` is 16 for decodes and for prompts**, held out 3.0% and 13.1% off at p90 (13.0% and 82.3% at 1).
 - **Recordings:** #6315's is left out. Its one-request decodes take 19.30 ms at the median, those of seeds
   6588 and 7588 18.27 and 18.53, and those of serves without a recorder 18.1 to 18.3. So the recorder slows
   no step: that one start was slower, for an unknown cause ([#6768](https://github.com/jgong5/ATOM/issues/6768)).
@@ -430,12 +433,14 @@ are of card `0001:82:00.0`, PTL disabled. The largest errors of each three:
 
 | Load | TTFT p90 | TPOT p90 | Requests/s and output tokens/s |
 |---|---|---|---|
-| the conversation, 8 turns | +1.4%, +1.5% | -1.4%, -1.4% | +0.8%, +0.7% |
-| 1 stream | -1.5%, -1.6% | -1.0%, -1.1% | +1.0%, +1.2% |
-| 8 streams | -1.1%, -1.1% | -1.8%, -4.0% | +1.9%, +2.7% |
-| 32 streams | -1.4%, -1.4% | -1.2%, -1.4% | +1.5%, +1.6% |
-| 16 unequal streams, 256 requests | not run, +1.1% | not run, +1.0% | not run, +0.3% |
+| the conversation, 8 turns | -2.9%, -2.8% | -1.4%, -1.4% | +1.4%, +1.4% |
+| 1 stream | -1.2%, -1.2% | -1.0%, -1.1% | +1.0%, +1.1% |
+| 8 streams | +0.3%, +0.3% | -1.6%, -3.8% | +1.7%, +2.4% |
+| 32 streams | +1.1%, +1.0% | -0.9%, -1.1% | +0.9%, +1.1% |
+| 16 unequal streams, 256 requests | not run, +4.5% | not run, +1.3% | not run, 0.0% |
 
+- **Before `longest_cached`** the conversation's TTFT p90 was +1.5% and the unequal streams' +1.1%. One long
+  prompt behind 49,000 to 74,000 cached tokens was 3.4% high at the median and is now 2.6% low.
 - **The unequal streams'** steps, as uneven as vLLM's, are not split by kind: offsetting errors would not show.
 - **Cache pages:** the pool holds 914,493, one a token. A serve has taken about 0.92 million by the end of
   the conversation and 1.8 million by its own, so every loop runs on pages used before, whose order no
@@ -445,13 +450,12 @@ are of card `0001:82:00.0`, PTL disabled. The largest errors of each three:
   queues, one for a process on the card not traced to our containers. Their errors are within 2.6%.
   No condition covers other work on the core's sibling thread, which was busy for 37% of one valid
   serve; its errors are like the other two's. The later three starts are all valid.
-- **What is left** of the conversation's TTFT p90, on the stamped serve: the step law is 206 ms high, the
-  host law 4 ms high, and the rest 80 ms low. Of that rest, 76 ms is the prompts' preparation, most
+- **What was left** of the conversation's TTFT p90 before that, on the stamped serve: the step law was 206 ms
+  high, the host law 4 ms high, and the rest 80 ms low. Of that rest, 76 ms is the prompts' preparation, most
   of it one encode: the first prompt of 32,768 characters or more costs a server about 210 ms once,
   while SGLang parses its tokenizer's configuration. No term holds it.
-- **Not read apart by these serves:** prompt steps of 512 new tokens or fewer, held out 52% high at p90, and
-  those whose requests all have one new token, 59%
-  ([#6626](https://github.com/jgong5/ATOM/issues/6626)).
+- **Not read apart by these serves:** prompt steps under 512 new tokens, held out 11.7% high at p90, and
+  18.1% beside 8 or more one-token requests.
 
 ## `engine_tests.sh`
 
