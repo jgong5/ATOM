@@ -99,7 +99,7 @@ def _layer() -> nn.Module:
     attn.o_proj = _with(
         Row, HIDDEN, HEADS * HEAD_DIM, tp_group=None, reduce_results=True
     )
-    attn.rotary_emb = _with(Rotary, rotary_dim=HEAD_DIM)
+    attn.rotary_emb = _with(Rotary, rotary_dim=HEAD_DIM, head_size=HEAD_DIM)
     attn.attn = _with(
         Attention,
         tp_q_head_num=HEADS,
@@ -364,7 +364,8 @@ def _around(attention, **attrs) -> nn.Module:
     layer = _layer()
     llama3 = _cls(L + "rotary_embedding.rope_variant.Llama3RotaryEmbedding", Rotary)
     layer.self_attn.__class__ = _cls("sglang.srt.models." + attention)
-    layer.self_attn.rotary_emb = _with(llama3, rotary_dim=HEAD_DIM)
+    rope = _with(llama3, rotary_dim=HEAD_DIM, head_size=HEAD_DIM)
+    layer.self_attn.rotary_emb = rope
     layer.self_attn.__dict__.update(attrs)
     return layer
 
@@ -521,7 +522,7 @@ def test_an_olmo2_norms_q_and_k_an_operator_a_kernel(ranks):
         assert kernels == [own, own, 1, 1]
 
 
-@pytest.mark.parametrize("rope, rotation, own", [(Rotary, 7, 4), (MRope, 17, 5)])
+@pytest.mark.parametrize("rope, rotation, own", [(Rotary, 5, 4), (MRope, 17, 5)])
 def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(
     rope, rotation, own
 ):
@@ -551,6 +552,24 @@ def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(
     layer = [6 * Q, 6 * K, 8 * HIDDEN, 8 * HIDDEN]
     want = [8 * HIDDEN, *layer, *layer, 8 * HIDDEN]
     assert _launched(walked, "embedding", "norm") == want
+
+
+@pytest.mark.parametrize("head, joins", [(HEAD_DIM, 0), (2 * HEAD_DIM, 2)])
+@pytest.mark.parametrize(
+    "attention, kernels, own",
+    [("llama.LlamaAttention", 3, [2, 1]), ("qwen3.Qwen3Attention", 5, [4, 4])],
+)
+def test_a_native_rotary_embedding_is_spared_its_empty_joins_unless_compiled(
+    attention, kernels, own, head, joins
+):
+    layer = _around(attention)
+    layer.self_attn.rotary_emb.__dict__.update(head_size=head, _force_native=True)
+    for heads, compiled in zip((KV_HEADS, HEADS), own):  # K as wide as Q too
+        layer.self_attn.attn.tp_k_head_num = heads
+        walked = walk.walk(layer, torch.bfloat16)
+        assert _kernels(walked, "rotary") == [kernels + joins]
+        for rows in (1, 2, 3, 8, 32):
+            assert _kernels(walk.compiled(walked, rows), "rotary") == [compiled]
 
 
 SCALE = torch.ones((), device="meta")
@@ -1082,7 +1101,7 @@ def test_any_model_under_rl_on_policy_target_runs_an_operator_a_kernel(
     # A layer's Q and K norms and the third come first. Layer 10 is no first layer.
     want = [first] * 4 + [later] + ([first] * 3 + [later] * 2) * 10 + [later]
     assert _kernels(walked, "norm") == want
-    assert _kernels(walked, "rotary") == [5] * 11
+    assert _kernels(walked, "rotary") == [3] * 11
     assert _kernels(walked, "act") == [2] * 11
     compiled = walk.compiled(walked, 8)
     assert _kernels(compiled, "norm") == [1] * 56
@@ -1781,7 +1800,7 @@ def test_under_rl_on_policy_target_a_deepseek_quantizes_what_no_aiter_norm_does(
     # for blocks under `weight_scale`.
     layer = _layer()
     layer.self_attn = attn = _up_projected(12, 128, "fp8_e4m3")
-    attn.rotary_emb = _with(Rotary, rotary_dim=64)
+    attn.rotary_emb = _with(Rotary, rotary_dim=64, head_size=64)
     attn.q_a_layernorm, attn.kv_a_layernorm = _with(RMSNorm, 1536), _with(RMSNorm, 512)
     linears = "fused_qkv_a_proj_with_mqa", "q_b_proj", "o_proj"
     for name in linears:
@@ -1969,7 +1988,8 @@ def test_a_deepseeks_latent_norms_share_a_kernel_but_ahead_of_up_projected_keys(
 ):
     def norms(*names, sarvam=False):
         layer = _up_projected(12, 128, "fp8_e4m3", sarvam)
-        layer.rotary_emb = _with(Rotary, rotary_dim=64, _force_native=native)
+        layer.rotary_emb = _with(Rotary, rotary_dim=64, head_size=64)
+        layer.rotary_emb._force_native = native
         for name in names:
             setattr(layer, name, _with(RMSNorm, 1536 if name[0] == "q" else 512))
         flags = {device: True} if device else {}
@@ -2008,7 +2028,8 @@ def test_a_deepseeks_rotary_embedding_is_a_launch_an_operator_but_in_its_write(
 ):
     def rotary(cls):
         layer = _up_projected(12, 128, "fp8_e4m3", sarvam)
-        layer.rotary_emb = _with(cls, rotary_dim=64, _force_native=native)
+        layer.rotary_emb = _with(cls, rotary_dim=64, head_size=64)
+        layer.rotary_emb._force_native = native
         flags = {device: True} if device else {}
         walked = walk.walk(layer, torch.float8_e4m3fn, True, backends, **flags)
         both = walked, walk.compiled(walked, 1)
@@ -2023,7 +2044,7 @@ def test_a_deepseeks_rotary_embedding_is_a_launch_an_operator_but_in_its_write(
     assert counts == list(launches)
     # A checkpoint without a `rope_scaling` keeps the plain class.
     eager, fused = rotary(Rotary)
-    assert _kernels(eager, "rotary") == [5 if native else 1]
+    assert _kernels(eager, "rotary") == [3 if native else 1]
     # A kernel that writes the keys rotates them in a compiled decode too.
     assert _kernels(fused, "rotary") == [2 if native else launches[-1]]
 
