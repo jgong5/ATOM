@@ -412,6 +412,60 @@ def test_a_rank_s_view_names_its_own_slot_of_the_split():
         micro_batches(dataclasses.replace(view, dp_rank=None))
 
 
+@pytest.mark.parametrize(
+    "q,decode,tbo,states,halves",
+    [
+        # Three requests in a graph of four rows, beside a full peer.
+        (3 * [1], True, (2, 2), {"moe_tokens": 7}, [([1, 1], 4), ([1], 3)]),
+        # A second micro-batch all padding.
+        ([1], True, (2, 2), {"moe_tokens": 5}, [([1], 3), ([1], 1)]),
+        # A group of one over TP, which states no rank.
+        (3 * [1], True, (2,), {"dp_rank": None}, [([1, 1], None), ([1], None)]),
+        # Verifies of 2 tokens beside a peer's of 4: cut between requests, not at
+        # the first count's 8 tokens, which holds all three.
+        (3 * [2], True, (8, 8), {"moe_tokens": 22}, [([2, 2], 11), ([2], 6)]),
+        # An idle rank beside a peer that splits a decode, and a prefill.
+        ([1], True, (2, 2), {"moe_tokens": 4, "dp_dummy": True}, [([1], 2), ([1], 0)]),
+        (
+            *([1], False, (1, 300), {"moe_tokens": 600, "dp_dummy": True}),
+            [([1], 300), ([1], 299)],
+        ),
+    ],
+    ids=["short", "one-side", "group-of-one", "ragged", "idle-decode", "idle-prefill"],
+)
+def test_a_padded_split_holds_its_real_rows_and_is_priced(
+    q, decode, tbo, states, halves
+):
+    step = dataclasses.replace(
+        view(*((n, n, decode) for n in q), tbo=(tbo, tbo)),
+        **{"dp_rank": 0, "graph_rows": 4 if decode else None} | states,
+    )
+    assert [
+        ([r.query_tokens for r in h.requests], h.moe_tokens)
+        for h in micro_batches(step)
+    ] == halves
+    # A micro-batch of pad rows launches each kernel: a second at the least.
+    floor = copy.deepcopy(ROOFLINE)
+    floor["device"]["kernel_floor_s"] = 1.0
+    layer = [
+        Module("proj", "gemm", (32, 32), layer=0),
+        Module("experts", "moe", EP_OFF, "fp4", ranks=2, layer=0),
+    ]
+    by_name = _price(layer, step, MachineSpec.from_mapping(floor))
+    assert by_name["roofline.tbo"] >= overlap([[(1, 1), (0, 0), (1, 1), (0, 0)]])
+
+
+@pytest.mark.parametrize(
+    "q,decode,rank",
+    [(3, True, None), (5, True, 0), (3, False, 0)],
+    ids=["unstated-rank", "too-few", "prefill"],
+)
+def test_a_split_no_padding_explains_is_refused(q, decode, rank):
+    step = view(*[(1, 1, decode)] * q, tbo=((2, 2), (2, 2)))
+    with pytest.raises(ValueError, match="names no single pair"):
+        micro_batches(dataclasses.replace(step, dp_rank=rank))
+
+
 WALK = """
 import json, os, sys, torch
 from types import SimpleNamespace

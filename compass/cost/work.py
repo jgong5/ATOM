@@ -1705,20 +1705,29 @@ def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
     This rank's pair is its `dp_rank` slot of `BatchView.micro_batch_tokens`, or, unstated, the
     one pair that sums to its tokens. The step is cut at the first one's
     token count, a cut request's second part attending the first as history.
+    Where one pair is named, a decode's, or a dummy's, may count pad rows past them. A
+    prefilling rank pads none, so its pair sums to them exactly. ATOM cuts a padded
+    decode at half its `running_bs`, between requests.
+
+    Each holds its real rows alone, a lower bound, or one pad row where it has none:
+    it launches every kernel all the same. Beside a pad row, which routes to no
+    expert, `moe_tokens` is the fewest real rows the group can run there.
     """
-    own = sum_tokens(view.requests)
-    pairs = list(zip(*view.micro_batch_tokens))
+    own, split = sum_tokens(view.requests), view.micro_batch_tokens
+    pairs = list(zip(*split))
     if view.dp_rank is not None:
         pairs = pairs[view.dp_rank : view.dp_rank + 1]
-    pairs = list(dict.fromkeys(p for p in pairs if sum(p) == own))
+    pads = len(pairs) == 1 and (view.dp_dummy or not view.prefill)
+    pairs = [p for p in dict.fromkeys(pairs) if sum(p) == own or pads and sum(p) > own]
     if len(pairs) != 1:
         raise ValueError(
-            f"the two-batch-overlap split {view.micro_batch_tokens} names no single "
+            f"the two-batch-overlap split {split} names no single "
             f"pair of micro-batches for this rank's {own} tokens"
         )
-    # ponytail: the micro-batches run their real rows; a split decode
-    # graph's padding is left out of this lower bound.
     left, halves = pairs[0][0], ([], [])
+    if sum(pairs[0]) > own and view.decode:
+        bs = view.graph_rows or view.target_bs or len(view.requests)
+        left = sum_tokens(view.requests[: bs // 2])
     for r in view.requests:
         first = min(left, r.query_tokens)
         left -= first
@@ -1727,9 +1736,16 @@ def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
         if r.query_tokens > first:
             rest = r.query_tokens - first
             halves[1].append(RequestShape(rest, r.context_tokens, r.decode))
+    real = view.moe_tokens
+    pad = 0 if real is None else sum(map(sum, split)) - real
     a, b = (
-        BatchView(tuple(h), moe_routed_rows=sum(t))
-        for h, t in zip(halves, view.micro_batch_tokens)
+        BatchView(
+            tuple(h) or (RequestShape(1, 1, not view.prefill),),
+            moe_routed_rows=sum(t),
+            moe_tokens=max(sum(t) - most, sum_tokens(h)) if pad > 0 else None,
+        )
+        # A rank fills its first micro-batch first: at most half its pad rows are there.
+        for h, t, most in zip(halves, split, (pad // 2, pad))
     )
     return a, b
 
