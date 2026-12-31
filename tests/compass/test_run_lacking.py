@@ -36,8 +36,8 @@ from compass.cost.shape import RequestShape
 from compass.cost.spec import MachineSpec
 from compass.cost.spec import fit_device as device
 from compass.engines.atom import run as compass_run
-from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.drive import lacking, runfile, serve
+from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.kv.lmcache_offload import OffloadShell, tier_config
 from compass.pricing.roofline.step_roofline import (
     UNCLASSIFIED,
@@ -474,7 +474,9 @@ def test_the_steps_asked_of_the_roofline_are_those_the_arguments_schedule(
 ):
     views, price = [], StepRooflineBackend.price
     monkeypatch.setattr(
-        StepRooflineBackend, "price", lambda s, view: views.append(view) or price(s, view)
+        StepRooflineBackend,
+        "price",
+        lambda s, view: views.append(view) or price(s, view),
     )
 
     machine = MachineSpec.from_mapping(A0)

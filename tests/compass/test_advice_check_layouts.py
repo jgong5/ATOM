@@ -255,9 +255,7 @@ def test_a_layout_the_platform_states_no_rate_for_is_refused_naming_it(
         assert (tp1["state"], tp1["why"]) == ("refused", [fp32])
 
 
-def test_an_instance_looked_up_on_two_platforms_takes_a_verdict_on_each(
-    tmp_path, fp32
-):
+def test_an_instance_looked_up_on_two_platforms_takes_a_verdict_on_each(tmp_path, fp32):
     one, seen = {"args": ["--model", str(tmp_path)], "env": {}}, {}
     said = []
     for document in (A0, B0):
