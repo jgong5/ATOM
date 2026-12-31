@@ -15,7 +15,7 @@ a law of the mixed form, whose vectors are over `engine_columns`, as `engine_cou
 counts them:
 
     `prefill`:       [1, Sum N_Q, n, slot(N_Q^2), slot(N_Q.cached), slot(cached),
-                     max cached, products], the max for `BY_TOKENS` alone, vLLM's order
+                     max cached, products], the max `longest_excess` in SGLang's order
     `PREFILL_ONES`:  the same, its one-token rows weighing 0 in the slots and the max,
                      and `ones_context`, their Sum cached, before the products
     decode, `EAGER`: [1, n, Sum N_KV, n.max N_KV - Sum N_KV, slot(N_KV), products]
@@ -344,6 +344,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
               "hull": HULL,
               "slot": k,    # a vector with a `slot` coefficient or of the mixed form
               "order": o,   # a prompt vector of the mixed form only
+              "at_once": n, # a vector with a `longest_excess` coefficient only
               "duty_tau": s,  # a prefill vector with a `cold_peer_rows` coefficient only
               "kda_chunk": c, # a prefill vector with `KDA` coefficients only
               "short_tokens": k,  # a prefill vector with a `short` coefficient only
@@ -430,9 +431,9 @@ SCHEDULED, BY_TOKENS = "scheduled", "query_tokens"
 
 def engine_columns(key: str, order: str | None) -> tuple[str, ...]:
     """The features of the mixed form's vector `key` whose rows are in `order`; none for
-    a key without one. A prompt in the order `SCHEDULED` has no `longest_cached`."""
-    columns = ENGINE_COLUMNS.get(key, ())
-    return tuple(f for f in columns if order != SCHEDULED or f != "longest_cached")
+    a key without one. `SCHEDULED` has `longest_excess` for `longest_cached`."""
+    named = {"longest_cached": "longest_excess"} if order == SCHEDULED else {}
+    return tuple(named.get(f, f) for f in ENGINE_COLUMNS.get(key, ()))
 
 
 #: The prefill vector's optional features, in the order they follow `PREFILL`.
@@ -634,6 +635,9 @@ class _Vector:
         self.slot = int(spec.get("slot", 0)) if mixed or "slot" in features else None
         if self.slot is not None and self.slot < 1:
             raise ValueError(f"the {name} vector's slot modulus is {self.slot}")
+        self.at_once = spec.get("at_once", 0)
+        if ("longest_excess" in features) != ("at_once" in spec):
+            raise ValueError(f"the {name} vector has one of longest_excess and at_once")
         self.duty_tau = None
         if "cold_peer_rows" in features:
             self.duty_tau = spec.get("duty_tau")
@@ -1120,10 +1124,14 @@ def engine_key(view: BatchView, order: str | None) -> str:
 
 
 def engine_counts(
-    view: BatchView, operators: Operators, k: int, order: str | None
+    view: BatchView, operators: Operators, k: int, order: str | None, at_once: int = 0
 ) -> tuple[float, ...]:
     """`view`'s count of each feature of its `engine_key`'s vector, at `slot(k)`. A
-    ValueError refuses a step of more rows than `operators` time."""
+    ValueError refuses a step of more rows than `operators` time.
+
+    `at_once` query tokens fill the card. Under them it is partly idle, and the step
+    lasts one pass over its longest cached context: `longest_excess` is what that is
+    over Sum N_Q.cached / `at_once`, at least 0, and 0 at an `at_once` of 0."""
     key, rows = engine_key(view, order), view.requests
     if key == EAGER:
         contexts = [r.context_tokens for r in rows]
@@ -1139,13 +1147,10 @@ def engine_counts(
     weighs = [r.query_tokens * (key == "prefill" or r.query_tokens > 1) for r in rows]
     cached = [r.cached_tokens for r in rows]
     history = [c if q else 0 for q, c in zip(weighs, cached)]
-    counts = (
-        slot([q * q for q in weighs], k),
-        slot([q * c for q, c in zip(weighs, cached)], k),
-        slot(history, k),
-    )
-    if order == BY_TOKENS:
-        counts += (max(history),)
+    work, longest = [q * c for q, c in zip(weighs, cached)], max(history)
+    if order == SCHEDULED:
+        longest = max(longest - sum(work) / at_once, 0) if at_once else 0
+    counts = slot([q * q for q in weighs], k), slot(work, k), slot(history, k), longest
     if key == PREFILL_ONES:
         counts += (sum(c for q, c in zip(weighs, cached) if not q),)
     tokens = sum_tokens(rows)
@@ -1645,7 +1650,8 @@ class StepLinearBackend(CostBackend):
         if vector is None:
             raise self._refuse(batch_view, f"no {what}{kind} vector under {key}")
         try:
-            counts = engine_counts(batch_view, law.operators, vector.slot, law.order)
+            form = vector.slot, law.order, vector.at_once
+            counts = engine_counts(batch_view, law.operators, *form)
         except ValueError as error:
             raise self._refuse(batch_view, str(error)) from error
         return self._priced(law, vector, kind, counts, what)

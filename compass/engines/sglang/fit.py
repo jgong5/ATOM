@@ -9,7 +9,7 @@
 It is `compass.engines.vllm.fit` for the records of `compass.engines.sglang.record`
 and the FILE of `compass.engines.sglang.operators`, and writes and prints the same.
 SGLang's differ in this: the step law's key is its `sglang_key`; a prompt step's columns
-are plain sums, `k` = 1, and one vector prices every step with a prompt; the decode vector
+are plain sums, `k` = 1, and `longest_excess`, and one vector prices them all; the decode vector
 prices a graph's step at the graph's rows, and is fitted on every graph's step too, held
 or not; the host law's kinds are `laws.KINDS`, of which `idle`, a pass that
 launches nothing, has `E` alone, and a step has `W_graph` too where the records time
