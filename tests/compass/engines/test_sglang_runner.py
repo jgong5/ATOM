@@ -38,7 +38,6 @@ from torch import nn
 
 from compass.core import hooks, runfile
 from compass.core import runtime as clock
-from compass.core.clock.authority import ClockAbort
 from compass.cost.artifacts import Kind, keyed_platform, machine_platform
 from compass.cost.shape import BatchView, RequestShape
 from compass.cost.spec.machine import MachineSpec
@@ -516,9 +515,9 @@ def test_a_server_on_mi455_b0_starts_from_its_assumed_readings(tmp_path):
     body = {"model": os.environ["COMPASS_TEST_QWEN3_8B"], "prompt": "Hello"}
     body |= {"max_tokens": 2, "ignore_eos": True, "stream": True}
     flags = ["--attention-backend", "triton"]
-    # Triton multiplies in fp32 there, at a rate no machine file can state.
-    with pytest.raises(ClockAbort, match="device.compute.fp32_flops"):
-        answers("sglang", tmp_path, [(0, "/v1/completions", body)], flags)
+    # Triton multiplies in fp32 there.
+    [(reason, _)] = answers("sglang", tmp_path, [(0, "/v1/completions", body)], flags)
+    assert reason == "length"
     log = (tmp_path / "log").read_text()
     assert "max_total_num_tokens=2843526," in log
     assert re.search(r"load residue +95\.3 +declared", log)

@@ -1428,14 +1428,25 @@ def test_an_unpadded_latent_decode_runs_lean_in_its_own_graph_or_by_the_flag():
         assert ("fp32" in work.flops_by_format) == standard
 
 
-def test_a_gfx1250s_fp32_products_are_refused_by_name():
-    """AMD states a peak of 315 TFLOPS in fp32 for MI455X (amd.com, the product page
-    of Instinct MI455X), but no probe has read the share of it a kernel reaches."""
-    path = Path(__file__).parents[1] / "machines" / "mi455-b0.json"
-    machine = MachineSpec.from_mapping(json.loads(path.read_text()))
-    m = Module("", "latent_attention", (128, 1, 512, 64), "fp8", upcast=True)
+@pytest.mark.parametrize(
+    ("kind", "dims"),
+    [("latent_attention", (128, 1, 512, 64)), ("attention", (32, 8, 128))],
+)
+def test_a_gfx1250s_prefill_takes_its_fp32_products_time(kind, dims):
+    """On `mi455-b0` alone: no probe has read fp32 on the A0 samples."""
+    machines = Path(__file__).parents[1] / "machines"
+    a0, b0 = (
+        MachineSpec.from_mapping(json.loads((machines / name).read_text()))
+        for name in ("mi455-a0.json", "mi455-b0.json")
+    )
+    m = Module("", kind, dims, "fp8", upcast=True)
+    view = project.batch_view(_extend([_req("a")], [0], [8192]))
+    work = _work(m, view, 0, 0)
+    rate = 315e12 * b0.value("device.compute.derate.fp32")
+    seconds = work.flops_by_format["fp32"] / rate
+    assert seconds < price(work, b0) < 1.2 * seconds
     with pytest.raises(SpecRefusal, match="device.compute.fp32_flops"):
-        price(_work(m, project.batch_view(_decode(8192)), 0, 0), machine)
+        price(work, a0)
 
 
 #: The widths DeepSeek-V3's attention multiplies over up-projected and latent keys.
