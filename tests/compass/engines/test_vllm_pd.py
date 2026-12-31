@@ -109,7 +109,7 @@ class _Executor:
         return future
 
     def sample_tokens(self, grammar_output, non_block=False):
-        self.reply, output = Future(), NS(seconds=self.units * U)
+        self.reply, output = Future(), NS(seconds=self.units * U, batch=[])
         if self.inline:
             self.reply.set_result(output)
         self.answer = lambda reply=self.reply: reply.done() or reply.set_result(output)
@@ -355,6 +355,45 @@ def test_each_process_runs_its_sides_lp(monkeypatch):
     assert plugin._engine_lp(run, "EngineCore") == LpId("engine-D")
     with pytest.raises(ValueError, match="serve at its DP width"):
         plugin._engine_lp(run, "EngineCore_DP1")
+
+
+def _laws(*roles):
+    """The two entries of a run file, one of each fitted under each of `roles`."""
+    return {
+        "step_linear": [{"vllm_key": {"kv_role": r}, "of": f"step {r}"} for r in roles],
+        "host": [{"key": {"kv_role": r}, "of": f"host {r}"} for r in roles],
+    }
+
+
+@pytest.mark.parametrize("roles", [[*kv.ROLES], [*kv.ROLES][::-1]])
+def test_each_side_takes_the_laws_fitted_under_its_role(monkeypatch, roles):
+    for role, own in kv.ROLES.items():
+        monkeypatch.setenv(kv.SIDE, own)
+        run = _run(**_laws(*roles))
+        kv.pick_laws(run)
+        assert (run["step_linear"]["of"], run["host"]["of"]) == (
+            f"step {role}",
+            f"host {role}",
+        )
+        kv.pick_laws(run)  # the frontend's run, picked already
+        assert run["host"]["of"] == f"host {role}"
+
+
+@pytest.mark.parametrize(
+    "side, roles",
+    [
+        ("P", ["kv_consumer"]),
+        ("D", ["kv_producer"]),
+        ("D", ["kv_producer", None]),
+        ("P", ["kv_producer", "kv_producer"]),
+        ("P", []),
+    ],
+)
+def test_a_side_with_no_laws_of_its_own_is_refused_by_name(monkeypatch, side, roles):
+    monkeypatch.setenv(kv.SIDE, side)
+    for law, listed in _laws(*roles).items():
+        with pytest.raises(ValueError, match=f"^{law}: side {side} .* under \\["):
+            kv.pick_laws(_run(**{law: listed}))
 
 
 @pytest.mark.parametrize(

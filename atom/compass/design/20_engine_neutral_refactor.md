@@ -1386,7 +1386,7 @@ splits the gap, and `mvp.sh` takes the laws into its run file.
 so that `vllm_laws.sh` warms its serve by the same code.
 
 The split matches the two sides step by step. The simulated side's batches come from V4, whose
-worker logs `project.scheduled` once a step. The real side's come from vLLM's iteration log,
+engine core logs `project.scheduled` and the step's elapsed seconds once a step. The real side's come from vLLM's iteration log,
 which `MVP_SERVER_ARGS` turns on. vLLM prints an iteration once a later one runs, so
 `mvp_compare.sh` sends its real server one last request after aiperf. The laws are accepted,
 and #5988 closes, when they meet the bar below and, from these serves:
@@ -1403,8 +1403,10 @@ The three rows of the split have none. They are #5874's with its first two
 joined, since separating kernels from launch takes a profiled serve, and with its last three
 joined as time outside steps.
 
-V5 fits Qwen3-8B at TP1. TP2, DP2 x TP1 and each side of a prefill-decode pair differ in
-key, so each keeps the step roofline until it has its own serve.
+V5 fits Qwen3-8B at TP1, and #6031 at TP2, at DP2 x TP1 and for each side of a TP1
+prefill-decode pair: these differ in key, so each has its own recordings and its own two laws. A
+prefill-decode run file lists both sides' entries, and a process takes the one fitted under its
+own `kv_role`, as an ATOM pipeline stage does.
 
 ### SGLang's step law and host law
 

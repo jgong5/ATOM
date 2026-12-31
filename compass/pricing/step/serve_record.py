@@ -288,9 +288,18 @@ def read(out) -> dict:
         core = None if not ran or "step" in ran[0] else ran.pop(0)  # an older record's
         processes[f"engine-dp{dp}"] = core
         processes |= {f.stem: r.get("allowed") for f, r in zip(files, (head, *others))}
-        free_at = -math.inf
+        free_at = ended_at = -math.inf
         # The last steps' device seconds, or their outputs, may be of no line.
-        for engine, lines, after in zip(ran, ranks, [*ran[1:], {}]):
+        for engine, lines, after, later in zip(
+            ran, ranks, [*ran[1:], {}], [*ranks[1:], [{}]]
+        ):
+            ended_at = max(ended_at, lines[0].get("launched", ended_at))
+            ended_at += lines[0]["elapsed_s"]
+            if lines[0]["kind"] == "held":
+                ended_at += head["hold_s"]
+            if tp > 1 and "left_before" in later[0]:
+                done = max(ended_at, later[0]["left_before"])
+                engine["W_take"] = engine["arrived"] - done
             steps.append(_step(dp, engine, lines, free_at, after))
             near = bisect.bisect_left(bursts, engine["now"], key=lambda b: b[1])
             met = any(began <= engine["handed"] for began, _ in bursts[near : near + 1])

@@ -11,10 +11,10 @@
 # `pd` compares mvp.sh's prefill and decode servers behind atomesh, at the
 # layout the third argument names, or at the four in turn, each printing its own
 # table and line. It takes mvp.sh's ATOMESH, and the real vLLM pair moves its KV by
-# RDMA over the host's NICs, the SGLang pair between its GPUs.
+# RDMA over the host's NICs, or under LAWS by xGMI between its GPUs, as the SGLang pair does.
 #
-# `tp1` takes mvp.sh's LAWS. The real serve's card must then read the PTL state of the
-# step law's key, and a warning names both nodes where it is not the card the laws were
+# Takes mvp.sh's LAWS, for what that prices by them. The real serve's cards must then read the
+# PTL state of the step law's key, and a warning names both nodes where they are not those the laws were
 # recorded on. Each metric's error is printed beside its bar, 10%, and one past it, or NaN, exits 3.
 # The engine then serves mvp.sh's closed loops too, each compared by itself; the real serve
 # runs them once more, uncounted, before aiperf. SIM, an earlier OUT/sim of the same laws
@@ -68,7 +68,7 @@ for side in "${sides[@]}"; do
 done
 : "${MODEL:?MODEL names the directory of Qwen3-8B, weights included}" "${TRACES:?TRACES names traces.jsonl of cc-traces-256k}"
 : "${GPUS:?GPUS names the GPUs of the real serve, as HIP_VISIBLE_DEVICES}"
-[ -z "${LAWS:-}" ] || [ "$config" = tp1 ] || { echo "mvp_compare: LAWS are of tp1, not of $config" >&2; exit 2; }
+[ -z "${LAWS:-}" ] || mvp_lawful "$engine" "$config" "$layout"
 IFS=, read -ra held <<<"$GPUS"
 ((${#held[@]} >= cards)) || { echo "mvp_compare: $config${layout:+ $layout} takes $cards GPUs, and GPUS names ${#held[@]}" >&2; exit 2; }
 model=$(readlink -f -- "$MODEL")
@@ -101,7 +101,10 @@ r = c.get("rope_scaling") or {}
 sys.exit(r.get("factor", 1) * r.get("original_max_position_embeddings", c["max_position_embeddings"]) < int(sys.argv[2]))' "$model" "$mvp_context" ||
     { echo "mvp_compare: the rope in $model/config.json covers fewer than $mvp_context positions" >&2; exit 2; }
 
-[ -z "${LAWS:-}" ] || mvp_smi "$gpu" python3 "$here/vllm_laws.py" check "$GPUS" "$(hostname)" <"$LAWS/step_linear.json"
+if [ -n "${LAWS:-}" ]; then
+    check() { mvp_smi "$gpu" python3 "$here/vllm_laws.py" check "$1" "$(hostname)" <"$LAWS/$2step_linear.json"; }
+    if [ "$config" = pd ]; then check "${held[0]}" prefill/ && check "${held[1]}" decode/; else check "$GPUS" ""; fi
+fi
 if [ -n "${SIM:-}" ]; then
     cp -a "$SIM" "$out/sim"
 else
@@ -145,6 +148,8 @@ stop() {
     kill ${pid[router]:-}
 } >>kill.log 2>&1
 trap stop EXIT
+loops=0
+[ -z "$LAWS" ] || loops=1 kv_backend=xgmi
 mvp_small_copy "$engine" "${gpus[0]}"
 for i in "${!servers[@]}"; do
     s=${servers[i]} side=()
@@ -160,23 +165,16 @@ for i in "${!servers[@]}"; do
     [ "$engine $s $*" != "sglang prefill tp1 dp2" ] || seen=${#gpus[@]}
     # The GPUs of the next server follow this one's.
     mine=$(IFS=,; echo "${gpus[*]:0:seen}") gpus=("${gpus[@]:dp * tp}")
+    mvp_out "$s"
     # shellcheck disable=SC2086 # MVP_SERVER_ARGS is a word list
     HIP_VISIBLE_DEVICES=$mine mvp_server "$engine" "$model" "${ports[i]}" "${side[@]}" "${width[@]}" \
-        $MVP_SERVER_ARGS >"$s.log" 2>&1 &
+        $MVP_SERVER_ARGS >&3 2>&1 3>&- &
     pid[$s]=$! dps[$s]=$dp ranks=$((dp > ranks ? dp : ranks))
 done
 serving() { for late in "${servers[@]}"; do grep -q "Application startup complete" "$late.log" || return 1; done; }
 mvp_up "$wait_s" serving "${servers[@]}" || exit 1
-if (($# == 2)); then
-    mvp_router_flags "$engine"
-    mvp_router "$work/atomesh" "$port" --prometheus-port "$(compass_held_port)" >router.log 2>&1 &
-    pid[router]=$! late=router
-    routing() { curl -sf --max-time 10 "http://127.0.0.1:$port/v1/models" >>kill.log 2>&1; }
-    mvp_up "$wait_s" routing router "${servers[@]}" || exit 1
-fi
+(($# == 1)) || mvp_routed "$work/atomesh" || exit 1
 mvp_warm "$@"
-loops=0
-[ -z "$LAWS" ] || loops=1
 ((loops == 0)) || mvp_loops "$model" "$port" 0 warm.jsonl >loops.log 2>&1 ||
     { echo "mvp_compare: the loops before the load failed, see loops.log in $dir" >&2; exit 1; }
 mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -c "$COMPASS_REAL_AIPERF" \
@@ -184,9 +182,12 @@ mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 
 rc=$?
 ((loops == 0 || rc)) || mvp_loops "$model" "$port" 1 streams.jsonl >>loops.log 2>&1 ||
     { rc=$?; echo "mvp_compare: the loops exited $rc, see loops.log in $dir" >&2; }
-# vLLM logs a step only once a later one has run: one more request, after the load's.
-[ "$engine" != vllm ] || [ -z "$LAWS" ] || curl -sSf -m "$wait_s" "http://127.0.0.1:$port/v1/completions" -H "Content-Type: application/json" \
-    -d "{\"model\": \"$model\", \"prompt\": \"last\", \"max_tokens\": 9}" >>warm.log 2>&1 || rc=1
+# vLLM logs a step only once a later one of its rank has run: a request more for each rank,
+# after the load's.
+for ((rank = 0; rank < ranks; rank++)); do
+    [ "$engine" != vllm ] || [ -z "$LAWS" ] || curl -sSf -m "$wait_s" "http://127.0.0.1:$port/v1/completions" -H "Content-Type: application/json" \
+        -H "X-data-parallel-rank: $rank" -d "{\"model\": \"$model\", \"prompt\": \"last\", \"max_tokens\": 9}" >>warm.log 2>&1 || rc=1
+done
 stop
 for s in "${!pid[@]}"; do
     waited "${pid[$s]}" "$wait_s" || { echo "mvp_compare: $s in $dir is up $wait_s s after it was stopped" >&2; exit 1; }

@@ -144,6 +144,18 @@ def test_a_law_is_keyed_by_what_moves_its_time(monkeypatch, start, case, step, h
     assert (moved(STEP, before, after), moved(HOST, before, after)) == (step, host)
 
 
+def test_a_key_states_what_sizes_an_all_reduce_where_a_rank_has_a_peer(
+    monkeypatch, tmp_path, start
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    before = {w: {k: key(k, start(), widths=w) for k in (STEP, HOST)} for w in WIDTHS}
+    monkeypatch.setenv("NCCL_SHM_DISABLE", "1")
+    for widths, stated in {"one": [], "dp2": [], "tp2": ["NCCL_SHM_DISABLE"]}.items():
+        after = {k: key(k, start(), widths=widths) for k in (STEP, HOST)}
+        for kind in (STEP, HOST):
+            assert moved(kind, before[widths], after) == stated
+
+
 @pytest.mark.parametrize(
     "name, value, message",
     [
@@ -571,6 +583,20 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
         other[n][name] = value
         write("worker-dp0-1.jsonl", other)
         assert [s["step"] for s in read()["steps"] if "device_s" in s] == held
+    # A worker outside the engine core: a step is taken from its end on the device, or
+    # from when the worker was done with its launch where that is later.
+    ran = list(
+        map(json.loads, (out / "engine-dp0.jsonl").read_text().split("\n")[1:-1])
+    )
+    assert "W_loop" in read()["steps"][3]  # by the engine core's own worker
+    for late, longer in ((2e-4, 0), (0, 3e-4)):
+        told = [dict(line) for line in lines]
+        told[4]["left_before"] = lines[3]["launch_end"] + late
+        told[3]["elapsed_s"] += longer
+        write("worker-dp0-0.jsonl", told)
+        taken = ran[3]["arrived"] - lines[3]["launch_end"] - late - longer
+        loop = pytest.approx(taken + ran[4]["W_loop_before"])
+        assert read()["steps"][3]["W_loop"] == loop
 
     width["data_parallel_size"] = 2
     write("worker-dp0-0.jsonl")

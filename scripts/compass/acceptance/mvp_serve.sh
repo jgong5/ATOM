@@ -31,6 +31,11 @@ mvp_width() {
     esac
 }
 
+# mvp_lawful ENGINE CONFIG [LAYOUT]: exits 2 where no laws of a run's LAWS price CONFIG.
+mvp_lawful() {
+    [[ "$*" =~ ^(vllm\ (tp1|tp2|dp2|pd\ tp1)|sglang\ tp1)\ *$ ]] || { echo "$0: LAWS price no $*" >&2; exit 2; }
+}
+
 # The servers' context: traces outgrow Qwen3-8B's 40960 tokens.
 mvp_context=262144
 
@@ -88,9 +93,14 @@ for tokens, batch, slot in product((1, 64, 65), (1, 2, 16), (0, 1)):
         { echo "mvp: building SGLang's input-copy kernels failed, see small_copy.log in $PWD" >&2; exit 1; }
 }
 
+# mvp_out NAME: opens 3 on NAME.log. A pair's two sides also write server.log, a line at a
+# time, whose order is then that of the pair's steps.
+mvp_out() { if [ "$1" = server ]; then exec 3>server.log; else exec 3> >(exec sed -u "w $1.log" >>server.log); fi; }
+
 # mvp_side ENGINE prefill|decode PORT: for the server on PORT, sets side, the
 # flags that make it that side of a pair at the DP and TP widths dp and tp, and
-# adds its URL to workers, the router's.
+# adds its URL to workers, the router's. vLLM's connector moves the KV by its
+# backend kv_backend, or by its default, RDMA.
 mvp_side() {
     local ranks=$((dp * tp)) role=kv_producer
     side=() workers+=("--$2" "http://127.0.0.1:$3")
@@ -99,7 +109,7 @@ mvp_side() {
         # An idle connection of the router would time out on the run's clock.
         export VLLM_HTTP_TIMEOUT_KEEP_ALIVE=1000000
         side=(--kv-transfer-config "{\"kv_connector\": \"MoRIIOConnector\", \"kv_role\": \"$role\",
-            \"kv_connector_extra_config\": {\"read_mode\": true, \"host_ip\": \"127.0.0.1\", \"http_port\": $3,
+            \"kv_connector_extra_config\": {\"read_mode\": true, \"backend\": \"${kv_backend:-rdma}\", \"host_ip\": \"127.0.0.1\", \"http_port\": $3,
             \"handshake_port\": $(compass_held_port $ranks), \"notify_port\": $(compass_held_port $ranks)}}")
     else
         side=(--disaggregation-mode "$2" --disaggregation-bootstrap-port "$(compass_held_port)")
@@ -121,6 +131,16 @@ mvp_router() {
     local atomesh=$1 port=$2
     shift 2
     exec "$atomesh" launch --host 127.0.0.1 --port "$port" --pd-disaggregation "${workers[@]}" "${router[@]}" "$@"
+}
+
+# mvp_routed ATOMESH: starts atomesh on the caller's port before a real pair, and waits
+# until it answers.
+mvp_routed() {
+    mvp_router_flags "$engine"
+    mvp_router "$1" "$port" --prometheus-port "$(compass_held_port)" >router.log 2>&1 &
+    pid[router]=$! late=router
+    routing() { curl -sf --max-time 10 "http://127.0.0.1:$port/v1/models" >>kill.log 2>&1; }
+    mvp_up "$wait_s" routing router "${servers[@]}"
 }
 
 # mvp_up WAIT_S READY NAME...: waits until the command READY succeeds. Fails,
@@ -251,16 +271,17 @@ mvp_image() { docker inspect -f '{{.Config.Image}}' "$1" | grep -o 'sha256:[0-9a
 
 # For vllm_laws.sh and sglang_laws.sh, which set `here` and `root`:
 # mvp_laws ENGINE STAGES STAGE...: sets out, model, rec, gpu and at from the environment
-# ENGINE_laws.sh's head tells of, and makes the container rec when absent. A STAGE that
-# is not of the word list STAGES exits 2 with that head's.
+# ENGINE_laws.sh's head tells of, and makes the container rec when absent. GPUS names the
+# caller's `cards` cards, 1 where it sets none. A STAGE that is not of the word list
+# STAGES exits 2 with that head's.
 # shellcheck disable=SC2034 # read by the caller
 mvp_laws() {
     laws=$1_laws
     local engine=$1 stages=$2 stage
     shift 2
     : "${MODEL:?MODEL names the directory of Qwen3-8B, weights included}" "${TRACES:?TRACES names traces.jsonl of cc-traces-256k}"
-    : "${GPUS:?GPUS names the card, as HIP_VISIBLE_DEVICES}" "${OUT:?OUT names the directory of the results}"
-    [[ $GPUS =~ ^[0-9]+$ ]] || { echo "$laws: GPUS=$GPUS is not one card" >&2; exit 2; }
+    : "${GPUS:?GPUS names the cards, as HIP_VISIBLE_DEVICES}" "${OUT:?OUT names the directory of the results}"
+    [[ $GPUS =~ ^[0-9]+(,[0-9]+){$((${cards:-1} - 1))}$ ]] || { echo "$laws: GPUS=$GPUS is not ${cards:-1} card(s)" >&2; exit 2; }
     for stage; do
         [[ " $stages " == *" $stage "* ]] || { sed -n "/^# $laws.sh \[/,/^#\$/s/^# //p" "$0" >&2; exit 2; }
     done
@@ -280,14 +301,16 @@ mvp_mounts() {
     mvp_gpu "$1" "$2" "$model" -v "$rocm:$rocm:ro" -v "$out:$out" && docker exec "$2" test -d "$out" ||
         { echo "$laws: $2 was not made, or does not mount $out" >&2; exit 2; }
 }
-# mvp_beside ENGINE: mvp_compare.sh under out's laws. The card's and the host's state is
+# mvp_beside ENGINE CONFIG...: mvp_compare.sh under out's laws. The cards' and the host's state is
 # read beside its real serve, whose container alone shows the engine's processes; the
 # recorder writes the recorded one's.
 mvp_beside() {
-    local real=${MVP_GPU_CONTAINER:-${MVP_CONTAINER}_gpu} rc=0
+    local rc=0 real
+    export MVP_GPU_CONTAINER=${MVP_GPU_CONTAINER:-${MVP_CONTAINER}_gpu}
+    real=$MVP_GPU_CONTAINER
     mvp_mounts "$1" "$real"
     mvp_smi "$real" python3 "$here/vllm_laws.py" card "$gpu" "$out/card.json" &
-    LAWS=$out/laws OUT=$out/compare "$here/mvp_compare.sh" "$1" tp1 || rc=$?
+    LAWS=$out/laws OUT=$out/compare "$here/mvp_compare.sh" "$@" || rc=$?
     docker exec "$real" pkill -f "vllm_laws.py card $gpu $out/card.json"
     wait $! && return $rc
 }

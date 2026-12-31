@@ -91,8 +91,9 @@ captures graphs, and sizes its extensible KV cache after warmup. Both runs'
 `server.log` states the KV cache size vLLM settles on.
 `mvp_compare.sh` takes these too. A `pd` pair takes none of them.
 
-`LAWS`, for `tp1` alone, is a directory with a step law and a host law,
-`step_linear.json` and `host.json`, as `<engine>_laws.sh` leaves them. The run then prices
+`LAWS`, for `tp1` and for vLLM's `tp2`, `dp2` and `pd tp1`, is a directory with a step law
+and a host law, `step_linear.json` and `host.json`, as `<engine>_laws.sh` leaves them. For `pd
+tp1` it holds such a directory for each side, `prefill` and `decode`. The run then prices
 the steps by them instead of by the roofline. The run file states the digest of the
 container's image, and a law fitted in another image or on other server flags is refused. The
 tokenizer costs what the `tokenizer` term of `host.json` states, and a law without one is refused.
@@ -196,12 +197,13 @@ vLLM forward past 40960 positions faults the GPU. `TRACES`, `SESSIONS`,
 directory) gets `sim`, `mvp.sh`'s output, and `real`, the real run's directory
 with its logs and aiperf's artifacts.
 
-Under `mvp.sh`'s `LAWS`, for `tp1` alone, the table states each metric's error and the
+Under `mvp.sh`'s `LAWS` the table states each metric's error and the
 script exits 3 where one is past its bar, 10%. Before either run it reads the real serve's
-card with the host's rocm-smi. It stops, naming `ptl`, where the card's PTL state is not the
+cards with the host's rocm-smi. It stops, naming `ptl`, where a card's PTL state is not the
 step law's. It prints a warning naming both nodes where the laws were recorded on another
 node or card, since the errors then hold the two cards' difference. The real server gets one
-more request after the load, because vLLM logs a step only once a later one has run.
+more request on each DP rank after the load, because vLLM logs a step only once a later one of
+that rank has run.
 
 Under `LAWS`, SGLang's table states those errors for the conversation and for each of `mvp.sh`'s
 closed loops, which the real server runs once uncounted before aiperf too. `SIM`, the `sim` of
@@ -220,7 +222,8 @@ Without the third argument the four layouts run in turn, each into
 `OUT/<layout>` and with its own table and `MVP_COMPARE_RC` line, and the script
 exits 0 only when all four do. The real servers take `mvp.sh`'s flags for the
 layout without the simulated worker, and the real vLLM pair moves its KV by
-MoRI-IO's RDMA read. The real SGLang decode server also takes
+MoRI-IO's RDMA read. Under `LAWS`, for `pd tp1`, it moves it by MoRI-IO's xGMI backend, which
+needs no NIC. No pair under laws was compared over RDMA. The real SGLang decode server also takes
 `--mem-fraction-static 0.75`: its default KV pool leaves an MI308X too little
 memory to start at TP2.
 
@@ -295,28 +298,35 @@ layouts do not need it. At `dp1dp2` the prefill server also sees decode's GPUs,
 after its own, and uses only its own: HIP lets a process open the second GPU's KV
 pool only when it sees two GPUs.
 
-## `vllm_laws.sh [record|operators|fit|tokenizer|compare|split]...`
+## `vllm_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|split]...`
 
 ```
 GPUS=5 OUT=<directory> DURATION_S=87 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl> \
   scripts/compass/acceptance/vllm_laws.sh
+GPUS=6,7 OUT=... DURATION_S=87 ATOMESH=<atomesh> MODEL=... TRACES=... scripts/compass/acceptance/vllm_laws.sh pd
 ```
 
 Prints each stage's output, then `VLLM_LAWS_RC=<rc>`: 0, 3 where a metric is past
 `mvp_compare.sh`'s bar, or the code of the stage that failed.
 
 Run it on the docker host of an MI308X node, with the host's ROCm at `/opt/rocm`. It fits
-vLLM's step law and host law at TP1 on the one card `GPUS` names, and compares a run they
-price with a real serve on that card. `OUT` gets each stage's result and log, and a stage
+vLLM's step law and host law at the layout, `tp1` where none is named, on the cards `GPUS`
+names, one or two, and compares a run they price with a real serve on them. `pd` is a TP1
+prefill server and a TP1 decode server on a card each, behind `mvp.sh`'s `ATOMESH`, and fits a
+pair of laws for each: `record-<seed>`, `operators` and `laws` then hold a `prefill` and a
+`decode`. `OUT` gets each stage's result and log, and a stage
 named alone reads the earlier ones' there:
 
 - `record` serves Qwen3-8B on `mvp_compare.sh`'s flags under vLLM's recorder
   (`compass/engines/vllm/README.md`), warms it as `mvp_compare.sh` does, and sends the load
   at the head of `vllm_laws.py`: sessions of two turns at each concurrency, single
   completions, batches of long and short contexts, and prompts under 512 tokens beside 8 to
-  15 requests that decode. It does so once for each seed of `SEEDS` (`6588 7588`);
+  15 requests that decode. It does so once for each seed of `SEEDS` (`6588 7588`). But for
+  `tp1` an answer is a third as long. At `dp2` each rank gets a load of its own, with its number
+  added to the seed. A pair's requests are of one prompt each, and none decodes beside a prompt;
 - `operators` times a layer's matrix products at each row count, and a decode step's, alone
-  on the card, in 65 minutes;
+  on the first card, in 65 minutes: at `tp2` a rank's half of them, and for a pair on each side's
+  card, to 1024 rows on decode's;
 - `fit` fits both laws once on all the recordings into `OUT/laws`, and prints their held-out
   errors and the check of a step's elapsed time;
 - `tokenizer` times the model's tokenizer on this host's CPUs and states it as the `tokenizer`
@@ -326,15 +336,15 @@ named alone reads the earlier ones' there:
   decode on vLLM's own pool of tokenizer copies, on the text aiperf makes cc-traces' prompts
   of, for another text's tokens take another time each. It prints the term's error at each
   length from 500 to 216,000 tokens. Run it again after `fit`, which writes `OUT/laws` anew;
-- `compare` runs `mvp_compare.sh vllm tp1` under them into `OUT/compare`, and samples the
-  card beside its real serve into `OUT/card.json`, and the host into `OUT/host.jsonl`;
+- `compare` runs `mvp_compare.sh vllm` at the layout under them into `OUT/compare`, and samples
+  the cards beside its real serve into `OUT/card.json`, and the host into `OUT/host.jsonl`;
 - `split` divides the seconds between the two sides, over the turns both finished, into time
   inside the steps both ran, different batches and time outside steps, for TTFT and for
   decode. For each load behind the conversation it prints both sides' steps and seconds by
   kind of step. It states the errors of the loads no bar holds, the card's and the host's state
-  over the graded ones, and when KFD stopped the card's queues.
+  over the graded ones, and when KFD stopped a card's queues.
 
-No other process may use the card from the first stage to the last, and its PTL state,
+No other process may use a card from the first stage to the last, and its PTL state,
 partitions and power cap must stay as they are: `OUT/record-<seed>/node.json` and `OUT/card.json`
 state them for the two serves. `vllm_laws.sh` changes none of them.
 
@@ -394,7 +404,7 @@ GPUS=0 OUT=<directory> DURATION_S=130 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl>
   scripts/compass/acceptance/sglang_laws.sh
 ```
 
-`vllm_laws.sh` for SGLang: the same card, container, inputs and exit code, with
+`vllm_laws.sh tp1` for SGLang: the same card, container, inputs and exit code, with
 `SGLANG_LAWS_RC=<rc>` as its last line. It times no operator: `OUT` must hold `operators.json`,
 which `python -m compass.engines.sglang.operators` writes on that card, with the servers'
 `--context-length 262144` among its server arguments.

@@ -54,8 +54,11 @@ def _form(path: Path, records: Mapping[str, dict], form: dict) -> tuple[dict, di
     name, record = next(iter(records.items()))
     key = record["keys"][Kind.STEP_LINEAR_LAW.value]
     moved = differ({k: key.get(k) for k in told["key"]}, told["key"])
-    node = {k: record["node"].get(k) for k in told["node"]}
-    if moved := moved + differ(_fixed(node), _fixed(told["node"])):
+    timed = _fixed(told["node"])
+    ours = _fixed({k: record["node"].get(k) for k in timed})
+    # One of a serve's cards times the products each of its ranks launches.
+    ours["cards"] = [card for card in ours["cards"] if card in timed["cards"]]
+    if moved := moved + differ(ours, timed):
         raise ValueError(
             f"the operators of {path} and the steps of {name} differ in "
             f"{', '.join(moved)}, so no one law holds for both"

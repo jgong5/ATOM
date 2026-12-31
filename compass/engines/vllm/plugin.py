@@ -55,6 +55,8 @@ from compass.engines.vllm import kv, laws, project
 from compass.engines.vllm.clock_modules import CLOCK_MODULES
 from compass.engines.vllm.topology import COORDINATOR, engines, lp_name, width
 
+logger = logging.getLogger("compass")
+
 #: The engine core's utility the API server calls as it starts serving: the
 #: engine LP's run starts at the next get of its input queue.
 START_RUN = "compass_start_run"
@@ -93,6 +95,7 @@ def general() -> None:
     if multiprocessing.parent_process() is None:
         _serve(run)
     elif name.startswith("EngineCore"):
+        kv.pick_laws(run)
         _engine(run, _engine_lp(run, name))
 
 
@@ -159,6 +162,7 @@ def _serve(run: dict | None) -> None:
         if run is None:
             return cmd(args)
         kv.serve_side(run, args)
+        kv.pick_laws(run)
         with _gives_reason():
             _frontend(run)
             return cmd(args)
@@ -611,8 +615,10 @@ class _Step:
 
     now: float  # its dispatch
     host: list[float]  # its `laws.SEGMENTS`, then its `laws.LOOP`
+    launch: float | None = None
     start: float | None = None  # its reads' last end, its launch where it has none
     end: float | None = None
+    elapsed: float | None = None  # as vLLM's iteration log has it, reads included
     output: Future | None = None
 
 
@@ -651,7 +657,7 @@ def _charge(
     def start(step: _Step, reads, after: float) -> None:
         nonlocal launched
         E, W_launch, *_ = step.host
-        step.start = laws.launch(step.now, E, launched)
+        step.launch = step.start = laws.launch(step.now, E, launched)
         if transfers is not None:
             step.start = transfers.read(reads, max(step.start, after))
         launched = step.start + W_launch
@@ -660,6 +666,7 @@ def _charge(
         nonlocal finish
         if step.end is None:
             _, step.end = laws.charge(step.start, step.host[1], seconds, finish)
+            step.elapsed = step.end - max(step.launch, finish)
             finish = step.end
         return step.end
 
@@ -669,6 +676,10 @@ def _charge(
             return output
         step = steps.popleft()
         end = settle(step, seconds)
+        logger.info(
+            "compass step batch: %s",
+            json.dumps({"requests": output.batch, "elapsed_s": step.elapsed}),
+        )
         if end > rt.now:
             rt.advance_to(end)
         if transfers is not None:

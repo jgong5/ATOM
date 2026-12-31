@@ -23,7 +23,7 @@ import json
 import logging
 import math
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import ModuleType, SimpleNamespace
 
 import numpy as np
@@ -69,9 +69,11 @@ KV_READERS = {"vllm::unified_attention_with_output", "vllm::unified_kv_cache_upd
 
 @dataclass(slots=True)
 class Priced(ModelRunnerOutput):
-    """A step's output and the seconds the step runs on the device."""
+    """A step's output, the seconds the step runs on the device and its requests,
+    which the engine core logs with the elapsed ones."""
 
     seconds: float = 0.0
+    batch: list = field(default_factory=list)
 
 
 def refuse_unsimulated(vllm_config, run) -> None:
@@ -140,6 +142,7 @@ class Worker(WorkerBase):
     def init_device(self) -> None:
         plugin.tells(self)
         self.run = runfile.spec()
+        kv.pick_laws(self.run)
         refuse_unsimulated(self.vllm_config, self.run)
         self.machine = MachineSpec.from_mapping(self.run["machine"])
         init_worker_distributed_environment(
@@ -370,10 +373,8 @@ class Worker(WorkerBase):
                     )
         view = project.batch_view(scheduler_output, self.lens, self.asks, self.graphs)
         logs = self.rank % self.vllm_config.parallel_config.tensor_parallel_size == 0
-        if logs:
-            rows = project.scheduled(scheduler_output)
-            rows = [(*r, self.asks[r[0]]) if r[0] in self.asks else r for r in rows]
-            logger.info("compass step batch: %s", json.dumps(rows))
+        rows = project.scheduled(scheduler_output)
+        rows = [(*r, self.asks[r[0]]) if r[0] in self.asks else r for r in rows]
         law = getattr(self.backend, "law", None)
         if law and not law.mixed and view.prefill and view.decode:
             raise ValueError(
@@ -397,6 +398,7 @@ class Worker(WorkerBase):
                 np.full((n, 1), self.token), np.zeros((n, 1)), np.ones(n, int)
             ),
             seconds=cost.seconds,
+            batch=rows,
         )
         return None
 
