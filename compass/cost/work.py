@@ -564,7 +564,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             allgather(m.ranks, out * m.ranks) if m.gathers else allreduce(m.ranks, out)
         )
         if m.fmt == "fp32":
-            # ponytail: no machine spec states an fp32 rate; its products at
+            # ponytail: few machine specs state an fp32 rate; its products at
             # the bf16 rate, a lower bound, its bytes in fp32 (GLM-5-Next's
             # router gate), as `linear_attention` prices its fp32 state.
             work = gemm(rows, d[0], d[1], m.act, m.fmt, out=m.fmt)
@@ -729,7 +729,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.fmt == "fp32":  # an image inside a row stores its fp32 state once more
         moved += len(_rerun(view)) * state
     # ponytail: the state is priced at the bf16 rate, a lower bound on an
-    # fp32 accumulation the spec states no rate for.
+    # fp32 accumulation few specs state a rate for.
     return Work({ACT: 4 * real * vh * dk * dv}, moved)
 
 
@@ -839,7 +839,7 @@ def _kda(m: Module, view: BatchView) -> Work:
         moved += real * state
     # ponytail: the triangular inverse is left out of this lower bound. The
     # state is priced at the bf16 rate, a lower bound on an fp32 accumulation
-    # the spec states no rate for.
+    # few specs state a rate for.
     return Work({ACT: flops}, moved)
 
 
