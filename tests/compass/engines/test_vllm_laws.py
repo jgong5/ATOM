@@ -232,8 +232,8 @@ def test_the_split_reads_both_sides_steps_in_the_order_run(monkeypatch, tmp_path
 
     # Rank 1 runs once rank 0 has ended, whose last two steps the log tells behind it, with
     # the request each rank runs after the loads.
-    first = line(0, 0, 1, 7, 0, 1), line(0, 1, 0, 0, 2, 2), line(1, 0, 1, 8, 0, 5)
-    late = line(1, 1, 0, 0, 1, 6), line(0, 2, 0, 0, 2, 3), line(0, 3, 0, 0, 2, 4)
+    first = line(0, 0, 1, 7, 0, 1), line(0, 1, 1, 16384, 0, 2), line(1, 0, 1, 8, 0, 5)
+    late = line(1, 1, 0, 0, 1, 6), line(0, 2, 1, 7, 0, 3), line(0, 3, 0, 0, 2, 4)
     ran = read(real, (*first, *late, line(0, 4, 1, 4, 0, 9), line(1, 2, 1, 4, 0, 9)))
     assert [ms for *_, ms in ran] == [1e-3, 2e-3, 3e-3, 4e-3, 5e-3, 6e-3]
     assert ran[-2:] == [(1, 8, 0, 5e-3), (0, 0, 1, 6e-3)]
