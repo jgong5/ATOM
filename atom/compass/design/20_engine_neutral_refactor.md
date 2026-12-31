@@ -1584,11 +1584,11 @@ registry and without a profiler. They write each batch as `project.batch_view` r
 
 - **Device time.** Events on `forward_stream` around the step. *Revised (2026-12-31, #6933):* a
   decode's holds the stream's time since the step before too, as ATOM's label does
-  ([#843](https://github.com/jgong5/ATOM/issues/843#issuecomment-6116328961)): the wait for the schedule's
-  stream and the gather of the last tokens. It is the median of the decodes of its kind, graph or
-  eager, that waited for that step, less the recorder's part, timed on two pairs of its events with
-  nothing between. A decode on an idle card is charged it too, about 0.01 ms of its
-  10. An eager step is held as vLLM's are, in fours, so that no label comes from the launch straight after the wait for a
+  ([#843](https://github.com/jgong5/ATOM/issues/843#issuecomment-6116328961)): the wait for the
+  schedule's stream and the gather of the last tokens. It is the median of the decodes of its kind,
+  graph or eager, that waited for that step, less the recorder's part, timed on two pairs of its events
+  with nothing between. A decode on an idle card is charged it too, about 0.01 ms of its 10.
+  An eager step is held as vLLM's are, in fours, so that no label comes from the launch straight after the wait for a
   held step. Its long kernel is queued right after `init_forward_metadata`: before the step it
   would hold a prompt's launch, which waits there (below). A step that replays a graph is not
   held: it launches in 1.2 to 1.5 ms, and a hold moves its reading by at most 0.06.
