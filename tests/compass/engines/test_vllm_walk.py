@@ -646,9 +646,13 @@ def _normed(self, ids):  # Muse Glimmer's model: norms the embedding too
 
 @pytest.mark.parametrize("graph", GRAPHS)
 @pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("scaled", [False, True])
 @pytest.mark.parametrize("forward", [_scaled_sums, _post_norms])
-def test_an_embeddings_norm_runs_in_the_first_layers_first_norm(forward, ranks, graph):
+def test_an_embeddings_norm_runs_in_the_first_layers_first_norm(
+    forward, scaled, ranks, graph
+):
     tree = _qwen3_8b()
+    tree.model.config = NS(scale_emb=12.0) if scaled else None
     own = {"forward": _normed, "embed": _embed}
     tree.model.__class__ = type("Model", (nn.Module,), own)
     tree.model.embed_tokens.tp_size = ranks
@@ -663,8 +667,9 @@ def test_an_embeddings_norm_runs_in_the_first_layers_first_norm(forward, ranks, 
     # The last addition's kernel runs the final norm where a layer norms what it adds.
     last = forward is _post_norms and graph in ("cut", "whole")
     assert walked["model.norm"].eager == last
-    if fused and graph != "eager" and ranks > 1:
-        # The normed embedding leaves the kernel, for the sum behind the attention.
+    if fused and graph != "eager" and ranks > 1 and not scaled:
+        # The normed embedding leaves the kernel, for the sum behind the attention. One
+        # that is scaled ahead of its norm leaves it once.
         first = bare["model.layers.0.input_layernorm"]
         bare[first.name] = dataclasses.replace(first, residual=first.residual + 1)
     assert walked == bare
@@ -672,11 +677,15 @@ def test_an_embeddings_norm_runs_in_the_first_layers_first_norm(forward, ranks, 
 
 @pytest.mark.parametrize("graph", GRAPHS)
 @pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("scaled", [False, True])
 @pytest.mark.parametrize(
     "forward, groups", [(_scaled_sums, 1), (_scaled_sums, 4), (_post_norms, 1)]
 )
-def test_the_first_norms_kernel_looks_the_embedding_up(forward, groups, ranks, graph):
+def test_the_first_norms_kernel_looks_the_embedding_up(
+    forward, groups, scaled, ranks, graph
+):
     tree = _qwen3_8b()
+    tree.model.config = NS(scale_emb=12.0) if scaled else None
     tree.model.embed_tokens.tp_size = ranks
     for layer in tree.model.layers:
         layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
@@ -685,12 +694,12 @@ def test_the_first_norms_kernel_looks_the_embedding_up(forward, groups, ranks, g
     d = Deployment(machine=MACHINE, modules=modules, fuses=graph != "eager")
     decode = BatchView((RequestShape(1, 1024, decode=True),) * 32)
     terms = _terms(build_backend({"step_roofline": True}, d), decode)
-    starts = forward is _scaled_sums and groups == ranks == 1
-    fused = starts and graph in ("cut", "whole")
-    assert ("roofline.embedding" in terms) != fused
-    # The kernel reads the table for the norm's input, and writes the embedding too.
+    starts = forward is _scaled_sums and groups == 1 and graph in ("cut", "whole")
+    assert ("roofline.embedding" in terms) != (starts and ranks == 1)
+    # The kernel reads the table for the norm's input, and writes the embedding too. On two
+    # ranks it writes only one that it scales.
     firsts = [m.residual for m in modules if m.name.endswith(".input_layernorm")]
-    assert firsts[0] - firsts[1] == fused
+    assert firsts[0] - firsts[1] == (starts and (ranks == 1 or scaled))
 
 
 def _handed(self, h, residual):  # Domyn Edge's, whose names are its own
