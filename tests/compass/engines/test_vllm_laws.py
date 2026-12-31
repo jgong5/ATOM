@@ -186,7 +186,7 @@ def test_the_split_reads_a_step_an_arrival_cuts_in_two_as_a_whole_one(
 ):
     scripts = Path(__file__).resolve().parents[3] / "scripts/compass/acceptance"
     monkeypatch.syspath_prepend(scripts)
-    from vllm_laws import simulated
+    from vllm_laws import cut, simulated
 
     (tmp_path / "step_linear.json").write_text(json.dumps(DEVICE))
     (tmp_path / "host.json").write_text(json.dumps({"laws": SEGMENTS}))
@@ -208,6 +208,9 @@ def test_the_split_reads_a_step_an_arrival_cuts_in_two_as_a_whole_one(
     approx = pytest.approx
     assert whole == [(1, 100, 0, approx(2.0)), (0, 0, 1, approx(0.7))]
     assert read((1, 1.3, "ARRIVAL"), (1.3, 1.65, "TAR")) == whole
+    assert cut(whole, [1]) == [whole]
+    with pytest.raises(SystemExit, match="do not fit"):
+        cut(whole + whole[1:], [1])  # one decode more than the load asks for
 
 
 def test_a_step_kind_the_host_laws_do_not_price_ends_the_run():

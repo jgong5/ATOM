@@ -361,11 +361,11 @@ of seeds 6588 and 7588 and the products
 | the conversation, 7 turns | +2.6% each | +4.5%, +2.1%, +5.4% | -3.0%, -2.4%, -3.3% |
 | 16 unequal streams, 256 requests | +9.3% each | +0.9% each | +5.5%, +5.5%, +5.4% |
 
-- **The unequal streams** alone have decodes of more than one row: 84% of the real ones have a longest
-  context past 2 times the mean, 75% past 4. In serve 1 the decodes of 9 to 16 rows whose longest context is
-  past 32,000 tokens are priced 14% to 29% low, 19.0 s in all, and one step of 15 prompts 16.6 s low; other
-  prompts are 12.8 s high, other decodes within 0.5%. Hence the +5.5%; TPOT p90 does not show it
-  ([#6626](https://github.com/jgong5/ATOM/issues/6626)).
+- **The unequal streams** alone have decodes of more than one row: 89% of the real ones have a longest
+  context past 2 times the mean, 80% past 4. In serve 1, decodes of 9 to 16 rows with a context past 32,000
+  tokens are priced 14% to 29% low, 19.0 s in all, one step of 15 prompts 16.6 s low, other prompts 12.8 s
+  high, other decodes within 0.5%. Hence the +5.5%. In TPOT p90 those decodes' -5.5% and the prompts' +5.7%
+  cancel; TTFT p90's +9.3% is the prompts' alone ([#6626](https://github.com/jgong5/ATOM/issues/6626)).
 - **Past 131,072 tokens the laws are wrong.** No bar holds the one request of 140,000 tokens. Its TTFT is
   1.1% low, but each decode takes 501 ms and is priced at 19: vLLM leaves its own attention kernel there,
   and no recording holds such a step ([#6877](https://github.com/jgong5/ATOM/issues/6877)).
@@ -375,8 +375,8 @@ of seeds 6588 and 7588 and the products
   no step: that one start was slower, for an unknown cause ([#6768](https://github.com/jgong5/ATOM/issues/6768)).
 - **Host state:** the laws hold for the core's CPU at 2,900 MHz and about 2 of 224 CPUs busy. A serve
   that ended is void, decided before its errors are read, by any of four things: a median clock of
-  the core's CPU outside 2,850 to 2,950 MHz, bursts in over 3% of its time, a process on the card
-  that is not ours, or a stop of the card's queues by KFD. Bursts filled 1.5% and 1.8% of the recordings.
+  the core's CPU outside 2,850 to 2,950 MHz, bursts in over 3% of its time, a process not ours on the card, or
+  a stop of the card's queues by KFD while the graded loads ran. Bursts filled 1.5% and 1.8% of the recordings.
 - **Starts:** three, all valid. Each began in a pause between another job's bursts, never by a result.
 - **On another node the bar can still be missed.** Nine serves on a second node of the same CPU and card
   read -9.4% to +10.2% on TPOT p90 against #6315's laws. The one past the bar is the quietest of them.

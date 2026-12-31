@@ -1100,8 +1100,8 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
   bar. vLLM's laws were fitted once, on two loads that hold neither graded load; #6203's were not
   fitted again.
 - vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
-  sets. The 16 unequal streams do: 84% of their decodes have a longest context past 2 times the
-  mean, 75% past 4. On vLLM the totals hold while the decodes with the longest contexts are priced
+  sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
+  mean, 80% past 4. On vLLM the totals hold while the decodes with the longest contexts are priced
   low, so `slot(k)` is not yet that engine's whole shape (#6626).
 
 *Rejected:* plain sums alone, which meet the bar on the serves these do (read with #6481's double

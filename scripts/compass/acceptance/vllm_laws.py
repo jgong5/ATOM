@@ -296,8 +296,8 @@ def cut(steps: list[tuple], tokens: list[int]) -> list[list[tuple]]:
     decoded = [0, *accumulate(rows for _, _, rows, _ in steps)]
     ends = [decoded[-1] - sum(tokens[i:]) for i in range(len(tokens) + 1)]
     at = [bisect.bisect_left(decoded, end) for end in ends]
-    if [decoded[i] for i in at] != ends:
-        sys.exit("vllm_laws: a step decodes tokens of two loads")
+    if [decoded[i] for i in at] != ends or not all(steps[i][0] for i in at[:-1]):
+        sys.exit("vllm_laws: the loads do not fit the steps logged")
     return [steps[a:b] for a, b in pairwise(at)]
 
 
