@@ -237,12 +237,12 @@ def test_a_recorded_serve_reads_back_pass_by_pass(serve, overlap):
 
 def test_a_decodes_device_seconds_hold_the_gap_before_it_less_the_recorders_part(serve):
     eager, graph, prompt = step(*[7] * 5), step(9, 9, 9), step(prompt=6)
-    load = [prompt, graph, graph, *[eager] * 5, prompt, graph, graph, None]
+    load = [prompt, graph, graph, *[eager] * 5, prompt, graph, graph, None, graph, None]
     steps = serve(load, event_ms=0.005, between=(0.05, 0.02))["steps"]
     # A prompt step has its own events' time alone, as before.
     timed = {0: 20.005, 1: 20.02, 2: 20.02, 4: 20.05, 8: 20.005, 9: 20.02, 10: 20.02}
     assert ms(steps, "device_s") == timed
-    # The steps that waited, but for the two that a long kernel held back.
+    # The steps that waited: not 12, on an idle card, nor the two a long kernel held.
     gaps = dict.fromkeys((3, 5, 6, 7), 0.055) | dict.fromkeys((1, 2, 9, 10), 0.025)
     assert ms(steps, "gap_s") == gaps
     # So a queued step's result is `device_s` and the recorder's 0.01 ms after the last's.
