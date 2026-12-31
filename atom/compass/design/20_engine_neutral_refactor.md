@@ -1085,8 +1085,8 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 | Serve | TTFT p90 | TPOT p90 | Tokens/s |
 |---|---|---|---|
 | vLLM, #5988's conversation | +0.3% | +0.8% | −1.1% |
-| vLLM, #6588's conversation | +2.6% each | +4.5%, +2.1%, +5.4% | −3.0%, −2.4%, −3.3% |
-| vLLM, 16 unequal streams | +9.3% each | +0.9% each | +5.5%, +5.5%, +5.4% |
+| vLLM, #6588's conversation | +2.6%, +2.6%, +2.7% | +4.5%, +2.1%, +3.6% | −3.0%, −2.4%, −2.6% |
+| vLLM, 16 unequal streams | +9.3%, +9.3%, +9.4% | +0.9% each | +5.5%, +5.5%, +5.6% |
 | SGLang, the conversation | +1.4% each | −1.4%, −1.1%, −1.2% | +0.8%, +0.5%, +0.6% |
 | SGLang, 1 stream | −1.1%, −1.3%, −1.5% | −1.0%, −0.8%, −0.8% | +1.0%, +0.9%, +1.0% |
 | SGLang, 8 streams | −1.0%, −1.1%, −1.1% | −1.8%, −1.7%, −1.8% | +1.9%, +1.8%, +1.9% |
@@ -1097,8 +1097,8 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
   under laws fitted once on two loads with every step kept, prompts on plain sums. All meet the
   10% bar. With `slot(2)` for prompts the conversation's TTFT p90 was 11.1% low, a miss.
 - *Revised (2026-12-31, #6588):* #6588's rows are three valid serves of each engine, all inside the
-  bar. vLLM's laws were fitted once, on two loads that hold neither graded load; #6203's were not
-  fitted again.
+  bar; one more vLLM serve was void. vLLM's laws were fitted once, on two loads that hold neither
+  graded load; #6203's were not fitted again.
 - vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
   sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
   mean, 80% past 4. On vLLM the totals hold while the decodes with the longest contexts are priced

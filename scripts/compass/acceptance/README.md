@@ -351,15 +351,14 @@ both sides are inside the same turn, for percentiles over different turns do not
 turn still running 30 s later is cancelled, and the run fails.
 
 **The 10% bar is met on hjbog-srdc-21**, an MI308X node with two Xeon Platinum 8480C, by each of three
-valid serves at `2ae4651819`, against one simulated run. Both laws were fitted once, on the recordings
-of seeds 6588 and 7588 and the products
-[#6293](https://github.com/jgong5/ATOM/issues/6293) timed; those and the serves are of card
-`0001:82:00.0`, PTL disabled. The errors of serves 1, 2 and 3:
+valid serves at `2ae4651819`, against one simulated run. Both laws were fitted once, on the recordings of
+seeds 6588 and 7588 and the products [#6293](https://github.com/jgong5/ATOM/issues/6293) timed; those and
+the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 and 4:
 
 | Load | TTFT p90 | TPOT p90 | Requests/s and output tokens/s |
 |---|---|---|---|
-| the conversation, 7 turns | +2.6% each | +4.5%, +2.1%, +5.4% | -3.0%, -2.4%, -3.3% |
-| 16 unequal streams, 256 requests | +9.3% each | +0.9% each | +5.5%, +5.5%, +5.4% |
+| the conversation, 7 turns | +2.6%, +2.6%, +2.7% | +4.5%, +2.1%, +3.6% | -3.0%, -2.4%, -2.6% |
+| 16 unequal streams, 256 requests | +9.3%, +9.3%, +9.4% | +0.9% each | +5.5%, +5.5%, +5.6% |
 
 - **The unequal streams** alone have decodes of more than one row: 89% of the real ones have a longest
   context past 2 times the mean, 80% past 4. In serve 1, decodes of 9 to 16 rows with a context past 32,000
@@ -373,15 +372,16 @@ of seeds 6588 and 7588 and the products
 - **Recordings:** #6315's is left out. Its one-request decodes take 19.30 ms at the median, those of seeds
   6588 and 7588 18.27 and 18.53, and those of serves without a recorder 18.1 to 18.3. So the recorder slows
   no step: that one start was slower, for an unknown cause ([#6768](https://github.com/jgong5/ATOM/issues/6768)).
-- **Host state:** the laws hold for the core's CPU at 2,900 MHz and about 2 of 224 CPUs busy. A serve
-  that ended is void, decided before its errors are read, by any of four things: a median clock of
-  the core's CPU outside 2,850 to 2,950 MHz, bursts in over 3% of its time, a process not ours on the card, or
-  a stop of the card's queues by KFD while the graded loads ran. Bursts filled 1.5% and 1.8% of the recordings.
-- **Starts:** three, all valid. Each began in a pause between another job's bursts, never by a result.
+- **Host state:** the laws hold for the core's CPU at 2,900 MHz and about 2 of 224 CPUs busy. A finished serve is void,
+  decided before its errors are read, for its CPU's median clock outside 2,850 to 2,950 MHz, bursts in over 3% of it
+  (recordings: 1.5%, 1.8%), a process not ours on the card, or a stop of the card's queues by KFD from the first request
+  of the uncounted loops to the last answer. A stop before the first loop voids nothing; `card.json` lists every stop.
+- **Starts:** four, each in a pause between another job's bursts, never by a result. Serve 3 is void, for 95 ms of
+  KFD stop in its uncounted loops. Its errors: +2.6%, +5.4%, -3.3%, and unequal +9.3%, +0.9%, +5.4%.
 - **On another node the bar can still be missed.** Nine serves on a second node of the same CPU and card
   read -9.4% to +10.2% on TPOT p90 against #6315's laws. The one past the bar is the quietest of them.
 - **What is left on the conversation's TPOT p90:** the laws price a one-request step's launch at 19.1 ms,
-  where the valid serves' median step is 18.1 to 18.2 ms.
+  where the valid serves' median step is 18.1 to 18.3 ms.
 - Outside steps, `W_post` (0.13 ms a step), `W_loop` (0.06 ms) and the prompt's block hash (13 ms at
   72,000 tokens) are charged, none fitted to a serve above.
 - Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn, seen in one serve
