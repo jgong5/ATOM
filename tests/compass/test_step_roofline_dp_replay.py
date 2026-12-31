@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """The step roofline's decoder replay under data-parallel attention: a rank
 that finishes a prompt runs the decoder on its tail, its MoE gathering those
-rows; one that finishes none, a dummy forward included, runs none of it.
+rows; one that finishes none, a dummy forward or not, runs it on a tail of
+padding beside a peer that finishes one or decodes, and else none of it.
 Checked by hand on a two-rank group at EP2 over MoRI, and on
 DeepSeek-V4.1-Flash at DEP2 over MoRI on MI355X, priced at the committed
 readings, below a step its real record measured.
@@ -79,22 +80,46 @@ def test_a_dp_rank_that_finishes_no_prompt_runs_no_decoder(spec):
     }
 
 
-@BOUND
-def test_a_dp_dummy_beside_a_finishing_peer_runs_no_decoder(spec):
-    # A dummy forward's one row, as a record's dummy line states it: it
-    # produces output while the peer's 10-token prefill finishes its prompt,
-    # but samples nothing of its own, so it stops at the encoder too.
-    dummy = BatchView(
+def _dp_dummy(finishing: bool) -> BatchView:
+    # A dummy forward's one row beside a peer's 10-token prefill, which
+    # finishes its prompt or not.
+    return BatchView(
         (RequestShape(1, 1, False),),
         moe_routed_rows=10,
         moe_tokens=10,
-        produces_output=True,
+        produces_output=True,  # as ATOM's worker states a dummy's
         dp_dummy=True,
         empty_dummies=True,
         group_prefills=True,
-        group_tail=True,
+        group_tail=finishing,
     )
-    assert _price(LAYERS, dummy, spec) == {
+
+
+@BOUND
+def test_a_dp_dummy_replays_its_decoder_on_padding_beside_a_finishing_peer(spec):
+    # ATOM runs the decoder on every rank of the group, to join its
+    # collectives: the dummy's own tail is 4 rows of padding through layer 1
+    # and 1 through layer 2. Padding routes to no expert, so the dummy sends
+    # and gets back nothing, each hop its latency alone, and its experts take
+    # the peer's one real row at least: 2 of the 8 experts, one a rank, and the
+    # busier rank's share of the row's two routes.
+    load = max_rank_load(1, 2, 8, 2)
+    row = 32 * (0.5 + 2) + 16
+    experts = Work({"fp8": 2 * load * (64 + 32) * 32}, 1632 + load / 2 * row)
+    gemms = (
+        _module(gemm(1, 8, 8), spec)
+        + _module(gemm(4, 8, 16), spec)
+        + _module(gemm(1, 8, 32), spec)
+    )
+
+    assert _price(LAYERS, _dp_dummy(finishing=True), spec) == pytest.approx(
+        {"roofline.gemm": gemms, "roofline.moe": _module(experts, spec) + 2e-6 + 2e-6}
+    )
+
+
+@BOUND
+def test_a_dp_dummy_whose_peer_finishes_no_prompt_runs_no_decoder(spec):
+    assert _price(LAYERS, _dp_dummy(finishing=False), spec) == {
         "roofline.gemm": _module(gemm(1, 8, 8), spec)
     }
 

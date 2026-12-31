@@ -180,10 +180,10 @@ def test_a_dp_dummy_states_the_feature_beside_its_peer_cut_and_loop(monkeypatch)
     lines = [_line(0, False, 0), _line(1, True, 1000), _line(2, True, 2000)]
     starts, busy = [450, 1400, 2400], [False, True, False]
     monkeypatch.delenv(SHORT_ENV, raising=False)
-    off = step_labels._dummy_hosts(lines, {1: 8, 2: 8}, frozenset())
+    off = step_labels._dummy_hosts(lines, {1: 8, 2: 8}, {})
     monkeypatch.setenv(SHORT_ENV, "1")
     on = step_labels._dummy_hosts(
-        lines, {1: 8, 2: 8}, frozenset(), {1: 30}, starts, busy
+        lines, {1: 8, 2: 8}, {}, {1: 30}, starts, busy
     )
     assert [s for s, _, _, _ in on] == [1, 2]
     assert all(launch == {SHORT: 0.0} for _, _, _, launch in on)

@@ -125,9 +125,11 @@ def channel_table(run: dict) -> ChannelTable:
         registry.register(LpId(lp))
     table = ChannelTable(registry)
     for src, dst, kind, lookahead_s, receive in rows:
-        table.declare(
-            f"{src}->{dst}:{kind}", LpId(src), LpId(dst), lookahead_s, receive
-        )
+        name = f"{src}->{dst}:{kind}"
+        table.declare(name, LpId(src), LpId(dst), lookahead_s, receive)
+        if kind.startswith("request#"):
+            # An engine core's input thread answers a request it refuses.
+            table.mark_offering(name)
     if router is not None:
         table.mark_reactions(LpId(ROUTER), ROUTER_REACTIONS)
     check_hops(table)

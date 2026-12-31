@@ -253,12 +253,20 @@ def sim_queues(dep: Path):
 def sim_transfers(sim: Path, point):
     """A simulated run's transfers in its point's profiling window: (arrival
     s, [(stage, bytes)]), from its transfer lines (a stage's served or the
-    link law's), each stage's bytes its planned block at the decode landing."""
+    link law's), each stage's bytes what its planned block lands on the decode
+    (`landed_blocks`). A run from before the plans named a draft's part priced
+    none, so neither does its replay."""
+    from compass.engines.atom.run import landed_blocks
+
     dep = sim / "deploy"
+
+    def plan(engine):
+        text = (dep / f"now-engine-{engine}.kv_block").read_text()
+        return {"draft_bytes": 0, **json.loads(text)}
+
     stages = len(list(dep.glob("now-engine-P-pp*.kv_block")))
-    pb = [json.loads((dep / f"now-engine-P-pp{k}.kv_block").read_text())["block_bytes"] for k in range(stages)]
-    db = json.loads((dep / "now-engine-D.kv_block").read_text())
-    landing = db["tp"] * db["block_bytes"] / sum(pb)
+    planned = {"P": {k: plan(f"P-pp{k}") for k in range(stages)}, "D": {0: plan("D")}}
+    landed = landed_blocks(planned, "P", "D")
     seen = {}
     for line in (dep / "prefill/server.log").open(errors="replace"):
         m = SERVED.search(line)
@@ -275,7 +283,7 @@ def sim_transfers(sim: Path, point):
             starts.append(d["metadata"]["request_start_ns"] / 1e9)
     lo, hi = min(starts), max(starts)
     return [
-        (a, [(k, blocks * round(pb[k] * landing)) for k in range(stages)])
+        (a, [(k, blocks * landed[k]) for k in range(stages)])
         for blocks, a in seen.values()
         if lo <= a <= hi
     ]

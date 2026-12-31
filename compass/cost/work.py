@@ -8,7 +8,7 @@ per operand format, the compulsory bytes it moves (each input read once, each
 output written once, nothing in between), and the collectives it joins. Works
 add, so a unit's work is the sum of its primitives'. The price is
 
-    max(t0, sum over formats of F / peak, M / BW(M), t_comm)
+    max((1 + launches) t0, sum over formats of F / peak, M / BW(M), t_comm)
 
 at the machine spec's attainable peaks: a format's rate is its `*_flops` times
 its own derate, `BW(M)` reads the bandwidth curve, `t0` is the kernel floor,
@@ -34,9 +34,9 @@ import bisect
 import dataclasses
 import functools
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from itertools import cycle
-from math import comb
+from math import comb, inf
 
 import numpy as np
 
@@ -71,17 +71,20 @@ class Collective:
 
 @dataclasses.dataclass(frozen=True)
 class Work:
-    """Flops by operand format, compulsory bytes, and the collectives joined."""
+    """Flops by operand format, compulsory bytes, the collectives joined, and the kernels
+    launched beyond the first, each a launch floor."""
 
     flops_by_format: Mapping[str, float] = dataclasses.field(default_factory=dict)
     bytes: float = 0
     comm: tuple[Collective, ...] = ()
+    launches: int = 0
 
     def __add__(self, other: Work) -> Work:
         flops = dict(self.flops_by_format)
         for fmt, f in other.flops_by_format.items():
             flops[fmt] = flops.get(fmt, 0) + f
-        return Work(flops, self.bytes + other.bytes, self.comm + other.comm)
+        launches = self.launches + other.launches
+        return Work(flops, self.bytes + other.bytes, self.comm + other.comm, launches)
 
 
 def gemm(m: int, n: int, k: int, a="bf16", b="bf16", out="bf16") -> Work:
@@ -231,7 +234,7 @@ def parts(work: Work, machine) -> dict[str, float]:
         for fmt, f in work.flops_by_format.items()
     )
     return {
-        "floor": machine.value("device.kernel_floor_s"),
+        "floor": (1 + work.launches) * machine.value("device.kernel_floor_s"),
         "compute": compute,
         "memory": _memory_seconds(work.bytes, machine),
         "comm.latency": sum(h for h, _ in hops),
@@ -270,6 +273,9 @@ PASSES = ("embedding", "norm", "rotary", "conv")
 UNCLASSIFIED = "unclassified"
 #: The `draft` of a drafter's module that runs on the target's rows.
 CONTEXT = -1
+#: The `steps` of a module whose kernel takes a decode's rows however its requests
+#: hold them.
+ANY = ((0, 0),)
 #: KDA's prefill chunk: aiter's FlashKDA chunk (`flash_kda.FLASH_KDA_CHUNK`),
 #: a lower bound on its default pipeline's 64.
 KDA_CHUNK = 32
@@ -297,14 +303,19 @@ class Module:
     KV heads, head dim, then where it attends a sliding window, the window and
     1 where a prefill row reads its whole context, 0 where every row reads only
     the keys its queries attend, under unified attention), `linear_attention`
-    (value heads, key heads, key dim, value dim), `kda` (heads, head dim, 1
-    where its decode rows run ReplaySSM), `mhc`
+    (value heads, key heads, key dim, value dim, then 1 where its decode rows
+    are priced under ReplaySSM), `kda` (heads, head dim, 1
+    where its decode rows run ReplaySSM), `kda_gather` (heads, head dim),
+    `image_copy` (bytes a checkpoint image holds), `mhc`
     (residual copies, width), `sparse_attention` (heads, head dim, window,
     compression ratio, top k, indexer heads and head dim, then optionally the
-    most compressed entries the indexer scores), `block_sparse_attention`
-    (heads, KV heads, head dim, top-k blocks, block width, indexer heads and
-    head dim, no indexer heads where the layer reuses an earlier layer's
-    selection, then the indexer's context-parallel width where above 1),
+    most compressed entries the indexer scores, 0 for all, and the bytes an entry of
+    the index lists it reads, then the ranks that share a request's scoring, and by the
+    step's rows, pads too, the counts of its entries past which they start to, or
+    stop, None where they share its rows), `block_sparse_attention` (heads, KV heads,
+    head dim, top-k blocks, block width, indexer heads and head dim, no indexer heads
+    where the layer reuses an earlier layer's selection, then the indexer's
+    context-parallel width where above 1),
     `latent_attention` (heads, KV heads, latent, rope: SGLang's latent kernels, on
     prefill and decode rows alike, then the no-rope and value widths where some of
     its prefills run over up-projected keys, then the heads aiter's fp8 prefill
@@ -321,10 +332,21 @@ class Module:
     indexer's decode context-parallel width), `kpool_index` (heads, head
     dim, pool width, the top k its attention runs sparse past),
     `block_attention` (heads, head dim, window, 0 for the whole context, then
-    a GQA draft's KV heads), `markov` (vocabulary shard, rank, block width),
+    a GQA draft's KV heads), `markov` (vocabulary shard, rank, block width,
+    then 1 where one launch runs it with the LM head),
     `qsa_attention` (heads, KV heads, head dim, the indexer's token budget,
     compression ratio, indexer heads and head dim), `hc_mix` (elements a
-    token reads, elements a token writes), `pcp_gather` (bytes a row),
+    token reads, elements a token writes, and the rows a request it runs on where
+    not its tokens), `kv_write` (as `attention`),
+    `window_write` (bytes a row, copied as stored, and the last rows a request
+    writes at most), `launch` (as `hc_mix`, but a third the elements it moves whatever its
+    tokens, or none: its floor alone, or V4.1's index lists: compression ratio, top k,
+    window, bytes an entry on a prefill and on a decode), `copy` (as `launch`, of a slice
+    of each token's row: one token's is contiguous, a view), `replay_launch` (as
+    `launch`, on an unsplit prefill), `accept` (a verify's drafts, from the ids its head
+    picked), `sampler` (vocabulary, of each real row the LM head runs on), `pick_rows` (as
+    `hc_mix`, only where its `most` leaves rows out or repeats some), `pcp_gather` (bytes
+    a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
     the format its matrix products read activations in; `ranks` the group of the
@@ -335,24 +357,33 @@ class Module:
     `index` the format a `sparse_attention`'s or `block_sparse_attention`'s
     indexer scores at; `replay`
     the rows of each finishing request a replayed prefill runs it on, 0 for
-    every row; `draft` a drafter's block width, `CONTEXT` for a drafter's
+    every row, and `runs` whether requests' rows, token-graph pads, other pads run it,
+    then, where not as the first, a dummy's decode;
+    `draft` a drafter's block width, `CONTEXT` for a drafter's
     module on the target's rows, 0 for the target's; `kv` the format of the
     cache an `mla_up` gathers a prefill's context from, and `chunk` the
-    cached tokens past which it gathers only those, 0 for none, as an fp8
-    prefill's `mla_attention` (`act` fp8) reads them too; `kv_out` the format
-    that chunked gather writes the cached K and V in, for both; `passes` a
+    cached tokens past which it gathers only those, 0 for none, as an
+    `mla_attention` reads them too, or the tokens past which a `rotary` that norms Q and
+    K too runs in three launches, -1 for any; `kv_out` the format that chunked gather
+    writes the cached K and V in, for both; `rope` the width of K's rope, which an
+    `mla_up`'s gather copies out of the cache; `block` the KV cache's block;
+    `zero_rope` that an `mla_attention`'s rope lanes are all zeros and `mailbox`
+    the rows up to which its replayed decode merges in one kernel;
+    `splits_rows` that a reduce joins its "q" prefill's partials; `passes` a
     serial drafter's passes, one a draft token, 1 for one of its modules that
     runs once before them, 0 for any other module;
     `gathers` that a `gemm`'s collective all-gathers its output shards over
-    `ranks` rather than all-reducing its output; `head` that it runs on the
-    rows the LM head samples, before it, none where that samples none;
+    `ranks` rather than all-reducing its output, and a `norm`'s its input; `head`
+    that it runs on the rows the LM head samples, none where that samples none,
+    or with `steps` on every row of a pass Mono does not split (`_serial`);
     `logits` that it runs in the model's `compute_logits`, before the LM
     head, on every row of the step, none where that samples none; `qrep` the
     decode context-parallel width a `gemm` (MLA's query projection under
     query replication) runs a decode row's query at, the group's heads, a
     prefill row running this rank's `n / qrep` alone, 0 for none; `whole` that a
     batch with a prefill runs a `gemm` over each request's whole context, the
-    cached prefix included; `sparse`,
+    cached prefix included, with `chunk` the most cached tokens of it one launch
+    takes, 0 where the new tokens' launch takes them all (`_prefix_chunks`); `sparse`,
     for a sparse MLA's `mla_attention` and `mla_up`, the top k each query
     attends, then, under a decode context-parallel group, the bound under
     which a prefill takes the "kv" transport (`_kv_transport`): its context at
@@ -360,10 +391,52 @@ class Module:
     `pcp` the width of the prefill context-parallel group over which it runs
     on this rank's share of a split prefill's rows, 1 for one that runs on
     every row; `merged` that a `moe`'s experts are sharded over that group
-    too; `backends` the attention backends SGLang runs a `latent_attention`'s
-    batches with a prefill, and its others, on: `unified` for the Triton kernel of
-    deterministic inference. An unclassified module's `name` says what it is.
-    `kernels` counts those an eager step launches in turn, each a launch floor.
+    too; `backends` the attention backends SGLang runs an `attention`'s or a
+    `latent_attention`'s batches with a prefill, and its others, on: `unified` for
+    the Triton kernel of deterministic inference; on ATOM and vLLM those batches'
+    `attention` products' formats over an fp8 cache, then, for a serial drafter, its
+    later passes' (`_attention`); `upcast` that they run on a
+    gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
+    unclassified module's `name` says what it is.
+    `write` holds the K, V and index key bytes a token a `rotary` that runs its layer's
+    `kv_write` (a `norm`, `copy`, `window_write`) too moves on a decode and on a prefill, or a
+    V4.1 one its query, else 0.
+    `kernels` counts those launched in turn where no compiler fuses them, each a launch floor.
+    `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
+    does so on, or of a block drafter's pass, the narrowest first (`mono_plan`), None where
+    none does, "" where they do not import, a norm's own kind where it launches alone on
+    rows the kernel before it reduced, `steps` the decodes' (requests, tokens a
+    request), one more with False where not beside a rank that prefills, () for any whose
+    requests run alike, `ANY` for any; `parts` the modules a kernel runs;
+    `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
+    `apart` what ATOM launches beside that kernel in place of its own launch, one with `mono`
+    at the rows it names a launch for alone, () where not;
+    `mono_dims` those it runs it at instead of `dims`, which its own launch pads, () where
+    alike; `mono_fp8` how many of a linear's weight rows it reads in fp8, the rest at `fmt`;
+    `live` whether it runs a decode's own rows alone, not its graph's pad rows, `steps`
+    counting requests so, and no decode that samples (`BatchView.samples`).
+    `other` is the module as another placement has it on the decodes `steps` leaves out,
+    None where it runs alone on those. `full` says a step of `steps` whose last request
+    alone is shorter runs that one whole, and one with a shorter one before it nowhere.
+    `exact` says no eager decode with a pad row runs in its kernel.
+    `eager` is one a compiled step fuses into another module's kernel.
+    `residual` is the bf16 values an element a `norm` moves beside its input and output:
+    the residual and the shared expert's output it reads and adds, and the sum it writes.
+    `mixed` holds, for the `norm` that scores a residual attention's mix, the stored
+    blocks the mix reads a token, each a row of the norm's width, the ranks that share
+    the rows of a step that replays no graph, 1 where none do, and the fewest tokens of
+    such a step. `out` is the format an `lm_head` writes its logits in and gathers them.
+    `launches` adds V4.1's rotation of its replayed last layer's query, and
+    an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
+    decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
+    is the `act` of such a linear's products in latent space, where it is another: on a
+    decode and, unless `whole`, over a cached prefix. `most` is the last rows of each
+    request it runs on at most, 0 for all.
+    A captured decode keeps `captured` outputs in it. `quantized` holds, for those steps,
+    the most rows whose input to an fp8 or fp4 linear another kernel quantizes, then the
+    fewest, 0 where not given; such a linear reads `mailbox` and `sparse` as the
+    `mla_attention` whose merge quantizes for it. That kernel holds the same, and `saves`,
+    the bytes a token its output there is under a bf16 one, negative where it writes both.
     """
 
     name: str
@@ -377,10 +450,16 @@ class Module:
     wire: tuple[str, str] = (ACT, ACT)
     index: str = "fp8"
     replay: int = 0
+    runs: tuple[bool, ...] = (True, True, True)
     draft: int = 0
     kv: str = "fp8"
     chunk: int = 0
     kv_out: str = ACT
+    rope: int = 0
+    block: int = 1
+    zero_rope: bool = False
+    mailbox: int = 0
+    splits_rows: bool = False
     passes: int = 0
     gathers: bool = False
     head: bool = False
@@ -390,13 +469,76 @@ class Module:
     sparse: tuple[int, ...] = ()
     pcp: int = 1
     merged: bool = False
-    backends: tuple[str, str] = ("triton", "triton")
+    backends: tuple[str, ...] = ("triton", "triton")
+    upcast: bool = False
+    lean: bool | None = None
+    write: tuple[float, float] = (0, 0)
     kernels: int = 1
+    mono: tuple[tuple[int, str], ...] = ()
+    steps: tuple[tuple[int, ...], ...] = ()
+    parts: tuple[Module, ...] = ()
+    again: tuple[int, ...] = ()
+    apart: tuple[Module, ...] = ()
+    mono_dims: tuple[int, ...] = ()
+    mono_fp8: int = 0
+    live: bool = False
+    other: Module | None = None
+    full: bool = False
+    exact: bool = False
+    launches: tuple[int, ...] = ()
+    latent_act: str = ""
+    most: int = 0
+    captured: int = 0
+    quantized: tuple[float, ...] = ()
+    saves: float = 0
+    eager: bool = False
+    residual: int = 0
+    mixed: tuple[int, ...] = ()
+    out: str = ACT
+
+
+#: The fields that place a module in a Mono kernel, as one ATOM launches holds them.
+UNPLACED = {"mono": (), "steps": (), "again": (), "apart": ()}
+UNPLACED |= {"mono_dims": (), "mono_fp8": 0, "live": False, "other": None}
+UNPLACED |= {"full": False, "exact": False}
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     """`m`'s work on a step of `tokens` executed tokens whose LM head runs on
     `sampled` rows; None if it runs none."""
+    if m.launches or m.quantized:
+        cached = sum_context(view.requests) > sum_tokens(view.requests)
+        step = 1 + cached if view.prefill else 0
+        past = Work(launches=m.launches[step] if m.launches else 0)
+        projects = view.prefill and (m.whole or not cached)
+        act = m.act if projects else m.latent_act or m.act
+        if m.captured and view.graph_rows:
+            flops = 2 * tokens * (m.dims[0] - m.captured) * m.dims[1]
+            past += Work({act: -flops, m.fmt: flops})
+        if m.quantized:
+            # A launch of its own hands the product, inside this module, what it writes at
+            # `act`: the module reads its input once, in bf16, not at `act` as below.
+            most, least, *_ = (*m.quantized, 0, 0, 0)[step::3]
+            own = tokens > most or tokens < least
+            own |= view.graph_rows is not None and tokens <= m.mailbox
+            if m.sparse and least < inf and _sparse_prefill(view.prefill, m.sparse[0]):
+                own = _kv_transport(m, view.prefill)
+            launches = int(own)
+            rows = launches * tokens
+            rows *= m.dims[2] if len(m.dims) > 2 else 1  # each copy of each token
+            if m.whole and view.prefill:
+                launches += _prefix_chunks(view.requests, m.chunk)
+                rows += sum_context(view.requests) - sum_tokens(view.requests)
+            if m.saves:
+                # An attention is priced on its real rows alone.
+                real = sum_tokens(view.requests) if "attention" in m.kind else tokens
+                launches, moved = 0, (own - 1) * real * m.saves
+            else:
+                moved = rows * m.dims[1] * (ELEMENT_BYTES[ACT] - ELEMENT_BYTES[act])
+            past += Work({}, moved, launches=launches)
+        m = dataclasses.replace(m, launches=(), quantized=(), act=act)
+        work = _work(m, view, tokens, sampled)
+        return work and past + work
     d, act = m.dims, ELEMENT_BYTES[ACT]
     if (m.head or m.logits) and not sampled:
         return None
@@ -405,27 +547,34 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "gemm" and m.qrep:
         # MLA's query projection under query replication: a decode row's query
         # at the group's heads (`_q_proj_and_k_up_proj(group=True)`), a prefill
-        # row's at this rank's heads alone (`_local_q_proj`, a row view).
+        # row's at this rank's heads alone (`_local_q_proj`, a row view), a prefill
+        # graph's pad row with them.
         local = sum_tokens(view.prefill)
+        if view.graph_tokens:
+            local = tokens - sum_tokens(view.decode)
         work = gemm(local, d[0] // m.qrep, d[1], m.act, m.fmt) if local else Work()
         if decoded := tokens - local:
             work += gemm(decoded, d[0], d[1], m.act, m.fmt)
         return work
     if m.kind == "gemm":
+        launches = 0
         if m.whole and view.prefill:
             tokens = sum_context(view.requests)
+            launches = _prefix_chunks(view.requests, m.chunk)
         rows = tokens * (d[2] if len(d) > 2 else 1)
         out = rows * d[0] * act
         comm = (
             allgather(m.ranks, out * m.ranks) if m.gathers else allreduce(m.ranks, out)
         )
         if m.fmt == "fp32":
-            # ponytail: no machine spec states an fp32 rate; its products at
+            # ponytail: few machine specs state an fp32 rate; its products at
             # the bf16 rate, a lower bound, its bytes in fp32 (GLM-5-Next's
             # router gate), as `linear_attention` prices its fp32 state.
             work = gemm(rows, d[0], d[1], m.act, m.fmt, out=m.fmt)
             return Work({ACT: 2 * rows * d[0] * d[1]}, work.bytes) + comm
-        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm
+        saved = m.mono_fp8 * d[1] * (_size(m.fmt) - _size("fp8"))
+        past = Work(bytes=-saved, launches=launches)
+        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm + past
     if m.kind == "hc_head":
         # Reduce the widened residual to one row by gates its fp32 projection
         # of the row computes: read the copies, write the row.
@@ -441,14 +590,40 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         moved = 2 * tokens * (copies + 1) * width * act
         moved += mix * copies * width * ELEMENT_BYTES["fp32"]
         return Work({ACT: 2 * tokens * mix * copies * width}, moved)
+    fused = m.write[bool(view.prefill)]
+    if m.kind == "kv_write":
+        # K and V read in bf16 and stored at `fmt`; a graph's pad row stores none.
+        width = 2 * d[1] * d[2] * sum_tokens(view.requests)
+        return None if fused else Work({}, width * (act + ELEMENT_BYTES[m.fmt]))
+    if m.kind == "window_write":
+        rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
+        return None if fused else Work({}, 2 * rows * d[0])
+    split = view.micro_batch_tokens is not None
+    if m.kind == "accept":
+        # A row: the head's id and the index of the draft's read, the id kept written.
+        rows = sum_tokens(view.decode)
+        return Work({}, 16 * rows) if rows > len(view.decode) else None
+    if m.kind == "sampler":
+        rows = min(sampled, len(view.prefill) + sum_tokens(view.decode))
+        return Work({}, rows * (d[0] * act + 4))
+    if m.kind == "replay_launch" and (view.decode or split):
+        return None  # steps ATOM replays no decoder on
+    if m.kind == "launch" and len(d) == 5:
+        return _index_lists(m, view)
+    if m.kind == "copy" and (fused or tokens == 1):
+        return None
+    if m.kind in ("launch", "copy", "pick_rows", "replay_launch"):
+        return Work({}, (tokens * sum(d[:2]) + sum(d[2:])) * act)
     if m.kind == "hc_mix":
         # One elementwise kernel over Qwen4-Exp's hyper-connection streams:
         # `d[0]` elements a token read and `d[1]` written, in bf16.
-        return Work({}, tokens * (d[0] + d[1]) * act)
+        rows = len(view.requests) * d[2] if d[2:] else tokens
+        return Work({}, rows * (d[0] + d[1]) * act)
     if m.kind == "qsa_attention":
         return _qsa_attention(m, view.requests)
     if m.kind == "sparse_attention":
-        return _sparse_attention(m, view.requests, m.pcp if view.prefill else 1)
+        share = m.pcp if view.prefill else 1
+        return _sparse_attention(m, view, tokens, share)
     if m.kind == "pcp_gather":
         if not view.prefill:
             return None  # a step ATOM does not split gathers nothing
@@ -470,11 +645,11 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "markov":
         return _markov(m, tokens)
     if m.kind == "latent_attention":
-        return _latent_attention(m, view)
+        return _upcast(m, view, _latent_attention(m, view))
     if m.kind == "mla_attention":
-        return _mla_attention(m, view)
+        return _mla_attention(m, view) + Work(launches=_mla_launches(m, view, tokens))
     if m.kind == "mla_up":
-        return _mla_up(m, view, tokens - sum_tokens(view.prefill))
+        return _mla_up(m, view, tokens)
     if m.kind == "lm_head":
         if not sampled:
             return None
@@ -495,10 +670,11 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             hidden = allgather(dp, rows * d[1] * act)
             logits = all_to_all(dp, rows * d[3] * act)
             return gemm(rows, d[0] // dp, d[1], b=m.fmt) + hidden + logits
-        gathered = sampled * d[0] * m.ranks * act
+        gathered = sampled * d[0] * m.ranks * ELEMENT_BYTES[m.out]
         if m.passes:  # a serial drafter's argmax: each rank's (value, id) pair
             gathered = sampled * pair * m.ranks
-        return gemm(sampled, *d[:2], b=m.fmt) + allgather(m.ranks, gathered)
+        work = gemm(sampled, *d[:2], b=m.fmt, out=m.out)
+        return work + allgather(m.ranks, gathered)
     if m.kind == "logprobs":
         size = ELEMENT_BYTES[m.fmt]
         # A top-k writes each id it picks as an int64 beside its value.
@@ -511,7 +687,14 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         moved = elementwise(width, fmt=m.fmt).bytes
         if len(d) > 1:  # the part it writes in fp8, for the product it feeds
             moved -= tokens * d[1] * (ELEMENT_BYTES[m.fmt] - ELEMENT_BYTES["fp8"])
-        return Work({}, moved) + allreduce(m.ranks, width * act)
+        moved += width * m.residual * act + fused * sum_tokens(view.requests)
+        if m.mixed:
+            blocks, ranks, least = m.mixed
+            whole = tokens < least or view.graph_rows or view.graph_tokens
+            moved += blocks * (tokens if whole else -(-tokens // ranks)) * d[0] * act
+        join = allgather if m.gathers else allreduce
+        apart = 2 * (0 != m.chunk < tokens)
+        return Work({}, moved, launches=apart) + join(m.ranks, width * act)
     if m.kind == "act":
         return elementwise(tokens * d[0], reads=2)
     if m.kind == "gated_norm":
@@ -523,27 +706,106 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     rows = view.requests
     if m.kind == "kda":
         return _kda(m, view)
-    if m.kind == "attention" and len(d) > 3:
-        return _windowed_attention(m, rows)
+    if m.kind == "kda_gather":
+        if not (again := _rerun(view)):
+            return None
+        runs = (*rows, *again)
+        moved = sum_tokens(runs) * d[0] * (4 * d[1] + 1) * act
+        moved += len(runs) * d[0] * d[1] ** 2 * ELEMENT_BYTES[m.fmt]
+        return Work({}, 2 * moved)
+    if m.kind == "image_copy":
+        images = len(view.checkpoint_offsets)
+        return Work({}, 2 * images * d[0]) if images else None
     if m.kind == "attention":
-        q, kv = [r.query_tokens for r in rows], [r.context_tokens for r in rows]
-        return attention(q, kv, d[0], d[2], d[1], kv_fmt=m.fmt)
+        return _upcast(m, view, _attention(m, view))
     # linear_attention: the recurrence reads q, k, v, gate and beta and writes
     # its output once a token, and writes each row's state, reading it where
-    # the row has history; two matrix-vector products a token and head.
-    vh, kh, dk, dv = d
+    # the row has history; two matrix-vector products a token and head. A
+    # ReplaySSM decode writes each token's (k, u, g) record, reads back those it
+    # holds, and writes a state only where a row's buffer fills (`_kda`).
+    # The state a GDN prefill's chunks hand on, one a chunk, is left out: it stays
+    # inside this module.
+    vh, kh, dk, dv, *records = d
     real = sum_tokens(rows)
     held = sum(1 for r in rows if r.cached_tokens)
     moved = real * (2 * kh * dk + 2 * vh * dv + 2 * vh) * act
-    moved += (len(rows) + held) * vh * dk * dv * ELEMENT_BYTES[m.fmt]
+    state = vh * dk * dv * ELEMENT_BYTES[m.fmt]
+    written = len(rows) * state
+    if any(records) and not view.prefill:
+        read, stores = view.replayssm or (0, 0)
+        written = (real + read) * vh * ((dk + dv) * act + ELEMENT_BYTES["fp32"])
+        written += stores * state
+    moved += held * state + written
+    if m.fmt == "fp32":  # an image inside a row stores its fp32 state once more
+        moved += len(_rerun(view)) * state
     # ponytail: the state is priced at the bf16 rate, a lower bound on an
-    # fp32 accumulation the spec states no rate for.
+    # fp32 accumulation few specs state a rate for.
     return Work({ACT: 4 * real * vh * dk * dv}, moved)
 
 
+def held_bytes(m: Module, view: BatchView, tokens: int, sampled: int) -> float:
+    """The bytes `m` moves on a decode in a kernel whose other modules write the rows it
+    reads and read those it writes: its weights, and the KV, index keys and recurrent
+    state it reads and stores. The context an attention reads holds the step's own rows,
+    so one it stores counts once. A pooled KV entry stored, and a KV row whose attention
+    another kernel runs and no write here states, are left out, a lower bound. V4.1's
+    attention splits its index keys by the `tokens` rows the step runs."""
+    if (m.head or m.logits) and not sampled:
+        return 0
+    d, act, new = m.dims, ELEMENT_BYTES[ACT], sum_tokens(view.requests)
+    # On no token, what counts its rows by the step's reads its weights alone; an
+    # attention, which counts the requests', its cache alone at no query head. An
+    # attention with two leading head counts needs an entry in `queries`. One whose
+    # cache lacks the row the step stores needs a branch, as does a new kind that
+    # counts the requests' rows and is neither.
+    queries, rows = {"mla_attention": 2, "linear_attention": 0}, 0
+    n = queries.get(m.kind, int("attention" in m.kind or m.kind == "dsa_index"))
+    dims = (0,) * n + d[n:]
+    alone = dataclasses.replace(m, head=False, logits=False, write=(0, 0), dims=dims)
+    ran = tokens if m.kind == "sparse_attention" else 0
+    kept = getattr(_work(alone, view, ran, 0), "bytes", 0)
+    if m.kind == "kv_write":
+        rows = 2 * d[1] * d[2] * act
+    elif m.kind == "lm_head":
+        kept = gemm(0, *d[:2], b=m.fmt).bytes
+    elif m.kind == "window_write":
+        kept /= 2  # read as stored
+    elif m.kind == "rotary" and m.draft == CONTEXT:
+        rows = -sum(d[1:]) * ELEMENT_BYTES["fp8"]  # the KV it stores in fp8
+    elif m.kind == "block_attention":
+        rows = d[1] * act
+    elif m.kind == "block_sparse_attention" and d[5]:
+        q = ELEMENT_BYTES["fp8"] if m.index == "fp4" else act
+        for ranks, own in _mono_scored(m, view.requests):
+            kept -= ranks * sum_tokens(own) * d[5] * d[6] * q
+        rows = -d[6] * ELEMENT_BYTES[m.index]
+    elif m.kind == "dsa_index":
+        rows = d[1] * act / m.ranks
+    elif m.kind == "kda":
+        rows = d[0] * (5 * d[1] + 1) * act
+    elif m.kind == "linear_attention":
+        rows = 2 * (d[1] * d[2] + d[0] * d[3] + d[0]) * act
+    elif m.kind == "index_keys":
+        for r in view.requests:
+            made = r.context_tokens // d[2] - r.cached_tokens // d[2]
+            kept -= made * (d[0] + d[1]) * act
+    return kept - new * rows
+
+
+def _rerun(view: BatchView) -> tuple[RequestShape, ...]:
+    """The sequences a prefill's KDA recurrence runs again (`midstep_rerun_rows`):
+    the tokens before each checkpoint image that ends short of its request's."""
+    rows = view.requests
+    return tuple(
+        RequestShape(n, rows[i].cached_tokens + n, False)
+        for i, n in view.checkpoint_offsets
+        if n < rows[i].query_tokens
+    )
+
+
 def _kda(m: Module, view: BatchView) -> Work:
-    """Kimi-K3's KDA recurrence over the step's real rows, as
-    `KimiKDAAttention._forward_impl` runs it.
+    """Kimi-K3's KDA recurrence over the step's real rows and those it runs
+    again (`_rerun`), as `KimiKDAAttention._forward_impl` runs it.
 
     A step with a prefill row runs aiter's chunked kernel over every row
     (`chunk_kimi_delta_attn`), one of decode rows alone the fused recurrent
@@ -554,7 +816,9 @@ def _kda(m: Module, view: BatchView) -> Work:
     fp32, once; and reads a row's state where the row has history. The
     chunked kernel writes each row's last state; the fused kernel the state
     after each token, a snapshot a verified position; the replay kernel each
-    token's (k, u, g) record, k and u in bf16 and g in fp32, and no state.
+    token's (k, u, g) record, k and u in bf16 and g in fp32, after reading back
+    those its rows hold, and the state of a row whose buffer fills
+    (`BatchView.replayssm`).
 
     Each token and head runs three products with its state: k against it, its
     rank-1 update, and q against it. The chunked kernel also runs, in each
@@ -563,10 +827,11 @@ def _kda(m: Module, view: BatchView) -> Work:
 
     Kimi-K3 Mono (`ATOM_MONO_ENABLE=1`, its default) runs a decode of at most
     64 rows at TP8 in its own kernels (`atom/models/kimi_k3/mono/`), this
-    recurrence inside K1; the roofline still prices it module by module.
+    recurrence inside K1; the roofline prices each as one kernel (`Module.mono`).
     """
     heads, dim, records = m.dims
-    rows, act, fp32 = view.requests, ELEMENT_BYTES[ACT], ELEMENT_BYTES["fp32"]
+    rows = (*view.requests, *_rerun(view))
+    act, fp32 = ELEMENT_BYTES[ACT], ELEMENT_BYTES["fp32"]
     real = sum_tokens(rows)
     state = heads * dim * dim * ELEMENT_BYTES[m.fmt]
     moved = real * heads * (5 * dim + 1) * act + heads * (dim + 1) * fp32
@@ -578,14 +843,13 @@ def _kda(m: Module, view: BatchView) -> Work:
         squares = sum(n * KDA_CHUNK**2 + tail**2 for n, tail in chunks)
         flops += 10 * heads * dim * squares
     elif records:
-        moved += real * heads * dim * (2 * act + fp32)
+        read, stores = view.replayssm or (0, 0)
+        moved += (real + read) * heads * dim * (2 * act + fp32) + stores * state
     else:
         moved += real * state
-    # ponytail: a record replayed from the buffer, the checkpoint rewritten
-    # when the buffer fills, the triangular inverse, and a prefill's midstep
-    # checkpoints (`ScheduledBatch.state_save_all`) are left out of this lower
-    # bound: the view states none of them. The state is priced at the bf16
-    # rate, a lower bound on an fp32 accumulation the spec states no rate for.
+    # ponytail: the triangular inverse is left out of this lower bound. The
+    # state is priced at the bf16 rate, a lower bound on an fp32 accumulation
+    # few specs state a rate for.
     return Work({ACT: flops}, moved)
 
 
@@ -611,7 +875,11 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     heads. Prefill rows run attention at the rank's heads over the
     up-projected keys and values of each request's context: QK at the no-rope
     and rope widths, PV at the value width, in bf16, or where `act` says so in
-    FlyDSL's fp8 kernel, which quantizes what it reads first (`_fp8_bytes`).
+    FlyDSL's fp8 kernel. What that reads is quantized inside this module
+    (`MLAAttention._flash_attn_prefill`), so Q, K and V are read once, as they
+    reach it: in bf16, but the cached K and V as the chunked path's gather
+    writes them (`kv_out`). K's rope reaches it once a token, before the join
+    with K spreads it over the heads, but in the cached K ATOM's gather wrote.
 
     Under decode context parallelism over `ranks` ranks (`dims[6]`, MLA with
     query replication, the projection before the merge and the all-to-all
@@ -620,9 +888,9 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     kernel runs its `dims[6]` heads over the rank's entries; once projected to
     the value width (`mla_up`), the partials merge (`_dcp_merge`). A prefill
     row gathers the cached entries the group holds
-    (`_dcp_compute_prefill_context`): its rank's share read and copied out of
-    the cache, all-gathered over the group, the attention then running at the
-    rank's heads over the whole context as above.
+    (`_dcp_compute_prefill_context`): its rank's share read from the cache,
+    all-gathered over the group, the attention then running at the rank's heads
+    over the whole context as above.
 
     A sparse MLA's query (DeepSeek-V3.2's, GLM-5.3's, GLM-5-Next's and
     Kimi-K3.1's) attends at most its top k (`sparse`). A prefill whose keys
@@ -652,56 +920,69 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
             return work + _latent(m, rows, padded)
         if _kv_transport(m, rows):
             held = sum_context(rows)
-            work += Work({}, 2 * held / dcp * entry) + allgather(dcp, held * entry)
+            work += Work({}, held / dcp * entry) + allgather(dcp, held * entry)
             return work + _latent(m, rows, padded)
         q, past = sum_tokens(rows), m.dims[8]
         work += allgather(dcp, q * heads * dcp * entry)
         work += _latent(m, rows, m.dims[7], dcp)
         return work + _dcp_merge(q, heads, dcp, v, packed=not past or q <= past)
     if rows:
+        rope *= not m.zero_rope  # ATOM slices the pad off
         width, new, held = nope + rope + v, sum_tokens(rows), sum_context(rows)
-        moved = (new + held) * heads * width * ELEMENT_BYTES[ACT]
-        if m.act != ACT:
-            moved = _fp8_bytes(m, new, held)
+        chunked = _chunked(m, rows, dcp)
+        whole = held == new or m.kind == "latent_attention"  # no gather wrote K
+        joined = held if whole else new * bool(chunked)
+        moved = (new + held) * heads * width - joined * (heads - 1) * rope
+        moved *= ELEMENT_BYTES[ACT]
+        if chunked:
+            saved = ELEMENT_BYTES[ACT] - ELEMENT_BYTES[m.kv_out]
+            moved -= (held - new) * heads * width * saved
         work += Work({m.act: 2 * heads * width * _pairs(rows)}, moved)
         if dcp > 1 and (cached := held - new):
-            # This rank's share of the cached entries read and copied out
+            # This rank's share of the cached entries read
             # (`dcp_gather_compressed_kv`), then gathered over the group.
-            work += Work({}, 2 * cached / dcp * entry)
+            work += Work({}, cached / dcp * entry)
             work += allgather(dcp, cached * entry)
     return work
 
 
-def _fp8_bytes(m: Module, new: int, held: int) -> float:
-    """The bytes an `mla_attention`'s fp8 prefill moves for `new` new tokens
-    over `held` context tokens, the new among them, as
-    `MLAAttention._flash_attn_prefill` runs FlyDSL's kernel: Q, K and V read
-    at `act`'s byte, O written in bf16. Each is quantized first, read in bf16
-    and written at a byte (`fused_qkv_per_tensor_quant`): Q; on the one-pass
-    path the K and V gathered of the whole context; else the new tokens' K
-    and V, K's rope read once a token (`k_rope`), and the cached tokens'
-    where the chunked path's gather writes them in bf16 (`kv_out`).
-    ponytail: a large tensor's quantization reads it once more for its amax
-    first; that read is left out of this lower bound."""
-    heads, _, _, rope, nope, v = m.dims[:6]
-    qk, cached = nope + rope, held - new
-    low, bf16 = ELEMENT_BYTES[m.act], ELEMENT_BYTES[ACT]
-    moved = new * heads * (qk * low + v * bf16) + held * heads * (qk + v) * low
-    if cached and not _chunked(m.chunk, cached, m.ranks):
-        kv = read = held * heads * (qk + v)
-    else:
-        kv = (new + (cached if m.kv_out == ACT else 0)) * heads * (qk + v)
-        read = kv - new * (heads - 1) * rope
-    return moved + (new * heads * qk + read) * bf16 + (new * heads * qk + kv) * low
+def _mla_launches(m: Module, view: BatchView, tokens: int) -> int:
+    """The fewest kernels ATOM launches a step for MLA's attention, past the first."""
+    split, rows = m.ranks > 1, view.prefill
+    # DCP's all-to-all merge, an eager step's, takes two.
+    merge = 1 + (view.graph_rows is None or tokens - sum_tokens(rows) > m.mailbox)
+    launches = (2 + split * merge if view.decode else 0) - 1  # reduce, DCP merge
+    if _sparse_prefill(rows, m.sparse[0] if m.sparse else 0):
+        if split and not _kv_transport(m, rows):
+            # Attention, split rows' reduce, empty rows' mask, merge (packed in two).
+            packed = not m.dims[8] or sum_tokens(rows) <= m.dims[8]
+            return launches + 3 + m.splits_rows + packed
+        return launches + 1 + (m.fmt != ACT) + split  # a bf16 row needs no reduce
+    if not rows:
+        return launches
+    new, held, fp8 = sum_tokens(rows), sum_context(rows), m.act != ACT
+    chunks = _chunked(m, rows, m.ranks)
+    values = (new if chunks else held) * m.dims[0] * max(sum(m.dims[3:5]), m.dims[5])
+    # The cache write, the attention, and K's join, which a one-pass gather does
+    # itself, or fp8's quantization, in two past 8192 values. Zero rope lanes skip the
+    # join on gfx1250 alone. MI355X and MI308X still join them: ATOM's own cost, left out.
+    joined = not m.zero_rope and (chunks > 0 or held == new)
+    launches += 2 + (1 + (values > 8192) if fp8 else joined)
+    # A chunk's attention and merge, its quantization, its read of the cache.
+    return launches + chunks * (2 + 2 * (fp8 and m.kv_out == ACT) + split)
 
 
-def _chunked(chunk: int, cached: int, dcp: int) -> bool:
-    """Whether a prefill with `cached` cached tokens takes MLA's chunked
-    context path, which gathers those alone: past `chunk` of them, or under a
-    decode context-parallel group of `dcp` ranks any
-    (`_build_mla_chunk_meta_dcp`); else the one-pass path gathers the whole
-    context."""
-    return bool(cached) and (dcp > 1 or 0 < chunk < cached)
+def _chunked(m: Module, rows, dcp: int) -> int:
+    """The chunks prefill `rows` take in MLA's chunked context path, which
+    gathers their cached tokens alone: past `m.chunk` of them, or under a
+    decode context-parallel group of `dcp` ranks any, a run of whole blocks of
+    each request a rank a chunk (`_build_mla_chunk_meta_dcp`); else the one-pass
+    path gathers the whole context."""
+    cached = [n for r in rows if (n := r.context_tokens - r.query_tokens)]
+    if dcp > 1 and cached:
+        run = max(m.chunk // (len(cached) * dcp) // m.block, 1) * m.block
+        return -(-max(cached) // (run * dcp))
+    return -(-sum(cached) // m.chunk) if 0 < m.chunk < sum(cached) else 0
 
 
 def _latent(m: Module, rows, heads: int, share: int = 1) -> Work:
@@ -713,24 +994,36 @@ def _latent(m: Module, rows, heads: int, share: int = 1) -> Work:
     most that many entries (`_sparse_reads`). Over a decode context-parallel
     group of `share` ranks, a rank runs its share of the pairs and entries,
     its interleaved one in `share` of each context, the mean a lower bound on
-    the busiest, and writes each head's fp32 LSE too."""
+    the busiest; each head's LSE goes to the merge inside the module."""
     latent, rope = m.dims[2:4]
     if m.sparse:
         pairs, read = _sparse_reads(rows, 0, 1, m.sparse[0])[:2]
     else:
         pairs, read = _pairs(rows), sum_context(rows)
     q, entry = sum_tokens(rows), (latent + rope) * ELEMENT_BYTES[m.fmt]
-    out = latent * ELEMENT_BYTES[ACT] + (ELEMENT_BYTES["fp32"] if share > 1 else 0)
-    moved = (q * heads + read / share) * entry + q * heads * out
+    moved = (q * heads + read / share) * entry
+    moved += q * heads * latent * ELEMENT_BYTES[ACT]
     return Work({m.fmt: 2 * heads * (2 * latent + rope) * pairs / share}, moved)
+
+
+def _prefix_chunks(rows, most: int) -> int:
+    """The chunks SGLang's dense fp8 Triton prefill takes a batch's cached prefixes in:
+    one of up to `most` tokens, which it attends with the new ones, and past that an
+    even share a request in each; 0 where `most` is or nothing is cached."""
+    cached = sum_context(rows) - sum_tokens(rows)
+    if cached <= most:
+        return int(cached > 0)
+    return most and -(-max(r.cached_tokens for r in rows) // (most // len(rows)))
 
 
 def _latent_attention(m: Module, view: BatchView) -> Work:
     """SGLang's latent attention over the step's rows, the KV cache at `fmt`. Where
     the layer also has up-projected keys, a batch with a prefill attends those: on
-    aiter every such batch, on Triton one with no cached prefix, in bf16, and any
+    aiter every such batch, on Triton one with no cached prefix, and any
     other in fp8 where `act` is. The rest run the backend's latent kernel. aiter's
-    multiplies in bf16, at 16 heads or more.
+    multiplies in bf16, at 16 heads or more. On a gfx1250 a decode batch runs aiter's
+    Triton kernel, which multiplies the heads in a tile of a power of two (`BLOCK_M`
+    of `mla_decode_fwd`).
     Triton's multiplies a decode batch's heads in tiles of 16 (`_GROUPED_BLOCK_H`). In
     Triton's, Q is read in bf16 and cast to the cache's format for its products
     with cached entries, except a decode batch's over the rope
@@ -741,29 +1034,20 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     rows, backend = view.requests, m.backends[not view.prefill]
     q, pairs, scored = sum_tokens(rows), _pairs(rows), 2 * latent + rope
     whole = backend == "triton" and sum_context(rows) == q
-    if whole:
-        m = dataclasses.replace(m, act=ACT)
     if up and view.prefill and (backend == "aiter" or whole or m.act != ACT):
         # A row that decodes in the batch runs as a prefill of its one token.
         rows = tuple(dataclasses.replace(r, decode=False) for r in rows)
-        if len(up) > 2:  # aiter's fp8 kernel runs Q, K and V tiled to these heads
-            m = dataclasses.replace(m, dims=(up[2], *m.dims[1:]))
-        # Triton's cast (`mla_kv_pack_quantize_fp8`) reads a cached key's rope once.
-        spared = (sum_context(rows) - q) * (heads - 1) * rope * (backend == "triton")
-        moved = -spared * _size(ACT)
-        if backend == "triton" and sum_context(rows) - q > TRITON_PREFIX_TOKENS:
-            # Each chunk's launch reads Q again and writes a state, its output and the
-            # log-sum; `merge_state` reads two states and writes one. The new tokens'
-            # own launch writes its log-sum too.
-            chunk = TRITON_PREFIX_TOKENS // len(rows)
-            chunks = -(-max(r.cached_tokens for r in rows) // chunk)
-            state = up[1] * _size(ACT) + _size("fp32")
-            each = (up[0] + rope) * _size(m.act) + 4 * state
-            moved += q * heads * (chunks * each + _size("fp32"))
-        return _mla_attention(m, BatchView(rows)) + Work({}, moved)
+        chunks = backend == "triton" and _prefix_chunks(rows, TRITON_PREFIX_TOKENS)
+        launches = chunks * (4 if chunks > 1 else 2)  # fetch and cast, attend and merge
+        work = _mla_attention(m, BatchView(rows))
+        if len(up) > 2:  # aiter's fp8 kernel tiles Q, K and V to these heads, inside
+            flops = {f: n // heads * up[2] for f, n in work.flops_by_format.items()}
+            work = dataclasses.replace(work, flops_by_format=flops)
+        return work + Work(launches=launches)
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
+    tiled = backend == "aiter" and m.upcast and not view.prefill
     if backend == "aiter":
-        heads, wide = max(heads, 16), scored * pairs
+        heads, wide = heads if tiled else max(heads, 16), scored * pairs
     elif backend == "unified":
         wide = 0
     elif view.prefill:
@@ -774,8 +1058,75 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     if backend == "triton" and not view.prefill:
         # The kernel masks a padded head's loads and stores, not its products.
         heads = -(-heads // 16) * 16
+    elif tiled:  # it masks the same
+        heads = max(16, 1 << (heads - 1).bit_length())
+    # Triton's Lean kernel runs a decode's two stages in one.
+    two = backend == "triton" and not view.prefill and not _lean(m, view)
     cached = Work({m.fmt: 2 * heads * (scored * pairs - wide)}, moved)
-    return cached + Work({ACT: 2 * heads * wide})
+    return cached + Work({ACT: 2 * heads * wide}, launches=int(two))
+
+
+def _attention(m: Module, view: BatchView) -> Work:
+    """A plain attention over the step's rows, the KV cache at `fmt`. Where `act` is
+    not bf16, as over an fp8 cache, its kernels multiply in it, but on a batch whose
+    `backends` is bf16: its last on a decode of one token a request, as a serial
+    drafter's later passes run. Triton's for a batch with a prefill reads the new
+    tokens' K and V in bf16, not from the cache, as a latent attention's does.
+    On a gfx1250 SGLang's aiter backend runs unified attention alone, which multiplies
+    in Q's format: bf16 on a prefill, fp8 on a decode."""
+    heads, kv_heads, dim = m.dims[:3]
+    rows = view.requests
+    q, kv = [r.query_tokens for r in rows], [r.context_tokens for r in rows]
+    decode = -1 if all(n == 1 for n in q) else 1
+    backend = m.backends[0 if view.prefill else decode]
+    work = attention(q, kv, heads, dim, kv_heads, kv_fmt=m.fmt)
+    if len(m.dims) > 3:
+        work = _windowed_attention(m, rows)
+    if ACT in (m.act, backend) or m.upcast and backend == "aiter" and view.prefill:
+        return work
+    [total] = work.flops_by_format.values()
+    if backend != "triton" or not view.prefill:
+        return dataclasses.replace(work, flops_by_format={m.act: total})
+    [new] = attention(q, q, heads, dim, kv_heads).flops_by_format.values()
+    moved = sum(q) * 2 * kv_heads * dim * (_size(ACT) - _size(m.fmt))
+    return Work({m.act: total - new, ACT: new}, work.bytes + moved)
+
+
+def _lean(m: Module, view: BatchView) -> bool:
+    """Whether Triton's Lean kernel runs the decode `view`: by `m.lean`, else as
+    `lean_capture_policy` has a captured one and `lean_decode_seqlen_gate` an eager."""
+    heads, kv_heads, *widths = m.dims[:4]
+    rows, graph, width = len(view.requests), view.graph_rows, sum(widths)
+    if m.backends[0] == "unified" or width > 128 and width not in (288, 576):
+        return False
+    if m.lean is not None:
+        return m.lean
+    mean = sum_context(view.requests) / rows
+    if m.kind == "latent_attention":
+        return graph >= 8 if graph else rows >= 8 and mean >= 4096
+    tiles = -(-heads // min(16, heads // kv_heads))
+    if graph:
+        return tiles >= 4 and graph >= 16
+    base, share = (16384 if tiles >= 16 else 65536, 2) if tiles >= 4 else (131072, 4)
+    return mean >= max(4096, base // max(1, rows // share))
+
+
+def _upcast(m: Module, view: BatchView, work: Work) -> Work:
+    """`work`, of an attention, as Triton's kernels multiply on a gfx1250: Q by K in
+    bf16, the weights by V in fp32. Its Lean kernel alone keeps the cache's format."""
+    rows, prefill = view.requests, bool(view.prefill)
+    if not m.upcast or m.backends[not prefill] == "aiter":
+        return work
+    total = sum(work.flops_by_format.values())
+    if not prefill and _lean(m, view):
+        flops = {m.fmt: total} if m.kind == "attention" else work.flops_by_format
+        return dataclasses.replace(work, flops_by_format=flops)
+    _, _, width, rope, *up = (*m.dims, 0) if m.kind == "attention" else m.dims
+    fresh = m.backends[0] == "triton" and sum_context(rows) == sum_tokens(rows)
+    keys, values = up[:2] if up and prefill and fresh else (width, width)
+    each = total / (keys + rope + values)
+    flops = {ACT: each * (keys + rope), "fp32": each * values}
+    return dataclasses.replace(work, flops_by_format=flops)
 
 
 def _kv_transport(m: Module, rows) -> bool:
@@ -792,22 +1143,22 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
     """A DSA indexer (`sparse_attn_indexer`) over the step's rows, at `fmt`, its
     index cache sharded over a decode context-parallel group of `ranks`.
 
-    Each row's query is read in bf16 and written at `fmt`, every head; each
-    new token's key read in bf16 and written to the cache at `fmt` by the rank
-    that owns it, by the fused RoPE writer or, for a NoPE indexer's
-    (Kimi-K3.1's), `indexer_nope_quant_and_cache`, both norming the key on
-    the way. A decode row scores every key before it, one product of the
-    head dim a head at `fmt`, each request's keys read once: under DCP each
-    rank its own share of them, then the group all-gathers each row's top-k
-    scores in fp32 (`dcp_decode_candidate_exchange_fused`). A prefill scores
+    Each row's query is read in bf16, every head, its copy at `fmt` staying
+    inside; each new token's key read in bf16 and written to the cache at
+    `fmt` by the rank that owns it, by the fused RoPE writer or, for a NoPE
+    indexer's (Kimi-K3.1's), `indexer_nope_quant_and_cache`, both norming the
+    key on the way; the scoring's read of a key this rank wrote stays inside.
+    A decode row scores every key before it, one product of the head dim a head
+    at `fmt`, each request's keys read once: under DCP each rank its own share
+    of them, then the group all-gathers each row's top-k scores in fp32
+    (`dcp_decode_candidate_exchange_fused`). A prefill scores
     only where it runs sparse (`_sparse_prefill`): each row against every key
     before it, each request's keys read once, and each row's logits over its
     keys written in fp32 (`fp8_mqa_logits`), which its top k then reads
     (`_dsa_topk`); under DCP each rank its share of the rows, against every
-    key, its own read and copied out of the cache and all-gathered over the
-    group, and the group all-gathers the selections, an int32 an entry. A
-    decode's logits and top k and the head weights are left out of this
-    lower bound.
+    key, its own read from the cache and all-gathered over the group, and the
+    group all-gathers the selections, an int32 an entry. A decode's logits and
+    top k and the head weights are left out of this lower bound.
 
     Kimi-K3 Mono (`ATOM_MONO_ENABLE=1`, its default) runs a Kimi-K3.1 decode
     of at most 64 rows at TP8 as one launch a DSA layer
@@ -818,20 +1169,20 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
     heads, dim, top = m.dims
     dcp, key = m.ranks, dim * ELEMENT_BYTES[m.fmt]
     q = sum_tokens(view.requests)
-    query = heads * dim * ELEMENT_BYTES[m.fmt]
-    written = query + heads * dim * ELEMENT_BYTES[ACT]
-    work = Work({}, q * written + q / dcp * (dim * ELEMENT_BYTES[ACT] + key))
+    query = heads * dim * ELEMENT_BYTES[ACT]
+    work = Work({}, q * query + q / dcp * (dim * ELEMENT_BYTES[ACT] + key))
     if rows := view.decode:
         n = sum_tokens(rows)
-        moved = n * query + sum_context(rows) / dcp * key
+        moved = (sum_context(rows) - n) / dcp * key
         work += Work({m.fmt: 2 * heads * dim * _pairs(rows) / dcp}, moved)
         work += allgather(dcp, dcp * n * top * ELEMENT_BYTES["fp32"])
     if _sparse_prefill(rows := view.prefill, top):
         n, held, pairs = sum_tokens(rows), sum_context(rows), _pairs(rows) / dcp
-        moved = n / dcp * query + held * key + pairs * ELEMENT_BYTES["fp32"]
+        # The other ranks' new keys come in from outside.
+        moved = (held - n / dcp) * key + pairs * ELEMENT_BYTES["fp32"]
         work += Work({m.fmt: 2 * heads * dim * pairs}, moved)
         if dcp > 1:
-            work += Work({}, 2 * held / dcp * key) + allgather(dcp, held * key)
+            work += Work({}, (held - n) / dcp * key) + allgather(dcp, held * key)
             work += allgather(dcp, n * top * ELEMENT_BYTES["fp32"])
     return work
 
@@ -857,30 +1208,36 @@ def _dcp_merge(q: int, heads: int, dcp: int, v: int, packed: bool = True) -> Wor
     context-parallel group of `dcp` ranks, `heads` real heads a rank, each
     partial projected to the value width `v`, by all-to-all: every rank's
     partials of the group's heads, each with its LSE as two bf16 slots,
-    exchanged, then read and combined into the rank's own heads. `packed`
-    (`cp_lse_a2a`, a decode's and, by default, a "q" sparse prefill's), they
-    are first read and written into one buffer; else (a "q" prefill's on the
-    bf16 absorb's route past its tail, `cp_lse_a2a_head_major`) they go as
+    exchanged, then read, as inputs from the other ranks, and combined into the
+    rank's own heads. `packed` (`cp_lse_a2a`, a decode's and, by default, a "q"
+    sparse prefill's), they are first read into a send buffer, which stays
+    inside, as the attention's fp32 LSE it reads does; else (a "q" prefill's on
+    the bf16 absorb's route past its tail, `cp_lse_a2a_head_major`) they go as
     the projection wrote them, the LSE in fp32, as many bytes."""
     sent = q * heads * dcp * (v + 2) * ELEMENT_BYTES[ACT]
     combined = Work({}, sent + q * heads * v * ELEMENT_BYTES[ACT])
-    pack = Work({}, 2 * sent) if packed else Work()
+    pack = Work({}, q * heads * dcp * v * ELEMENT_BYTES[ACT]) if packed else Work()
     return pack + all_to_all(dcp, sent) + combined
 
 
-def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
-    """MLA's up-projection of the latent KV, at `decoded` decode rows.
+def _mla_up(m: Module, view: BatchView, tokens: int) -> Work:
+    """MLA's up-projection of the latent KV, on a step of `tokens` rows.
 
     A decode step absorbs it into two fp8 batched GEMMs, one weight a head:
     each query's no-rope part into the latent width, and the attention's
     latent output out to the value width. A prefill step with no cached
-    tokens runs the linear, at its formats, over its rows. One with cached
+    tokens runs the linear, at its formats, over its rows, which come in bf16
+    from the KV norm: a quantized linear casts them itself. One with cached
     tokens gathers rows out of the cache into one product, the latent read
     at the cache's format `kv`, the product at the wider of that and the
     weight's, bf16 for an fp4 weight: every request's whole context, or past
     `chunk` cached tokens those alone, the new rows running the linear
     (`_chunked`). The one-pass gather writes bf16, the chunked one `kv_out`:
-    fp8 where it feeds an fp8 prefill attention through FlyDSL's gather.
+    fp8 where it feeds an fp8 prefill attention through FlyDSL's gather. Either
+    also reads each row's rope once and writes it into every head's K, but for the
+    zero lanes the attention slices off (`zero_rope`). A prefill's token graph holds
+    the linear, on its every row, whatever its attention, outside the graph, gathers
+    (`forward_prefill_split`).
 
     Under a decode context-parallel group (`dims[4]`), with the query
     replicated and the output projected before the merge, a decode absorbs
@@ -897,6 +1254,7 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     dcp = m.dims[4] if len(m.dims) > 4 else 1
     work = Work()
     if view.decode:
+        decoded = tokens - sum_tokens(view.prefill)
         work += _absorbed(decoded, heads * dcp, heads * dcp, nope, v, latent)
     if not (rows := view.prefill):
         return work
@@ -905,15 +1263,22 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
         return work + _absorbed(sum_tokens(rows), heads, out, nope, v, latent)
     width, new = heads * (nope + v), sum_tokens(rows)
     cached = sum_context(rows) - new
-    chunked = _chunked(m.chunk, cached, dcp)
+    chunked = _chunked(m, rows, dcp)
     linear = new if not cached or chunked else 0
+    gathered = cached + new - linear
+    if view.graph_tokens:
+        linear = tokens - sum_tokens(view.decode)
     if linear:
         work += gemm(linear, width, latent, m.act, m.fmt)
-    if gathered := cached + new - linear:
+        unread = linear * latent * (ELEMENT_BYTES[ACT] - ELEMENT_BYTES[m.act])
+        work += Work({}, unread, launches=int(m.act != ACT))
+    if gathered:
         rate = _wider(m.kv, ACT if m.fmt == "fp4" else m.fmt)
         out = m.kv_out if chunked else ACT
         moved = gemm(gathered, width, latent, m.kv, m.fmt, out).bytes
-        work += Work({rate: 2 * gathered * width * latent}, moved)
+        rope = gathered * m.rope * (not m.zero_rope)
+        moved += rope * (ELEMENT_BYTES[m.kv] + heads * ELEMENT_BYTES[out])
+        work += Work({rate: 2 * gathered * width * latent}, moved, launches=chunked)
     return work
 
 
@@ -922,6 +1287,7 @@ def _absorbed(rows: int, into: int, out: int, nope: int, v: int, latent: int):
     one weight a head: each query's no-rope part into the latent width at
     `into` heads, the latent output out to the value width at `out`."""
     work = grouped_gemm(rows * into, latent, nope, into, "fp8", "fp8")
+    work += Work(launches=1)
     return work + grouped_gemm(rows * out, v, latent, out, "fp8", "fp8")
 
 
@@ -973,6 +1339,37 @@ def _sparse_reads(rows, window: int, ratio: int, top: int | None = None):
     return keys, read, span(ratio=ratio), int(entries.sum())
 
 
+def _alone(rows) -> list[RequestShape]:
+    """`rows` with nothing cached before them."""
+    return [RequestShape(r.query_tokens, r.query_tokens, r.decode) for r in rows]
+
+
+def _windowed(m: Module, rows):
+    """`rows` as the window of `m` sees them: a replayed tail's attend one another."""
+    return _alone(rows) if m.replay and not any(r.decode for r in rows) else rows
+
+
+def _index_lists(m: Module, view: BatchView) -> Work | None:
+    """V4.1's index lists for a group of layers: the compressed entries its rows
+    selected, their ids read at four bytes each, and the lists written. A prefill writes
+    those entries and its windows' cached rows at the group's bytes an entry, and the
+    windows' new rows at four. A decode writes one list of both at eight bytes, or two
+    at four, the windows' once a step, in the launches that build the step's pointers.
+    A dummy, which attends nothing, builds none."""
+    if view.dp_dummy:
+        return None
+    ratio, top, window, size, step = m.dims
+    rows = _windowed(m, view.requests)
+    picked = _sparse_reads(view.requests, 0, ratio, top)[0]
+    near = _sparse_reads(rows, window, 0)[0]
+    if view.prefill:
+        own = _sparse_reads(_alone(rows), window, 0)[0]
+        return Work({}, 4 * picked + size * (picked + near - own) + 4 * own)
+    if step == 4 and m.kernels == 1:
+        near = 0
+    return Work({}, 4 * picked + step * (picked + near))
+
+
 def _sparse_products(rows, heads, dim, q, kv, window, ratio, top=None) -> Work:
     """V4's attention products over `rows` (`_sparse_reads`): two of `dim` per
     head and key, at the wider of Q's format `q` and the KV's `kv`, and the KV
@@ -991,6 +1388,21 @@ def _index_scores(rows, ratio, heads, dim, fmt, cap=None) -> Work:
     else:
         _, _, scored, entries = _sparse_reads(rows, 0, ratio)
     return Work({fmt: 2 * heads * dim * scored}, entries * dim * ELEMENT_BYTES[fmt])
+
+
+def _held_rows(rows, share: int) -> list[list[RequestShape]]:
+    """`rows` as a token-parallel step's ranks hold them, `share` query rows each, in
+    order, a request on as many as the longest: one that straddles two ranks reads its
+    keys on both."""
+    ranks, most = {}, max(r.query_tokens for r in rows)
+    for n, r in enumerate(rows):
+        start, end = n * most, n * most + r.query_tokens
+        for rank in range(start // share, (end - 1) // share + 1):
+            last = min(end, (rank + 1) * share)
+            own = last - max(start, rank * share)
+            own = RequestShape(own, r.context_tokens - end + last, r.decode)
+            ranks.setdefault(rank, []).append(own)
+    return list(ranks.values())
 
 
 def _windowed_attention(m: Module, rows) -> Work:
@@ -1019,11 +1431,17 @@ def _windowed_attention(m: Module, rows) -> Work:
     return Work({_wider(ACT, m.fmt): 4 * heads * dim * keys}, moved * dim)
 
 
-def _sparse_attention(m: Module, rows, share: int = 1) -> Work:
+def _sparse_attention(m: Module, view: BatchView, tokens: int, share=1) -> Work:
     """V4's attention (`_sparse_products`) at Q's format `act` and the KV's
     `fmt`, at most the top `k` compressed entries where it has a top k, which
     an indexer scores where it has one, every compressed entry, or at most its
-    `cap`, at `index`. Q is read at `act`, O written in bf16.
+    `cap`, at `index`. Q is read at `act`, O written in bf16. A replayed tail's window
+    is the last of its request's `tokens` new rows, its compressed entries its whole
+    context's. V4.1's kernels read each key's id off the lists `_index_lists` prices. They
+    share a request's scoring over `cp` ranks, or stop, past each entry count that
+    `edges` holds for the step's rows, its pad rows too, a graph's even where `tokens`
+    leaves them out. Where it holds None they share its rows instead, and the rank that
+    reads the most is the price.
 
     On a prefill split over `share` ranks, the mean rank's share of it: its
     queries are one in `share` of the step's, each over its request's whole
@@ -1031,10 +1449,35 @@ def _sparse_attention(m: Module, rows, share: int = 1) -> Work:
     traffic. Each request's KV entries, read once on each rank its queries
     reach, are counted at that share too, a lower bound."""
     heads, dim, window, ratio, top, index_heads, index_dim = m.dims[:7]
-    cap = m.dims[7] if len(m.dims) > 7 else None
-    work = _sparse_products(rows, heads, dim, m.act, m.fmt, window, ratio, top or None)
+    cap, size, cp, edges = m.dims[7:] + (0, 0, 1, ())[len(m.dims) - 7 :]
+    near = rows = view.requests
+    if m.replay and not view.decode:
+        near = [RequestShape(rows[0].query_tokens, min(tokens, window), False)]
+    work = _sparse_products(near, heads, dim, m.act, m.fmt, window, 0)
+    work += _sparse_products(rows, heads, dim, m.act, m.fmt, 0, ratio, top or None)
     if ratio and index_heads:
-        work += _index_scores(rows, ratio, index_heads, index_dim, m.index, cap)
+        ran = (view.graph_rows or len(rows)) * max(r.query_tokens for r in rows)
+        ran = max(ran, tokens)  # an eager step's pad rows
+        # Priced without its pads, a step may replay a graph Mono has no kernel for.
+        at = edges and edges[min(ran, len(edges)) - 1]
+        scorer, scored = (ratio, index_heads, index_dim, m.index, cap), rows
+        if at is None:
+            held = _held_rows(rows, ran // cp if ran <= len(edges) else ran)
+            scored = max(held, key=lambda own: _index_scores(own, *scorer).bytes)
+            at = ()
+        for ranks in dict.fromkeys((1, cp)):
+            past = (bisect.bisect_left(at, r.context_tokens // ratio) for r in scored)
+            own = [r for r, n in zip(scored, past) if n % 2 == (ranks > 1)]
+            if own:
+                part = _index_scores(own, *scorer)
+                flops = {f: n / ranks for f, n in part.flops_by_format.items()}
+                work += Work(flops, part.bytes / ranks)
+    if size:
+        inside = _sparse_reads(near, window, 0)[0]
+        new = near if m.replay else _alone(rows)
+        new = 0 if view.decode else _sparse_reads(new, window, 0)[0]
+        picked = _sparse_reads(rows, 0, ratio, top)[0]
+        work += Work({}, size * (picked + inside - new) + 4 * new)
     q = sum_tokens(rows) * heads * dim
     work += Work({}, q * (ELEMENT_BYTES[m.act] + ELEMENT_BYTES[ACT]))
     if share == 1:
@@ -1107,7 +1550,7 @@ def _block_sparse_attention(m: Module, view: BatchView) -> Work:
     blocks (`_block_keys`), two products of the head dim per head and key at
     the wider of Q's format `act` and the KV's `fmt`. The blocks a request
     reads include those its last query selects, whose K and V are counted
-    once at each KV head; Q is read at `act`, O written in bf16.
+    once at each KV head; Q is read at `act`, over fp8 KV in bf16, O written in bf16.
 
     Under indexer context parallelism over `dims[7]` ranks, a decode row
     (`_cp_index_topk_decode`) scores the group's index heads, every rank's,
@@ -1116,6 +1559,9 @@ def _block_sparse_attention(m: Module, view: BatchView) -> Work:
     key each, to the rank that owns the head (`exchange_candidates`): its
     mailbox and its all-gather move no less. A prefill row scores as it does
     without it, at this rank's own index heads.
+
+    In Mono's layer kernel, which `dims` names by its two more entries, only the
+    requests and keys `_mono_scored` gives are scored.
     """
     heads, kv_heads, dim, top, block, index_heads, index_dim = m.dims[:7]
     rows = view.requests
@@ -1125,7 +1571,8 @@ def _block_sparse_attention(m: Module, view: BatchView) -> Work:
     keys = int((upto - _block_keys(held, top, block)).sum())
     last = int((upto - _block_keys(np.maximum(seen - 1, 0), top, block)).sum())
     tokens = sum_tokens(rows)
-    moved = tokens * heads * dim * (ELEMENT_BYTES[m.act] + ELEMENT_BYTES[ACT])
+    q = ACT if m.fmt == "fp8" else m.act
+    moved = tokens * heads * dim * (ELEMENT_BYTES[q] + ELEMENT_BYTES[ACT])
     moved += last * 2 * kv_heads * dim * ELEMENT_BYTES[m.fmt]
     work = Work({_wider(m.act, m.fmt): 4 * heads * dim * keys}, moved)
     if not index_heads:
@@ -1133,35 +1580,55 @@ def _block_sparse_attention(m: Module, view: BatchView) -> Work:
     q = "fp8" if m.index == "fp4" else ACT
     rate = _wider(m.index, "fp8" if view.prefill else q)
     cp = m.dims[7] if len(m.dims) > 7 and not view.prefill else 1
-    scored = index_heads * cp
-    moved = tokens * scored * index_dim * ELEMENT_BYTES[q]
-    moved += sum_context(rows) * index_dim * ELEMENT_BYTES[m.index] / cp
-    work += Work({rate: 2 * index_heads * index_dim * _pairs(rows)}, moved)
-    if cp > 1:
-        work += all_to_all(cp, scored * tokens * top * 8)
+    each = _mono_scored(m, rows) if len(m.dims) > 8 else ((cp, rows),)
+    for cp, rows in each:
+        scored = index_heads * cp
+        tokens = sum_tokens(rows)
+        moved = tokens * scored * index_dim * ELEMENT_BYTES[q]
+        moved += sum_context(rows) * index_dim * ELEMENT_BYTES[m.index] / cp
+        work += Work({rate: 2 * index_heads * index_dim * _pairs(rows)}, moved)
+        if cp > 1:
+            work += all_to_all(cp, scored * tokens * top * 8)
     return work
+
+
+def _mono_scored(m: Module, rows) -> Iterable[tuple[int, list]]:
+    """The `rows` MiniMax-M3 Mono's layer kernel scores, at the keys it does, by the
+    ranks that share those (`step_rows`, `scored_count`): none of a request of at most
+    `top` blocks, all of which it attends, nor the last `dims[8]` blocks of another's.
+    One past `dims[9]` blocks is shared over the `dims[7]` ranks, any other on this."""
+    top, block, cp, pinned, most = (*m.dims[3:5], *m.dims[7:])
+    shared: dict[int, list] = {}
+    for r in rows:
+        blocks = -(-r.context_tokens // block)
+        if blocks > top:
+            keys = dataclasses.replace(r, context_tokens=(blocks - pinned) * block)
+            shared.setdefault(cp if blocks > most else 1, []).append(keys)
+    return shared.items()
 
 
 def _kpool_index(m: Module, view: BatchView) -> Work:
     """GLM-5-Next's k-pool indexer over the step's rows
     (`sparse_attn_indexer_kpool`): one key a `pool` tokens, pooled from the
     tokens' keys by their gate. Each token's key and pooling gate are read in
-    bf16, once, and the pools the step completes written once, at `fmt`.
+    bf16, once, and the pools the step completes written once, at `fmt`, the
+    scoring's read of them staying inside.
     It scores its decode rows, and its prefill rows on a sparse prefill
     (`_sparse_prefill` past top k `top`): each such query against every
     pooled key before it, V4's indexer at ratio `pool` (`_index_scores`), at
-    `fmt`, its Q read at `fmt` and each request's pooled keys once. A prefill
+    `fmt`, its Q read at `fmt` and each request's older pooled keys once. A prefill
     run dense scores nothing, as ATOM stages it no index rows. Its top-k over
     the pools, the selection it writes, the partial pool each request keeps
     and the scores' weights are left out of this lower bound."""
     heads, dim, pool, top = m.dims
     rows = view.requests
-    made = sum(r.context_tokens // pool - r.cached_tokens // pool for r in rows)
+    scored, dense = view.decode, view.prefill
+    if _sparse_prefill(dense, top):
+        scored, dense = rows, ()
+    # A scored request's keys, written here or read, are all in `_index_scores`.
+    made = sum(r.context_tokens // pool - r.cached_tokens // pool for r in dense)
     moved = sum_tokens(rows) * 2 * dim * ELEMENT_BYTES[ACT]
     work = Work({}, moved + made * dim * ELEMENT_BYTES[m.fmt])
-    scored = view.decode
-    if _sparse_prefill(view.prefill, top):
-        scored += view.prefill
     if not scored:
         return work
     queries = Work({}, sum_tokens(scored) * heads * dim * ELEMENT_BYTES[m.fmt])
@@ -1189,7 +1656,7 @@ def _block_attention(m: Module, rows) -> Work:
         moved += (held + q) * 2 * kv_heads * dim * ELEMENT_BYTES[m.fmt]
     else:
         moved = q * (2 * heads + 1) * dim * act + held * dim * ELEMENT_BYTES[m.fmt]
-    return Work({_wider(ACT, m.fmt): 4 * heads * dim * keys}, moved)
+    return Work({_wider(m.act, m.fmt): 4 * heads * dim * keys}, moved)
 
 
 def _markov(m: Module, tokens: int) -> Work:
@@ -1197,10 +1664,14 @@ def _markov(m: Module, tokens: int) -> Work:
     the block's positions: each request's Markov bias, the shard of a
     (vocabulary, rank) table times its previous token's row, added to the LM
     head's logits there and reduced to one (max, id) pair the TP group
-    gathers, in fp32."""
-    vocab, rank, width = m.dims
+    gathers, in fp32. A fourth dim: the LM head and every position run in one
+    launch, which reads the table once and keeps the logits, so the write that
+    the head's own product counts is taken back here."""
+    vocab, rank, width, *fused = m.dims
     rows, act = tokens // width, ELEMENT_BYTES[ACT]
     moved = (vocab * rank + rows * vocab + rows * rank) * act
+    if fused:
+        moved = (vocab * rank / width - rows * vocab + rows * rank) * act
     pick = rows * 2 * ELEMENT_BYTES["fp32"] * m.ranks
     position = Work({ACT: 2 * rows * vocab * rank}, moved) + allgather(m.ranks, pick)
     return sum([position] * width, Work())

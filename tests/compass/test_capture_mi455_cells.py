@@ -238,6 +238,7 @@ def test_the_declared_gfx1250_states_wave32_and_card_0_s_limits(tmp_path):
     assert done.returncode == 0, done.stderr[-4000:]
     props, warps = json.loads(done.stdout.splitlines()[-1])
     # Card 0's reading, but for the CUs and memory AMD counts for B0.
-    b0 = {"multi_processor_count": 256, "total_memory": 432 << 30, "name": "gfx1250"}
+    b0 = {"multi_processor_count": 256, "total_memory": 432 << 30}
+    b0["name"] = "AMD Instinct MI455X"
     assert props == A0["props"] | b0
     assert warps == [32, 32]

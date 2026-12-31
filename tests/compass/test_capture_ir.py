@@ -325,16 +325,20 @@ def test_each_layer_s_context_key_binds_to_that_layer(tmp_path_factory):
     assert numbers == list(range(len(LAYER_TYPES)))
 
 
-def test_tp2_adds_two_row_parallel_reduces_to_each_layer(tmp_path_factory):
+def test_tp2_joins_each_row_parallel_reduce_to_the_norm_after_it(tmp_path_factory):
     one = _decoder(capture(1, WIDTH_2, tmp_path_factory)["decode B=2"][0])
     two = _decoder(capture(2, WIDTH_2, tmp_path_factory)["decode B=2"][0])
+    norm = "aiter._fused_qk_rmsnorm_group_quant_kernel.default"
+    fused = "aiter.fused_allreduce_rmsnorm_.default"
 
-    for at_one, at_two in zip(one, two, strict=True):
-        names = [op["op"] for op in at_two]
-        # The MLP's down projection and the attention's output projection.
-        assert names.count("aiter.all_reduce_.default") == 2
-        rest = [n for n in names if n != "aiter.all_reduce_.default"]
-        assert rest == [op["op"] for op in at_one]
+    for layer, (at_one, at_two) in enumerate(zip(one, two, strict=True)):
+        kernels = [op["op"] for op in at_two if op["op"].startswith("aiter.")]
+        # The attention's output projection, and the MLP's down projection of the
+        # layer before.
+        assert kernels.count(fused) == (2 if layer else 1)
+        assert [norm if n == fused else n for n in kernels] == [
+            op["op"] for op in at_one if op["op"].startswith("aiter.")
+        ]
 
 
 def test_each_width_is_its_own_graph_whatever_was_captured_beside_it(

@@ -6,8 +6,8 @@ attains. Every sample is device time between two events queued behind a spin
 kernel, so no host time is in it.
 
 - Compute: per format of `FORMATS` asked for, the median of `REPS` GEMMs
-  ``x @ w.T``, x m by k and w n by k, at each of `SHAPES`, BF16 through
-  `torch.matmul`, FP8 through `torch._scaled_mm`, and FP4 as MXFP4, two
+  ``x @ w.T``, x m by k and w n by k, at each of `SHAPES`, FP32 and BF16
+  through `torch.matmul`, FP8 through `torch._scaled_mm`, and FP4 as MXFP4, two
   values a byte and a power-of-two scale per 32 along k, through each of
   `torch._scaled_mm` (hipBLASLt) and `aiter.gemm_a4w4` with w pre-shuffled,
   as aiter's own tests call it, that runs on the card; one that raises is
@@ -87,7 +87,7 @@ TILES = {
 }
 GROUP = tl.constexpr(8)  # rows of tiles a program group walks, w's tiles in cache
 #: The GEMM formats `probe` can time.
-FORMATS = ("bf16", "fp8", "fp4")
+FORMATS = ("fp32", "bf16", "fp8", "fp4")
 #: The fields read with a band, and each one's sample list in the record.
 BANDED = {
     "device.kernel_floor_s": "floor",
@@ -327,13 +327,11 @@ def _running(fp4: dict, failed: dict) -> list:
     return found
 
 
-def probe(torch, formats) -> dict:
-    """Every sample, on visible cards 0 and 1, GEMMs in `formats`; FP4 also
+def gemms(torch, formats) -> dict:
+    """The compute samples, on visible card 0, GEMMs in `formats`; FP4 also
     through aiter, under ``aiter``; each format through Triton, under
-    ``triton``, at the tile under ``tiles``; each FP4 library or Triton format
-    that failed, under ``failed``; and card 0's capacity as torch reads it."""
-    torch.cuda.set_device(0)
-    capacity = torch.cuda.mem_get_info(0)[1]  # the total an engine start reads
+    ``triton``, at the tile under ``tiles``; and each FP4 library or Triton
+    format that failed, under ``failed``."""
     fp8 = torch.float8_e4m3fn
     if torch.cuda.get_device_properties(0).gcnArchName.startswith("gfx942"):
         fp8 = torch.float8_e4m3fnuz
@@ -347,7 +345,9 @@ def probe(torch, formats) -> dict:
         w = torch.randn(n, k, device="cuda", dtype=torch.bfloat16)
         scaled = partial(torch._scaled_mm, out_dtype=torch.bfloat16)
         ops = {"bf16": (x, w), "fp8": (x.to(fp8), w.to(fp8))}
+        ops["fp32"] = x.float(), w.float()
         calls = {
+            "fp32": partial(torch.matmul, ops["fp32"][0], ops["fp32"][1].T),
             "bf16": partial(torch.matmul, x, w.T),
             "fp8": partial(scaled, ops["fp8"][0], ops["fp8"][1].T, one, one),
         }
@@ -367,6 +367,21 @@ def probe(torch, formats) -> dict:
         for samples, call in timings:
             samples[f"{m}x{n}x{k}"] = _timed(torch, call)
             time.sleep(1)  # let a PTL card recover before the next burst
+    return {
+        "gemm": gemm,
+        "aiter": aiter,
+        "triton": by_triton,
+        "tiles": tiles,
+        "failed": failed,
+    }
+
+
+def probe(torch, formats) -> dict:
+    """Every sample, on visible cards 0 and 1, `gemms` of `formats` among them,
+    and card 0's capacity as torch reads it."""
+    torch.cuda.set_device(0)
+    capacity = torch.cuda.mem_get_info(0)[1]  # the total an engine start reads
+    compute = gemms(torch, formats)
     pool = torch.zeros(2 * POOL // 4, device="cuda")
     streams = {kind: {} for kind in KINDS}
     for (kind, (read, write)), size in itertools.product(KINDS.items(), SIZES):
@@ -405,11 +420,7 @@ def probe(torch, formats) -> dict:
         trips += _timed(torch, serve, reps=1)
         torch.cuda.synchronize(1)
     return {
-        "gemm": gemm,
-        "aiter": aiter,
-        "triton": by_triton,
-        "tiles": tiles,
-        "failed": failed,
+        **compute,
         "capacity_bytes": capacity,
         **streams,
         "floor": floor,

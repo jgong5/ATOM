@@ -104,8 +104,8 @@ def test_each_pair_holds_its_prefill_layout_s_store_entry_else_its_world_s(
     for key, paths in held.items():
         print(f"{key}: {sorted(Path(p).name if p else 'none' for p in paths)}")
     # Each keyed layout's pairs hold its own entry, every other pair its
-    # world's; no entry at world 8: its pairs name none, and their start
-    # refuses.
+    # world's; no entry at world 3, or 5 to 8: those pairs name none, and
+    # their start refuses.
     assert held == {key: {stores[key]} for key in layouts} | {
         int(w): {stores[w]} for w in ("1", "2", "4")
-    } | {8: {None}}
+    } | {world: {None} for world in (3, 5, 6, 7, 8)}

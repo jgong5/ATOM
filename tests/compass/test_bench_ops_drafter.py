@@ -512,7 +512,8 @@ def test_the_peer_embedding_binds_over_rows_filled_on_the_device(monkeypatch):
     address once, as it binds: its rows are filled first, or every read of
     `write_peer_stream_state` faults on the card (291 of 293 points measured,
     its two refused as "the measuring process died", before the fill). The
-    modules that reach a GPU driver as they import stand in here."""
+    stand-ins record what is filled and bound; of the modules they replace, only
+    the loader needs a driver or a declared arch to import."""
     from atom import model_loader, model_ops
     from compass.engines.atom.capture import forward
 

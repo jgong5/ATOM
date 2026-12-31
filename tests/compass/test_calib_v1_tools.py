@@ -663,6 +663,28 @@ def test_a_target_record_is_read_whole_as_one_segment(tmp_path):
     assert len(steps) == 30 and {s.seg for s in steps} == {"target"}
 
 
+def test_a_prefill_its_group_split_is_priced_no_serial_moe_rows(tmp_path):
+    """Two alike prefill steps of two ranks, the second split for two-batch
+    overlap, its line says: the law's `serial_moe_rows` counts the first's."""
+    cfg = deploy.parse(_config())
+    params = _law(cfg.deployment.rungs, 2)
+    prefill = params["prefill"]["coefficients"] | {"serial_moe_rows": 1e-6}
+    params["prefill"] = _vector(prefill)
+    line = {"is_dummy_run": False, "rows": [[2000, 2000, False]], "rung": None}
+    line |= {"moe_rows": 4000, "moe_tokens": 4000, "produces_output": True}
+    line |= {"d_target_ns": 8_000_000}
+    split = {"tbo_tokens": [[1000, 1000], [1000, 1000]]}
+    for r in (0, 1):
+        lines = [line | {"step": 0, "dp_rank": r}]
+        lines.append(line | split | {"step": 1, "dp_rank": r})
+        (tmp_path / f"dp{r}.jsonl").write_text(
+            "".join(json.dumps(x) + "\n" for x in lines)
+        )
+    law = engine.Law(params, HOST, 2)
+    (whole, halves), _ = check.record_steps(tmp_path, None, cfg, law, segment="target")
+    assert whole.device - halves.device == pytest.approx(4000 * 1e-6)
+
+
 # -- a pipeline's law -----------------------------------------------------------------
 
 

@@ -342,6 +342,7 @@ def dp_view(width, rung, dp, counts=None):
         is_prefill=False,
         tbo_collective_active=False,
         running_tokens_are_unified=True,
+        prefill_token_graph=False,
         running_tokens=2 * rung,
         running_bs=rung,
         use_cudagraph=True,
@@ -513,12 +514,14 @@ def test_a_dp_middle_chunk_is_cut_where_its_drafter_s_propose_starts(
             scheduled_tokens_per_dp_rank=torch.tensor([64, 64]),
             max_bs_across_dp=1,
             ub_tokens_across_dp=None,
+            prefill_across_dp=(True, True),
             any_rank_needs_eager=False,
             max_final_requests_across_dp=0,
         ),
         is_prefill=True,
         tbo_collective_active=False,
         running_tokens_are_unified=False,
+        prefill_token_graph=False,
         running_tokens=64,
         running_bs=1,
         use_cudagraph=False,
@@ -559,7 +562,11 @@ def verify_view(width, rung):
     r = runner(None)
     r.drafter = SimpleNamespace(is_block_drafter=False)
     mode = SimpleNamespace(
-        sync=None, running_bs=rung, running_tokens=2 * rung, use_cudagraph=True
+        sync=None,
+        running_bs=rung,
+        running_tokens=2 * rung,
+        prefill_token_graph=False,
+        use_cudagraph=True,
     )
     return projection.batch_view(batch, mode, r)
 

@@ -40,7 +40,7 @@ from .machine import (
 from .rules import Rule, SpecRefusal
 
 ROOT = Path(__file__).resolve().parents[1]
-FORMATS = ("bf16", "fp8", "fp4")
+FORMATS = ("fp32", "bf16", "fp8", "fp4")
 CURVE = "device.memory.bandwidth_curve"
 BANDWIDTH = "device.memory.bandwidth_bytes_per_s"
 #: Each rate a measured entry holds, to the datasheet peak it attains and the
@@ -86,6 +86,7 @@ DATASHEET = (
     *(f"device.properties.{name}" for name in PROPERTIES),
     "device.memory.capacity_bytes",
     "device.memory.bandwidth_bytes_per_s",
+    "device.compute.fp32_flops",
     "device.compute.bf16_flops",
     "device.compute.fp8_flops",
     "device.compute.fp4_flops",

@@ -20,6 +20,12 @@ them. `install` rebinds each such global by what it is bound to:
 Each shim takes the standard library's or pyzmq's own while no LP runtime is
 installed. Only the listed modules' globals change: `sys.modules["time"]`,
 `sys.modules["datetime"]` and every other module keep the real clock.
+
+A listed module run as the program (``python -m``, or `runpy` with
+``run_name="__main__"``) is ``__main__``: a module apart from the one an import
+by its name makes, whose globals its running code reads. `install` rebinds
+``__main__`` too, as it does the module of that name: a server started with
+``python -m`` on a listed module would otherwise read the wall clock.
 """
 
 import asyncio
@@ -34,9 +40,10 @@ from compass.core.runfile import ENV
 
 def install(modules: Mapping[str, tuple[str, ...]]) -> None:
     """Rebind, in each module `modules` names, the globals it lists: now in a
-    module already imported, else right after the module's import. Without a
-    run (`ENV` unset) it does nothing. A listed name the module does not bind,
-    or binds to anything but a clock, `zmq` or a loop factory, refuses."""
+    module already imported or run as ``__main__``, else right after the
+    module's import. Without a run (`ENV` unset) it does nothing. A listed
+    name the module does not bind, or binds to anything but a clock, `zmq` or
+    a loop factory, refuses."""
     if not os.environ.get(ENV):
         return
     finder = next((f for f in sys.meta_path if isinstance(f, _PostImport)), None)
@@ -47,8 +54,21 @@ def install(modules: Mapping[str, tuple[str, ...]]) -> None:
         held = finder.modules.get(name, ())
         finder.modules[name] = held + tuple(n for n in names if n not in held)
     for name, names in modules.items():
-        if name in sys.modules:
-            _rebind(sys.modules[name], names)
+        for module in modules_running(name):
+            _rebind(module, names)
+
+
+def modules_running(name: str) -> list:
+    """The modules running `name`'s code in this process, each once:
+    ``__main__`` when the program was started on it, then the module an
+    import by that name made."""
+    found = {}
+    main = sys.modules.get("__main__")
+    if getattr(getattr(main, "__spec__", None), "name", None) == name:
+        found[id(main)] = main
+    if name in sys.modules:
+        found[id(sys.modules[name])] = sys.modules[name]
+    return list(found.values())
 
 
 def _rebind(module, names: tuple[str, ...]) -> None:

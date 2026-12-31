@@ -7,13 +7,13 @@ A layout is one instance's widths (`Layout`): TP, attention TP or DP, MoE
 TP or EP, PP, on the prefill side PCP, DCP over TP's divisors, and
 MiniMax-M3's indexer-only CP (`INDEXER_CP`), each by ATOM's flag or variable
 (`FLAGS`), stated only off ATOM's default, TP always; and whether it takes
-the recipe's speculative words. TP, PP and PCP each take a width of
-`WIDTHS`. An instance takes TP x PP x PCP GPUs; `generate` keeps it within
-one node and the budget less one, the other side's least, since Compass does
-not simulate an instance across nodes (`ACROSS`), and gives each layout the
-recipe's speculative words where it states some. A prefill layout's Store
-world (`Layout.store_world`) picks its pairs' Mooncake Store entry where the
-space names none by the layout's name.
+the recipe's speculative words. TP and PCP each take a width of `WIDTHS`,
+PP any of `PP_WIDTHS`. An instance takes TP x PP x PCP GPUs; `generate`
+keeps it within one node and the budget less one, the other side's least,
+since Compass does not simulate an instance across nodes (`ACROSS`), and
+gives each layout the recipe's speculative words where it states some. A
+prefill layout's Store world (`Layout.store_world`) picks its pairs' Mooncake
+Store entry where the space names none by the layout's name.
 
 A rule of the space's ``layouts`` is a ``when``, naming the side and any of a
 layout's values (`WHEN`), and the ``args`` and ``env`` it sets for each
@@ -30,9 +30,11 @@ budget's nodes.
 
 from typing import NamedTuple
 
-#: The widths TP, PP and PCP each take, the widest ATOM's bound on
+#: The widths TP and PCP each take, the widest ATOM's bound on
 #: ``--tensor-parallel-size``.
 WIDTHS = (1, 2, 4, 8)
+#: The widths PP takes: ATOM splits any layer count over any number of stages.
+PP_WIDTHS = tuple(range(1, 9))
 #: Each width's ATOM flag, by its field.
 FLAGS = {
     "tp": "--tensor-parallel-size",
@@ -143,17 +145,17 @@ def width(per_node: int, gpus: int) -> int:
 
 
 def generate(side: str, most: int, speculative: bool) -> list[Layout]:
-    """Each layout of `side` taking at most `most` GPUs, TP, PP and PCP each
-    of `WIDTHS`, in the order of their names' parts; each with the recipe's
-    speculative words where it states some (`speculative`)."""
+    """Each layout of `side` taking at most `most` GPUs, TP and PCP each of
+    `WIDTHS` and PP of `PP_WIDTHS`, in the order of their names' parts; each
+    with the recipe's speculative words where it states some (`speculative`)."""
 
-    def within(gpus: int) -> list[int]:
-        return [w for w in WIDTHS if w <= gpus]
+    def within(gpus: int, widths=WIDTHS) -> list[int]:
+        return [w for w in widths if w <= gpus]
 
     held = []
     for tp in within(most):
         for dp_attention, ep in KINDS:
-            for pp in within(most // tp):
+            for pp in within(most // tp, PP_WIDTHS):
                 pcps = within(most // (tp * pp)) if side == "prefill" else (1,)
                 for pcp in pcps:
                     for dcp in (d for d in range(1, tp + 1) if tp % d == 0):
@@ -189,10 +191,15 @@ def place(
         return None
     widths.sort(key=lambda one: -one[1])
     free, held = [per_node] * nodes, [[] for _ in range(nodes)]
+    #: The instances placed and the GPUs then free a node, of each dead end:
+    #: widths that do not divide a node meet the same ones over and over.
+    failed = set()
 
     def fit(k: int) -> bool:
         if k == len(widths):
             return True
+        if (state := (k, *sorted(free))) in failed:
+            return False
         side, wide, tried = *widths[k], set()
         for n in range(nodes):
             # Nodes with as many GPUs free take an instance alike: one is tried.
@@ -205,6 +212,7 @@ def place(
                 return True
             free[n] += wide
             held[n].pop()
+        failed.add(state)
         return False
 
     return held if fit(0) else None

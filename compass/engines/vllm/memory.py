@@ -3,13 +3,15 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """A vLLM rank's memory readings: the key they are matched by, the split of
 vLLM's memory profile into them, and the rank's member off the run file. It
-imports vLLM only in `environment`: each other function takes vLLM's own objects."""
+imports vLLM only in `environment` and `_moved`: each other function takes vLLM's
+own objects."""
 
 import dataclasses
 import json
 import os
 from unittest import mock
 
+from compass import engines
 from compass.cost import measure
 from compass.cost.artifacts import Key, Kind, keyed_platform, machine_platform
 from compass.cost.artifacts.naming import RankCoords, Topology, member_name
@@ -89,6 +91,18 @@ EAGER_IDLE = {
         "inductor_compile_config",
         "pass_config",
     )
+}
+#: Where vLLM's ROCm image has its ROCm.
+SDK = "/usr/local/lib/python3.14/dist-packages/_rocm_sdk_"
+#: The variables of HIP and HSA vLLM's ROCm image sets that move a kernel or device
+#: memory, or choose the compiler of one.
+IMAGE_ENV = {
+    "HIP_FORCE_DEV_KERNARG": "1",
+    "HSA_ENABLE_IPC_MODE_LEGACY": "1",
+    "HSA_NO_SCRATCH_RECLAIM": "1",
+    "DEBUG_CLR_DEVICE_ORDERING_EDGE": "2",
+    "HIP_CLANG_PATH": f"{SDK}devel/lib/llvm/bin",
+    "HIP_DEVICE_LIB_PATH": f"{SDK}core/lib/llvm/amdgcn/bitcode",
 }
 #: Whether vLLM takes the graph pool it estimates off the KV cache.
 ESTIMATE = "VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS"
@@ -171,6 +185,11 @@ def _moved(config, listed, path=""):
         value = getattr(value, "initial", value)
         if name in listed or not (field.init or name == UNTIED):
             continue
+        if value and name == "parallel_config.disable_custom_all_reduce":
+            from vllm.platforms import current_platform
+
+            # vLLM sets it itself on a platform without custom all-reduce.
+            value = current_platform.use_custom_allreduce()
         declared = type(config).__pydantic_fields__[field.name]
         default = declared.get_default(call_default_factory=True)
         # Every start has a model_config, though vLLM declares its default None.
@@ -183,7 +202,8 @@ def _moved(config, listed, path=""):
 
 def environment(idle) -> dict:
     """The variables of vLLM's `compile_factors` that this process's environment
-    takes off the value vLLM reads without them, by name, less those of `idle`."""
+    takes off the value vLLM reads without them, by name, less those of `idle`, and
+    those HIP and HSA read that it has off the image's."""
     from vllm.envs import compile_factors
 
     with mock.patch.object(os, "environ", {}):
@@ -197,7 +217,7 @@ def environment(idle) -> dict:
         if n not in idle
         and now[n] != default[n]
         and (now[n], default[n]) != (("",), ())
-    }
+    } | {n: os.environ.get(n, "unset") for n in engines.environment(IMAGE_ENV)}
 
 
 def settings(vllm_config) -> tuple[bool, dict]:
