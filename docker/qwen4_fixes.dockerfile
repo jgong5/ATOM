@@ -1,6 +1,6 @@
 # The published image with this branch's Python checked out over its own copy.
 # Nothing is rebuilt: every fix on the branch must stay Python only.
-#   docker build --build-arg COMMIT=<sha> \
+#   docker build --network host --build-arg COMMIT=<sha> \
 #     -t atom-qwen4-fixes:<short sha> - < docker/qwen4_fixes.dockerfile
 # The base is the image built from 82bfd21cc, where the branch starts.
 FROM rocm/atom-dev@sha256:617a52cc825376ddf5722dc38d920b56ead4412e56dffeb8f41df08add80b70f
