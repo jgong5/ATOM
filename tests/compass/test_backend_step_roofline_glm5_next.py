@@ -135,11 +135,11 @@ def test_a_prefill_within_the_top_k_writes_pools_and_scores_none_by_hand(spec):
 
 
 @BOUND
-def test_an_fp32_gate_runs_at_the_bf16_rate_on_fp32_bytes(spec):
+def test_an_fp32_gate_runs_at_the_fp32_rate_on_fp32_bytes(spec):
     # GLM-5-Next's router, 288 experts over a width of 32: 3 tokens in fp32,
-    # the weight and the logits in fp32, its products at the bf16 rate.
+    # the weight, the logits and the products in fp32.
     gate = Module("gate", "gemm", (288, 32), "fp32", act="fp32")
-    by_hand = Work({"bf16": 2 * 3 * 288 * 32}, (3 * 32 + 32 * 288 + 3 * 288) * 4)
+    by_hand = Work({"fp32": 2 * 3 * 288 * 32}, (3 * 32 + 32 * 288 + 3 * 288) * 4)
     assert _price([gate], view((3, 3, False)), spec)["roofline.gemm"] == pytest.approx(
         _module(by_hand, spec)
     )

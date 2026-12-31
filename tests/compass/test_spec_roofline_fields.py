@@ -111,7 +111,7 @@ def test_each_machine_file_reads_the_new_fields_with_their_origins(machine):
         "device.kernel_floor_s",
     ]
     # The first MI308X's, the MI355X nodes' and MI455 A0's are probed
-    # readings; the others are still assumed.
+    # readings but for fp32, which none has probed; the others are still assumed.
     probed = (
         "mi308x-node1",
         "mi355x-node2",
@@ -119,7 +119,8 @@ def test_each_machine_file_reads_the_new_fields_with_their_origins(machine):
         "mi355x-node1",
         "mi455-a0",
     )
-    origin = "probed" if machine in probed else "assumed"
     for path in paths:
+        read = machine in probed and not path.endswith("fp32")
+        origin = "probed" if read else "assumed"
         assert spec.value(path)
         assert spec.origin(path)["origin"] == origin

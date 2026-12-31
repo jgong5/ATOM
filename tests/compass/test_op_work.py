@@ -155,7 +155,11 @@ def test_linear_attention_counts_the_recurrence_and_each_row_s_state():
     per_token = 2 * 16 * 128 + 2 * 48 * 128 + 2 * 48
     state = 48 * 128 * 128
     assert work(op, DECODE, 1, "bf16") == Work(
-        {"bf16": 4 * 2 * state}, (2 * per_token + 4 * state) * 2
+        {"fp32": 4 * 2 * state}, (2 * per_token + 4 * state) * 2
+    )
+    # A prefill's chunked kernel multiplies in bf16: 5 tokens, one row's history.
+    assert work(op, PREFILL, 1, "bf16") == Work(
+        {"bf16": 4 * 5 * state}, (5 * per_token + 3 * state) * 2
     )
 
 
