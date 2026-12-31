@@ -589,6 +589,8 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
         map(json.loads, (out / "engine-dp0.jsonl").read_text().split("\n")[1:-1])
     )
     assert "W_loop" in read()["steps"][3]  # by the engine core's own worker
+    engine = (out / "engine-dp0.jsonl").read_text()
+    (out / "engine-dp0.jsonl").write_text(engine.replace("W_take", "own"))
     for late, longer in ((2e-4, 0), (0, 3e-4)):
         told = [dict(line) for line in lines]
         told[4]["left_before"] = lines[3]["launch_end"] + late
@@ -597,6 +599,15 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
         taken = ran[3]["arrived"] - lines[3]["launch_end"] - late - longer
         loop = pytest.approx(taken + ran[4]["W_loop_before"])
         assert read()["steps"][3]["W_loop"] == loop
+    # The next is scheduled before the launch is over, so it waits for the worker: its
+    # `E` is no schedule's, and the rest stands. Behind a long kernel no end is known.
+    told[2]["launch_end"] = ran[3]["now"] + 1e-6
+    write("worker-dp0-0.jsonl", told)
+    timed = {"E", "W_launch", "W_post", "W_loop"} & read()["steps"][3].keys()
+    assert timed == {"W_launch", "W_post", "W_loop"}
+    told[0]["elapsed_s"] = 9
+    write("worker-dp0-0.jsonl", told)
+    assert "W_loop" not in read()["steps"][3]
 
     width["data_parallel_size"] = 2
     write("worker-dp0-0.jsonl")

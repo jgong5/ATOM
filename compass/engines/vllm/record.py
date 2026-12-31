@@ -28,7 +28,8 @@ also gives the engine core's loop around `W_post`: from its last launch to the a
 from the hand-over to the next schedule (`W_loop_before`, on the next step's line),
 where work is left. At TP above 1 the worker is another process, which on its next line
 says when it was done with a launch (`left_before`): `serve_record.read` takes `W_take`
-from there, or from the step's end where that is later. The recorder writes outside
+from there, or from the step's end where that is later and no long kernel, whose time
+varies, ran since the device was last idle. The recorder writes outside
 every span. A step that waits for KV reads is not held.
 
 Two serves also ran stretches with no hold; other jobs' bursts are left out of both.
