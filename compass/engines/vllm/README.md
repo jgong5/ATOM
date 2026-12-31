@@ -96,8 +96,10 @@ MiniCPM3-4B and for MiniCPM4.1-8B.
 Compiled in any mode one kernel turns Q and another K, each with its norm inside, so the
 rope and these norms cost two launch floors together. They cost one where a rank has as
 many heads of K as of Q. A norm that follows the rope (Llama 4) or takes several groups
-(K2 Horizon) costs its own floor beside those. Muse Glimmer's rope and norms cost three,
-where on one TP rank Inductor makes four in `mode` 1 and 2: the worker refuses that model.
+(K2 Horizon) costs its own floor beside those. Muse Glimmer's rope and norms cost three.
+In `mode` 1 and 2 on one TP rank Inductor makes one kernel more a layer for its K, which is
+reshaped twice there and once in the default mode. vLLM could spare it, so it is not priced.
+The worker refuses that model.
 Where eager each norm and each plain rope costs its own.
 Each attention also costs the write of its KV cache. MiniCPM3's costs two launches more,
 the pad of V and the cut of its output, each its bytes and at least a launch floor. Where
@@ -108,15 +110,18 @@ Inductor gets the attention and the cache write in one graph, it pads V twice, p
 eager they cost 7 floors at least, with the bytes of the pad's fill and of the 4 copies of
 Q and K.
 Muse Glimmer's and AFMoE's cost their output gate's product, and where eager its sigmoid.
-In `mode` 1 and 2 vLLM hands Inductor the code of its norm and rotary ops, not calls of
-them, so Inductor fuses what it does in the default mode. A set `ir_enable_torch_wrap`, or
-an `ir_op_priority` that does not start with `native`, as `+rotary_embedding` in
-`custom_ops` gives the rope, makes them calls Inductor fuses nothing into. The worker
-refuses either in these modes, by name. Where eager these cost at least a launch floor each,
-and compiled Inductor fuses them:
+In every compiled mode vLLM hands Inductor the code of its norm and rotary ops, which
+Inductor fuses. An `ir_op_priority` that does not start with `native` makes an op a call
+that it fuses nothing into. `+rotary_embedding` in `custom_ops`, `all` there without
+`-rotary_embedding` and each `pass_config` that fuses the rope do so to the rope. A set
+`ir_enable_torch_wrap` does so to both ops in `mode` 1 and 2. The worker refuses all of
+these, by name.
+Where eager these cost at least a launch floor each, and compiled Inductor fuses them:
 
-- Muse Glimmer's scaling of Q, which a compiled layer with no rope launches too, and its
-  copies of Q and K. A step of one row copies neither.
+- Muse Glimmer's scaling of Q, and its copies of Q and K. A step of one row copies neither.
+  A compiled layer with no rope launches the scaling too, except on a step of one row in
+  `mode` 1. There it is also charged, though not launched, at the first row count compiled,
+  until a second one compiles.
 - InternLM2's copies of Q and K.
 - Mistral's scaling of Q, with a `llama_4_scaling` whose `beta` is not 0: 8 floors.
 - A Gemma norm's cast of its weight and the addition of 1, which are 2 floors.
