@@ -369,7 +369,8 @@ the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 a
   offset: TPOT p90's move to +2.4% is accepted.
 - **Past 131,072 tokens the laws are wrong.** No bar holds the one request of 140,000 tokens. Its TTFT is
   1.5% low, but each decode takes 501 ms and is priced at 19: vLLM leaves its own attention kernel there,
-  and no recording holds such a step ([#6877](https://github.com/jgong5/ATOM/issues/6877)).
+  and no recording holds such a step ([#6877](https://github.com/jgong5/ATOM/issues/6877)). `mvp.sh`
+  prints the server's warning of it, `compass step priced far too low`, on stderr.
 - **`k` is 16 for decodes and for prompts**, held out 3.0% and 13.1% off at p90 (13.0% and 82.3% at 1).
 - **Recordings:** #6315's is left out. Its one-request decodes take 19.30 ms at the median, those of seeds
   6588 and 7588 18.27 and 18.53, and those of serves without a recorder 18.1 to 18.3. So the recorder slows
