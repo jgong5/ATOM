@@ -14,6 +14,7 @@ import pytest
 from test_spec_schema import document, refusal_from
 
 from compass.cost.spec import MachineSpec
+from compass.cost.spec.layers import datasheet
 from compass.cost.spec.rules import Rule
 
 MACHINES = pathlib.Path(__file__).resolve().parents[2] / "tests/compass/machines"
@@ -102,6 +103,9 @@ def test_each_machine_file_reads_the_new_fields_with_their_origins(machine):
     spec = MachineSpec.from_mapping(
         json.loads((MACHINES / f"{machine}.json").read_text())
     )
+    sheet = datasheet(machine.split("-node")[0].replace("mi455", "mi455x")).values
+    if peak := spec.values.get("device.compute.fp32_flops"):
+        assert peak == sheet["device.compute.fp32_flops"]
     formats = ["bf16", "fp8"]
     for fmt in "fp32", "fp4":
         if f"device.compute.{fmt}_flops" in spec.values:
@@ -111,7 +115,7 @@ def test_each_machine_file_reads_the_new_fields_with_their_origins(machine):
         "device.kernel_floor_s",
     ]
     # The first MI308X's, the MI355X nodes' and MI455 A0's are probed
-    # readings; the others are still assumed.
+    # readings but for fp32, which none has probed; the others are still assumed.
     probed = (
         "mi308x-node1",
         "mi355x-node2",
@@ -119,7 +123,8 @@ def test_each_machine_file_reads_the_new_fields_with_their_origins(machine):
         "mi355x-node1",
         "mi455-a0",
     )
-    origin = "probed" if machine in probed else "assumed"
     for path in paths:
+        read = machine in probed and not path.endswith("fp32")
+        origin = "probed" if read else "assumed"
         assert spec.value(path)
         assert spec.origin(path)["origin"] == origin

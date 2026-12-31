@@ -289,8 +289,7 @@ class Module:
     """One module of one rank, as the walk read it off the meta build.
 
     `kind` picks its work; `dims` are its per-rank shapes in that kind's order:
-    `gemm` (n, k, then the rows it runs a token where more than one; at
-    `fmt` fp32, its products at the bf16 rate),
+    `gemm` (n, k, then the rows it runs a token where more than one),
     `lm_head` (n, k, then, where a serial drafter's data-parallel group may
     shard its argmax, that group's width and the most rows it shards; where
     the target's group shards it on a decode, that group's width and the
@@ -566,15 +565,10 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         comm = (
             allgather(m.ranks, out * m.ranks) if m.gathers else allreduce(m.ranks, out)
         )
-        if m.fmt == "fp32":
-            # ponytail: few machine specs state an fp32 rate; its products at
-            # the bf16 rate, a lower bound, its bytes in fp32 (GLM-5-Next's
-            # router gate), as `linear_attention` prices its fp32 state.
-            work = gemm(rows, d[0], d[1], m.act, m.fmt, out=m.fmt)
-            return Work({ACT: 2 * rows * d[0] * d[1]}, work.bytes) + comm
         saved = m.mono_fp8 * d[1] * (_size(m.fmt) - _size("fp8"))
         past = Work(bytes=-saved, launches=launches)
-        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm + past
+        wide = "fp32" if m.fmt == "fp32" else ACT  # a router gate's logits
+        return gemm(rows, d[0], d[1], m.act, m.fmt, out=wide) + comm + past
     if m.kind == "hc_head":
         # Reduce the widened residual to one row by gates its fp32 projection
         # of the row computes: read the copies, write the row.
@@ -738,8 +732,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     moved += held * state + written
     if m.fmt == "fp32":  # an image inside a row stores its fp32 state once more
         moved += len(_rerun(view)) * state
-    # ponytail: the state is priced at the bf16 rate, a lower bound on an
-    # fp32 accumulation few specs state a rate for.
+    # A decode's kernel multiplies its state in fp32; its bytes bound it at either rate.
     return Work({ACT: 4 * real * vh * dk * dv}, moved)
 
 
@@ -847,9 +840,8 @@ def _kda(m: Module, view: BatchView) -> Work:
         moved += (real + read) * heads * dim * (2 * act + fp32) + stores * state
     else:
         moved += real * state
-    # ponytail: the triangular inverse is left out of this lower bound. The
-    # state is priced at the bf16 rate, a lower bound on an fp32 accumulation
-    # few specs state a rate for.
+    # A lower bound: the triangular inverse is left out.
+    # A decode's kernel multiplies its state in fp32; its bytes bound it at either rate.
     return Work({ACT: flops}, moved)
 
 
