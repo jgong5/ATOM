@@ -293,9 +293,12 @@ def batch_view(
         group_max_tokens = max(group_max_tokens, _dummy_row(batch, mode).query_tokens)
     requests = shapes or (_dummy_row(batch, mode),)
     # Every rank decodes, at one height.
-    padded = mode.running_tokens_are_unified and not mode.is_prefill
-    padded &= any(
-        mode.running_bs * r.query_tokens != mode.running_tokens for r in requests
+    padded = (
+        mode.running_tokens_are_unified
+        and not mode.is_prefill
+        and any(
+            mode.running_bs * r.query_tokens != mode.running_tokens for r in requests
+        )
     )
     # The scheduler states a checkpoint's position in its prompt.
     saves = zip(
