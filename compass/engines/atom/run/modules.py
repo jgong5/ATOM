@@ -1288,15 +1288,18 @@ def _context(attn, where: str, parts) -> list[Module]:
 
 def _v4_dspark(module, name, width: int):
     """DeepSeek-V4's DSpark outside its stages' modules: the last stage's
-    reduction of its residual copies (`hc_head`), and the Markov sampler over
-    the whole vocabulary, which the target's LM head gathers its logits to,
-    once a position."""
+    reduction of its residual copies (`hc_head`), the Markov sampler over the
+    whole vocabulary, which the target's LM head gathers its logits to, once a
+    position, and the launch that writes each block row's list of KV slots: the
+    window's and the block's, of an int32 each."""
     last = module.model.mtp[-1]
+    slots = module.model.mtp[0].window_size + width
     dims = (last.hc_mult, last.norm.weight.shape[0])
     markov = (module.vocab_size, module.markov_rank, width)
     return (
         Module(f"{name}.hc_head", "hc_head", dims),
         Module(f"{name}.markov", "markov", markov),
+        Module(f"{name}.index_lists", "launch", (2 * slots, 4)),
     )
 
 

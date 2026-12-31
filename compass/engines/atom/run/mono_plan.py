@@ -54,11 +54,12 @@ K3_PREP += ("self_attn.q_a_layernorm", "self_attn.kv_a_layernorm", "self_attn.q_
 HI = "the hi monokernels serve it"
 
 
-def refusal(config, arch: str) -> str | None:
+def refusal(config, arch: str, **widths) -> str | None:
     """Why mono does not serve `config`'s deployment on a device of `arch`, or
     None: ATOM's `install_mono_decode` refusals, in its order, which import
     none of its kernels. The premises its two paths share
-    (`config.config_refusal`), the hi monokernels serving it (`hi_gate.refusal`),
+    (`config.config_refusal`, handed `widths`), the hi monokernels serving it
+    (`hi_gate.refusal`),
     ATOM's kernels' own (`config.atom_refusal`).
 
     Every module of those refusals that binds `deployment._takes_weight_updates`
@@ -79,7 +80,7 @@ def refusal(config, arch: str) -> str | None:
         patch.object(mono_config, "_takes_weight_updates", lambda c: False),
         patch.object(hi_gate, "_device", lambda: (arch, hi_gate.CUS)),
     ):
-        why = mono_config.config_refusal(folded)
+        why = mono_config.config_refusal(folded, **widths)
         if why is not None:
             return why
         if hi_gate.mode() != "0":
@@ -475,16 +476,19 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
 
     Where the hi monokernels serve the deployment, `_v41_hi` places the verifies they
     run, and `Module.other` holds a target's module as ATOM's own plan places it on the
-    `rest` of the decodes. The draft's passes stay hi's after those too. A step of a
+    `rest` of the decodes. The draft's passes stay hi's after those too. The launches
+    that open a verify and accept its drafts stand beside its embedding. A step of a
     6-row and a 5-row verify is one of the rest, 4% to 6% low: ATOM pads it to 12 rows
     and runs them on the hi path."""
     from atom.config import get_current_atom_config
-    from atom.models.deepseek_v41.mono.config import MAX_ROWS
+    from atom.models.deepseek_v41.mono.config import MAX_ROWS, STANDALONE_DPA
     from atom.mono.runtime.consensus import MonoUnsupported
 
     config, steps = get_current_atom_config(), ANY
+    opened = functools.partial(_v41_metadata, found, tree, config)
     if (why := refusal(config, arch_of(config))) not in (None, HI):
-        return found
+        wider = refusal(config, arch_of(config), supported_dpa=STANDALONE_DPA)
+        return found if wider else opened()  # its indexer alone is Mono's
     hi = why == HI and not rest
     if any(m.kind == UNCLASSIFIED for m in found):  # no step of it is priced
         return found
@@ -529,6 +533,7 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
     else:
         draft = draft and _v41_draft(config, deploy, draft, kernels)
         split = functools.partial(_v41_split, plan)
+        found = opened(len(kernels[0, "k1"]), rest)
     seams = set()  # layers whose first `mhc`, the attention's, is placed
 
     def placed(m):
@@ -537,6 +542,10 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
             mono = ((len(kernels[0, "k1"]), "mono_context"),)
             own = (d[0] // plan.tp, d[1]) if m.name.endswith("main_proj") else ()
             return replace(m, mono=mono, steps=steps, mono_dims=own)
+        if hi and m.kind == "embedding" and not m.draft:
+            most = steps[-1][0] * steps[-1][1]
+            apart = m, OPENS, OPENS  # `HiLayers.begin_step`, `PostVerify.launch`
+            return replace(m, mono=((most, m.kind),), steps=steps, apart=apart)
         verify = hi and m.name in ("norm", "head")
         if m.draft < 0 or (draft is None if m.draft else m.layer < 0 and not verify):
             return m
@@ -576,7 +585,7 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
             own = (d[0], d[1] // built.tp) if sharded else ()
             last = not (hi or m.draft) and layer == len(plan.layers) - 1
             if part == "k2" and last:
-                m = replace(m, apart=_v41_beside(tree, plan, deploy, d[1], context))
+                m = replace(m, apart=_v41_beside(plan, deploy, d[1], context))
         elif part == "engram":
             own = d[0] // plan.tp, d[1]
         elif name == "ffn.experts":
@@ -670,12 +679,48 @@ def _v41_split(plan, ratio: int) -> tuple:
     return tuple(edges) if any(edges) else ()
 
 
-def _v41_beside(tree, plan, deploy, hidden: int, context) -> tuple:
+def _v41_metadata(found: list, tree, config, layers: int = 0, rest=False) -> list:
+    """`found` with the launch that writes a decode's metadata (`write_step_meta`) beside
+    the target's embedding: on the steps of up to `layers` rows, whose layers are Mono's,
+    and on those whose indexer alone is, which `rest`, the steps hi leaves, has not.
+
+    It reads a row's position and request, and writes its ring row and key range, and
+    each walk plan's 256 tasks, one plan a compression ratio whose full layers score an
+    fp4 index. The words of a row's share are left out, a lower bound, and so is the
+    launch of 43 to 64 verifies of 6, and of a decode the indexer serves beside a rank
+    that prefills. 129 to 255 one-token decodes are 1.57 us high: ATOM pads them to 256,
+    which its indexer refuses."""
+    from atom.model_ops.deepseek_v41.index_plane import FP4_MFMA
+    from atom.models.deepseek_v41.mono.config import indexer_enabled
+    from atom.mono.dsa_indexer.build import DP_MAX_ROWS
+    from atom.mono.plan.execution import BLOCKS
+    from atom.mono.runtime.deployment import dp_attention_ranks
+
+    fp4, dp = config.index_cache_dtype == "fp4", dp_attention_ranks(_Folded(config))
+    mfma = fp4 and config.index_cache_layout == FP4_MFMA
+    alone = not rest and indexer_enabled(mfma, dp_ranks=dp if dp > 1 else 0)
+    if not (layers or alone):
+        return found
+    scored = {
+        spec.ratio
+        for spec, block in zip(tree.topology, tree.layers)
+        if block.attn.indexer is not None and spec.candidate_source is None
+    }
+    meta = Module("", "launch", (6, 10, 2048 * len(scored) * fp4))
+    most = (DP_MAX_ROWS if dp > 1 else BLOCKS - 1) if alone else layers
+    return [
+        (
+            replace(m, mono=((most, m.kind),), steps=ANY, apart=(m, meta))
+            if m.kind == "embedding" and not m.draft
+            else m
+        )
+        for m in found
+    ]
+
+
+def _v41_beside(plan, deploy, hidden: int, context) -> tuple:
     """What `plan`'s runner launches beside its layers' kernels, by the rows it does at.
-    Before them, its opening launch and the step's metadata (`write_step_meta`): of a
-    row's position and request, its ring row and key range, and each walk plan's 256
-    tasks, one plan a compression ratio whose full layers score an fp4 index. A walk
-    plan's words of a row's share are left out, a lower bound.
+    Before them, its opening launch.
 
     After them, the gather of every row of a token-parallel step, the DSpark taps' with
     it, or of every column of a sharded one, whose taps the kernels push. The first are
@@ -691,13 +736,6 @@ def _v41_beside(tree, plan, deploy, hidden: int, context) -> tuple:
     def copy(runs, width):
         return launch(runs, "hc_mix", width, width)
 
-    scored = {
-        spec.ratio
-        for spec, block in zip(tree.topology, tree.layers)
-        if block.attn.indexer is not None and spec.candidate_source is None
-    }
-    walks = len(scored) * deploy.index_fp4
-    meta = Module("", "launch", (6, 10, 2048 * walks))
     taps, group = len(deploy.aux_ids), {"ranks": plan.tp, "fused": True}
     held = (1 + taps) * hidden
     rows = launch(plan.tok_par, "norm", held, gathers=True, **group)
@@ -706,7 +744,7 @@ def _v41_beside(tree, plan, deploy, hidden: int, context) -> tuple:
     copies += [copy(plan.tok_par, hidden)] * (1 + taps)
     if taps and not context:
         copies.append(copy(plan.pushes_taps, taps * hidden))
-    return OPENS, meta, rows, columns, *copies
+    return OPENS, rows, columns, *copies
 
 
 def _v41_layer(plan, s, n, first, launched=False, mark="") -> dict:
@@ -884,7 +922,9 @@ def mono_layers(tree, drafted, found: list) -> list:
         try:
             layers = read(tree, drafted, config)
         except (MonoUnsupported, ValueError):  # ATOM runs its own modules
-            return found
+            layers = {}
+        if read is _glm52:
+            found = _dsa_opening(tree, config, found)
 
     first = min(layers, default=None)
 
@@ -911,6 +951,42 @@ def mono_layers(tree, drafted, found: list) -> list:
         return replace(m, mono=mono, steps=steps, **mark)
 
     return [placed(m) for m in found]
+
+
+def _dsa_opening(tree, config, found: list) -> list:
+    """`found` with the launch, a fence or a reset, that opens a decode whose indexers
+    run in the kernel models share (`IndexerRunner.serving`), beside its embedding."""
+    from atom.mono.dsa_indexer import dispatch
+
+    if dispatch.config_refusal(config) is not None:
+        return found
+    try:
+        from atom.mono.dsa_indexer import bind
+    except ImportError:  # ATOM keeps the indexers' own modules
+        return found
+    held, tp = bind.indexer_modules(tree.model), config.tensor_parallel_size
+    with patch.object(bind, "_takes_weight_updates", lambda c: False):
+        if bind._static_refusal(config, tp, 0, held):
+            return found
+    shape = bind.shape_of(next(iter(held.values())), config.kv_cache_block_size)
+    whole, spec = config.decode_context_parallel_size == 1, config.speculative_config
+    ix = bind.IndexerBinding(held, shape, tp, config.max_model_len, whole)
+    query = 1 + (0 if spec is None else int(spec.num_speculative_tokens))
+    steps = tuple(
+        (n, q)
+        for q in range(1, query + 1)
+        for n in range(1, config.max_num_seqs + 1)
+        if not bind.kix.unfit(ix.key(n * q, q))
+    )
+    most = max((n * q for n, q in steps), default=0)
+    return [
+        (
+            replace(m, mono=((most, m.kind),), steps=steps, apart=(m, OPENS))
+            if steps and m.kind == "embedding" and not (m.draft or m.passes)
+            else m
+        )
+        for m in found
+    ]
 
 
 def _glm52(tree, _, config) -> dict:
