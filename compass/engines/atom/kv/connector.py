@@ -176,6 +176,12 @@ by what else is on it: the other calls, the rank's Store copies, which
 `add_store_windows` plays back beside them, and the threads a call waits
 behind to be back.
 
+Under ``COMPASS_HOST_REST=<law file>`` (opt-in, `host_rest`, with
+``COMPASS_HOST_LAUNCH_RUN``'s, ``COMPASS_PP_IPC=1`` and ``COMPASS_HOST_QUEUE=1``)
+such a stage's host work outside its launches is priced by what its engine did for
+the frame, on the lock its launches are priced on, and the clock of the last stage
+runs through what it does after a launch.
+
 The worker half reports nothing. The engine still builds and polls it.
 """
 
@@ -201,6 +207,7 @@ from compass.cost.kv_transfer import Link, TransferModel
 from compass.cost.records import engine_id
 from compass.engines.atom.kv.contention import LAUNCH_RUN, Contention, launch_run_on
 from compass.engines.atom.kv.handoff import transfer_params, whole_number
+from compass.engines.atom.kv.host_rest import HOST_REST, HostRest, host_rest_on
 from compass.engines.atom.kv.send_card import SEND_CARD, CardLaw, send_card_on
 from compass.engines.atom.kv.transfer import (
     CALL_GAP,
@@ -684,14 +691,16 @@ def refuse_unserved_switches() -> None:
     law (`transfer.CALL_GAP`), the NIC's fluid (`transfer.CALL_NIC_PS`) and
     what joins it (`CALL_NIC_STORE`, `transfer.GET_NIC`), the stops at a
     transfer's end (`NOTICE_AT_DONE`), the helper host
-    (`helper_host.HELPER_HOST`), the contention law (`contention.LAUNCH_RUN`)
-    and the card's (`send_card.SEND_CARD`), which each name a file."""
+    (`helper_host.HELPER_HOST`), the contention law (`contention.LAUNCH_RUN`),
+    the card's (`send_card.SEND_CARD`) and the host's (`host_rest.HOST_REST`),
+    which each name a file."""
     from compass.engines.atom.kv.helper_host import HELPER_HOST
 
     names = (SEND_POOL, TAKE_ARRIVAL, SERIAL_SLOTS, CALL_GAP, CALL_NIC_PS)
     names += (CALL_NIC_STORE, GET_NIC, NOTICE_AT_DONE, HELPER_HOST)
     on = [f"{name}=1" for name in names if switch_on(name)]
-    if on := on + [LAUNCH_RUN] * launch_run_on() + [SEND_CARD] * send_card_on():
+    files = (LAUNCH_RUN, SEND_CARD, HOST_REST)
+    if on := on + [name for name in files if os.environ.get(name)]:
         raise ValueError(
             f"{', '.join(on)} is refused: it prices a "
             "serving stage's writes, and this producer's link states no serving "
@@ -785,6 +794,42 @@ def send_card_check(stage) -> None:
     logger.info("compass: KV send card, stage %d: on, %r", stage._stage, stage._nic.law)
 
 
+def host_rest_check(stage) -> None:
+    """`host_rest.HOST_REST`: hand a serving producer stage the law of its host's
+    work outside its launches, by which `run_launch` and its stage loop
+    (`pp_send.StageSends`) run what its runner prices; nothing unset, on decode or
+    without a stage's serving. Refused without `contention.LAUNCH_RUN`'s law, on
+    whose lock that work runs, `pp_send.PP_IPC`, the boundary whose stage loop it
+    is, and the run's `QUEUE_ENV`, which counts the queue that the head's enter is
+    priced by."""
+    from compass.engines.atom.run import QUEUE_ENV
+    from compass.engines.atom.runner.pp_send import PP_IPC, ipc_on
+
+    if not (host_rest_on() and stage.is_producer and stage._serve is not None):
+        return
+    needs = {
+        f"{LAUNCH_RUN}=<law file>": _contention(stage) is not None,
+        f"{PP_IPC}=1": ipc_on(),
+        f"{QUEUE_ENV}=1": os.environ.get(QUEUE_ENV) == "1",
+    }
+    if off := [name for name, on in needs.items() if not on]:
+        raise ValueError(
+            f"{HOST_REST} prices what a stage's host does beside its launches, its "
+            f"sends and the engine's queue: set {' and '.join(off)}"
+        )
+    path = os.environ[HOST_REST]
+    stage._rest = HostRest.load(path, stage._stage, stage._pp_size)
+    logger.info(
+        "compass: host outside a launch, stage %d: on, %r", stage._stage, stage._rest
+    )
+
+
+def host_rest_law() -> HostRest | None:
+    """The law of `host_rest.HOST_REST` that prices this process's serving stage,
+    None without one."""
+    return next((s._rest for s in list(_SERVING) if s._rest is not None), None)
+
+
 def _contention(stage) -> Contention | None:
     """The law of `contention.LAUNCH_RUN` that prices `stage`, None without one."""
     return getattr(getattr(stage, "_nic", None), "contention", None)
@@ -827,7 +872,9 @@ def run_launch(rt, stage, reply) -> None:
     worker then prices the forward again with the launch as it ran: the reply
     takes that price, its ``predicted_s`` what is left from here, and the stage's
     timeline that window. Whenever the launch begins, moves or ends the stage
-    drops what it projected with the launch as it was (`_launch_seen`)."""
+    drops what it projected with the launch as it was (`_launch_seen`). Under
+    `host_rest.HOST_REST` the work that follows the launch is run too
+    (`_rest_run`)."""
     from compass.engines.atom.kv.stage_stream import window_of
 
     law, called, (start, work, z) = _contention(stage), rt.now, reply.launch_run
@@ -845,9 +892,7 @@ def run_launch(rt, stage, reply) -> None:
         launch[1], _ = law.run(t, left, stage.contention_at, cuts, starts, z=z)
         _launch_seen(stage)
         stage._serial_tl.launching(launch[1])
-        rt.advance_to(min(launch[1], stage._next_stop(), rt.now + rt.stop_every))
-        if rt.now < math.inf:
-            stage._at_stop(rt.now)
+        _run_to(rt, stage, t, left, launch[1])
         steps += 1
     if rt.now == math.inf:
         return  # the run ended in it
@@ -870,15 +915,69 @@ def run_launch(rt, stage, reply) -> None:
         r,
         z,
     )
-    priced = stage._workers.call_func("compass_relaunch", ran, steps, wait_out=True)
-    for name, value in priced.items():
-        setattr(reply, name, value)
-    # The clock can be past its exit: a call decided since the last stop may end the
-    # launch sooner than that stop projected.
-    reply.predicted_s = max(0.0, called + reply.predicted_s - rt.now)
-    stage._serial_tl.amend(*window_of(reply))
     launch[1] = t
     _launch_seen(stage)
+    rest = () if stage._rest is None else _rest_run(rt, stage, reply, t)
+    if rt.now == math.inf:
+        return  # or in the work after it
+    priced = stage._workers.call_func(
+        "compass_relaunch", ran, steps, *rest, wait_out=True
+    )
+    for name, value in priced.items():
+        setattr(reply, name, value)
+    # Without `host_rest.HOST_REST` the clock can be past its exit: a call decided
+    # since the last stop may end the launch sooner than that stop projected.
+    reply.predicted_s = max(0.0, called + reply.predicted_s - rt.now)
+    stage._serial_tl.amend(*window_of(reply))
+    _launch_seen(stage)
+
+
+def _run_to(rt, stage, t: float, left: float, end: float) -> None:
+    """Run the clock towards `end`, where the main thread's work at hand, `left`
+    seconds of it alone from `t`, ends on `stage`'s writes as decided, no further
+    than the stage's next stop, and have it take and decide its writes there. Under
+    `host_rest.HOST_REST` no frame leaves late for it: the clock goes no further
+    than `left` at full speed, or than the next time a write not yet decided can
+    leave the lock, whichever is later, and so past no end of the work that they
+    bring forward."""
+    if stage._rest is not None:
+        end = min(end, max(t + left, stage.next_ask()))
+    rt.advance_to(min(end, stage._next_stop(), rt.now + rt.stop_every))
+    if rt.now < math.inf:
+        stage._at_stop(rt.now)
+
+
+def _rest_run(rt, stage, reply, t: float) -> tuple[float, float]:
+    """`host_rest.HOST_REST`: the seconds the main thread works after the launch that
+    ended at `t`, and, on an output frame of the last stage, after the wait for
+    its device that follows. On the last stage the clock runs through both, the
+    stage's timeline holding the forward's device run as the launch left it. A
+    stage that sends on works beside its send, which leaves at `t`: the clock stays
+    there, and the writes as decided by then slow the work down."""
+    rest, (output, target_end, draft_s, own_draft) = stage._rest, reply.launch_rest
+    law, state = _contention(stage), stage.contention_at
+
+    def worked(t: float, left: float) -> float:
+        while rt.now < math.inf:
+            cuts = stage.contention_cuts(t)
+            t, left = law.run(t, left, state, cuts, (), rt.now)
+            if not left:
+                break
+            _run_to(rt, stage, t, left, law.run(t, left, state, cuts, ())[0])
+        return t
+
+    if not rest.last:
+        end, _ = law.run(t, rest.post[output], state, stage.contention_cuts(t), ())
+        return end - t, 0.0
+    (start, _, ran_from, _), done = reply.device_window, max(target_end, t)
+    stage._serial_tl.amend(start, t, ran_from, done + draft_s)
+    end = worked(t, rest.post[output])
+    if not output:
+        return end - t, 0.0
+    read = max(end, done + draft_s * own_draft)
+    if rt.now < read:
+        rt.advance_to(read)
+    return end - t, worked(read, rest.after_wait) - read
 
 
 #: How far past a note's time `pd_note` projects the calls on the wire and
@@ -1009,6 +1108,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _serial = None  # COMPASS_KV_SERIAL_SLOTS unset: no worker, the link's device-wait share
     _call_law = None  # COMPASS_KV_CALL_GAP unset: the serial slots' calls, write by write
     _notice = False  # COMPASS_KV_NOTICE_AT_DONE unset: takes and decisions where the stage's loop stops
+    _rest = None  # COMPASS_HOST_REST unset: no law of the host's work outside a launch
     _nic = None  # COMPASS_KV_CALL_NIC_PS unset: no fair-share fluid, the call law's own price
     _note = None  # COMPASS_STORE_GET_NIC's last projected note (`KeptNote`), kept under NOTICE_AT_DONE
     _hh = None  # COMPASS_KV_HELPER_HOST unset: the call law's gap, the serve model's head, no tail
@@ -1204,6 +1304,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         launch_run_check(self)
         # COMPASS_KV_SEND_CARD: the fluid's law is the card's, the Store's copies on it.
         send_card_check(self)
+        # COMPASS_HOST_REST: the law of the host's work outside its launches.
+        host_rest_check(self)
         if self._serve is not None and self.is_producer:
             # A later stage then polls at the head's idle cadence, as a chunked
             # producer's does (`PPEngineCoreProc._downstream_busy_loop`), so its
@@ -2557,6 +2659,13 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         for wire in (self._wspans, nic.ended, nic.idle):
             cuts += wire.after(t)
         return [x for x in cuts if x > t]
+
+    def next_ask(self) -> float:
+        """`host_rest.HOST_REST`: the earliest time at which a call of this stage that
+        is not decided yet is asked, posted or ends, as far as known, so before
+        which no write leaves the lock but as decided; ``inf`` for none."""
+        asks = (e for job, *_ in self._jobs for e in job.open_asks())
+        return min(asks, default=math.inf)
 
     def contention_mean(self, start: float, end: float) -> tuple[float, float]:
         """`contention.LAUNCH_RUN`: `contention_at` over a launch from `start`

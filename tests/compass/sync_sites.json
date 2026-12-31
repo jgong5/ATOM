@@ -306,11 +306,11 @@
    "mechanism_why": "the prefill end of the kv_write_done channel: the wrapped socket stamps the send with the arrival it is given, and the stage's clock owner makes it -- at a forward's return or price, at its idle loop's poll, or, under COMPASS_KV_NOTICE_AT_DONE, at the LP runtime's stop inside its own wait"
   },
   {
-   "id": "compass/engines/atom/kv/connector.py::run_launch::stage._workers.call_func(\"compass_relaunch\", ran, steps, wait_out=True)::worker_rpc#0",
+   "id": "compass/engines/atom/kv/connector.py::run_launch::stage._workers.call_func( \"compass_relaunch\", ran, steps, *rest, wait_out=True )::worker_rpc#0",
    "file": "compass/engines/atom/kv/connector.py",
    "symbol": "run_launch",
    "call": "stage._workers.call_func",
-   "expr": "stage._workers.call_func(\"compass_relaunch\", ran, steps, wait_out=True)",
+   "expr": "stage._workers.call_func( \"compass_relaunch\", ran, steps, *rest, wait_out=True )",
    "shape": "worker_rpc",
    "peer": "process",
    "why": "under COMPASS_HOST_LAUNCH_RUN a serving prefill stage's engine, its clock run through a forward's launch, has its own workers price that forward again with the launch as it ran",
