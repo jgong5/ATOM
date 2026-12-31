@@ -276,11 +276,11 @@ def real(run: Path) -> list[tuple]:
         if int(i) != steps:
             sys.exit(f"vllm_laws: the iteration log of {run} lacks a step")
         # Logged up to two of its rank's steps late, maybe behind other ranks' later ones, a
-        # step ran by the second line before; one without decodes may end a wait, and goes last.
-        # A pair's prefill server logs a request's last steps once the next has come: the line
-        # behind the decode server's, and one more where that step filled its budget.
+        # step ran by the second line before; one without decodes may end a wait, and goes last,
+        # but not behind a step that filled its budget. A pair's prefill server logs a request's
+        # last steps with the next: the line behind the decode server's, and one more if full.
         late = server not in decode and (server != last or full)
-        if int(step[2]):
+        if int(step[2]) or server in decode and logged[before[1]][4] == str(CHUNK):
             ran = max(ran, before[0])
         else:
             ran = before[server != last] if late else at
