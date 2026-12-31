@@ -385,6 +385,7 @@ from compass.pricing.step.step_labels import CUTS, HOST_SEGMENTS, host_kind
 from compass.pricing.step.step_linear import (
     BY_TOKENS,
     DECODE,
+    EAGER,
     EAGER_DUMMY,
     EAGER_KEY,
     EAGER_KIND,
@@ -4511,7 +4512,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 vector["fit"]["slot"] = evidence
             if slot_vif:
                 vector["fit"]["slot_vif"] = slot_vif
-            if mixed and _slot_kind(k) == "prefill":
+            if mixed and k not in (EAGER, GRAPH):
                 law[k] = vector | {"order": cols["order"]}
             elif k == "prefill":
                 if blend is not None:
