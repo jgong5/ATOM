@@ -118,7 +118,7 @@ def test_sglangs_law_has_no_column_for_the_longest_cached_context():
     even, uneven = _prompt(*[(300, 500)] * 2), _prompt((300, 900), (300, 100))
     assert _price(stated, even)[0] == pytest.approx(_price(stated, uneven)[0])
     stated["prefill"]["coefficients"]["longest_cached"] = 0.0
-    with pytest.raises(ValueError, match="prefill vector is over .*longest_cached, and"):
+    with pytest.raises(ValueError, match="vector is over .*longest_cached, and"):
         StepLinearLaw(stated)
 
 

@@ -430,7 +430,7 @@ SCHEDULED, BY_TOKENS = "scheduled", "query_tokens"
 
 def engine_columns(key: str, order: str | None) -> tuple[str, ...]:
     """The features of the mixed form's vector `key` whose rows are in `order`; none for
-    a key it has no vector of. A prompt in the order `SCHEDULED` has no `longest_cached`."""
+    a key without one. A prompt in the order `SCHEDULED` has no `longest_cached`."""
     columns = ENGINE_COLUMNS.get(key, ())
     return tuple(f for f in columns if order != SCHEDULED or f != "longest_cached")
 
@@ -1175,7 +1175,7 @@ def _propose_features(spec: Mapping) -> tuple[str, ...]:
 
 def _is_mixed(law: Mapping) -> bool:
     """Whether `law` is of the mixed form, whose vectors are each over `engine_columns`;
-    a ValueError refuses one that is over others, a vector fitted before those among them."""
+    a ValueError refuses one over others, a vector fitted before those among them."""
     prompts = {k: law[k] for k in ("prefill", PREFILL_ONES) if k in law}
     vectors = prompts | law["decode"]
     named = {f for v in vectors.values() for f in v["coefficients"]}
