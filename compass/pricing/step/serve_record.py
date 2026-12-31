@@ -279,7 +279,8 @@ def read(out) -> dict:
     for dp in range(len(list(out.glob("worker-dp*-0.jsonl")))):
         files = sorted(out.glob(f"worker-dp{dp}-*.jsonl"))
         (head, *others), *ranks = zip(*map(_lines, files))
-        tp = head["keys"][Kind.HOST_LAWS.value]["tensor_parallel_size"]
+        key = head["keys"][Kind.HOST_LAWS.value]
+        tp, apart = key["tensor_parallel_size"], key.get("executor") == "mp"
         if len(files) != tp:
             raise ValueError(
                 f"{out} holds {len(files)} of DP rank {dp}'s {tp} TP ranks' files"
@@ -301,7 +302,7 @@ def read(out) -> dict:
                 # Good to 0.5 ms, longer than `W_take`: no end is known until a launch
                 # finds the device idle.
                 ended_at, known = ended_at + head["hold_s"], False
-            if tp > 1 and known and "left_before" in later[0]:
+            if apart and known and "left_before" in later[0]:
                 done = max(ended_at, later[0]["left_before"])
                 engine["W_take"] = engine["arrived"] - done
             steps.append(_step(dp, engine, lines, free_at, after))

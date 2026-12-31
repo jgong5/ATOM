@@ -299,9 +299,8 @@ step before no sooner.
 `W_loop` is the rest of the engine core's loop: from a launch's end to the update from the
 output it then takes, and from that output's hand-over to the next schedule. A law may leave
 it out, as one fitted from an older record does: the run charges 0 s for it
-and the worker logs one warning. At a TP width over 1 the worker is a process of its own, and
-the first part runs from the step's end, or from when the worker was done with its launch where
-that is later. It then holds the wait for every rank's answer. In four real serves of one request at a time, timed without
+and the worker logs one warning. At a TP or DP width over 1 the worker is a process of its own:
+the first part runs from the step's end, or from its launch's where that is later. In four real serves of one request at a time, timed without
 the recorder ([#6225](https://github.com/jgong5/ATOM/issues/6225)), the two parts of a decode
 step take 0.05 to 0.06 ms and 0.04 to 0.05 ms, the mean of each serve. Each step pays both at
 once, with `W_post`, which has two limits:
@@ -327,11 +326,10 @@ of none, and a host law of another kind, segment or number of coefficients. A st
 kind a law has no vector for ends the run. A start under laws other than by
 `vllm serve` is refused.
 
-Each side of a prefill-decode run is another start, by its key's `kv_role`, and has its own two
-laws. The run file then lists both sides' entries under `step_linear` and under `host`, in any
-order, and each process takes the one fitted under its own role, as an ATOM stage does. A
-side with none, or two, is refused by name before the server loads the model. Neither law holds
-the KV read, which the run's `kv_link` prices.
+The run file of a prefill-decode pair lists both sides' laws under `step_linear` and under
+`host`, and each process takes the one whose key has its `kv_role`, as an ATOM stage does. A
+side with none, or two, is refused by name before it loads the model. Neither law holds the KV
+read, which `kv_link` prices.
 
 `node.processes` states the CPUs and memory nodes the recorded serve's engine core and
 each worker might use, as Linux lists them, such as

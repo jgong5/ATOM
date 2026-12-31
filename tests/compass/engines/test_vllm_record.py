@@ -573,22 +573,13 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
         text = "".join(json.dumps(line) + "\n" for line in [head, *lines])
         (out / name).write_text(text)
 
-    width["tensor_parallel_size"] = 2
-    write("worker-dp0-0.jsonl")
-    with pytest.raises(ValueError, match="holds 1 of DP rank 0's 2 TP ranks' files"):
-        read()
-    # The second rank's launch outlasts its long kernel, then KFD stops its queues.
-    other = [dict(line) for line in lines]
-    for n, name, value, held in [(4, "exposed", True, [0]), (0, "evicted_s", 0.04, [])]:
-        other[n][name] = value
-        write("worker-dp0-1.jsonl", other)
-        assert [s["step"] for s in read()["steps"] if "device_s" in s] == held
     # A worker outside the engine core: a step is taken from its end on the device, or
     # from when the worker was done with its launch where that is later.
     ran = list(
         map(json.loads, (out / "engine-dp0.jsonl").read_text().split("\n")[1:-1])
     )
     assert "W_loop" in read()["steps"][3]  # by the engine core's own worker
+    width["executor"] = "mp"
     engine = (out / "engine-dp0.jsonl").read_text()
     (out / "engine-dp0.jsonl").write_text(engine.replace("W_take", "own"))
     for late, longer in ((2e-4, 0), (0, 3e-4)):
@@ -608,6 +599,17 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
     told[0]["elapsed_s"] = 9
     write("worker-dp0-0.jsonl", told)
     assert "W_loop" not in read()["steps"][3]
+
+    width["tensor_parallel_size"] = 2
+    write("worker-dp0-0.jsonl")
+    with pytest.raises(ValueError, match="holds 1 of DP rank 0's 2 TP ranks' files"):
+        read()
+    # The second rank's launch outlasts its long kernel, then KFD stops its queues.
+    other = [dict(line) for line in lines]
+    for n, name, value, held in [(4, "exposed", True, [0]), (0, "evicted_s", 0.04, [])]:
+        other[n][name] = value
+        write("worker-dp0-1.jsonl", other)
+        assert [s["step"] for s in read()["steps"] if "device_s" in s] == held
 
     width["data_parallel_size"] = 2
     write("worker-dp0-0.jsonl")
