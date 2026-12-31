@@ -21,6 +21,7 @@ from test_op_graph_drafter_width import DECODE, settled
 from test_op_work import leaf, t
 from test_work import SPEC
 
+from atom.utils.region_graph import TokenGraph
 from compass.cost.artifacts import ArtifactStore, Kind, Topology
 from compass.cost.cost import CostTerm
 from compass.cost.provenance import Method, Provenance, Refusal
@@ -836,6 +837,28 @@ READERS = {
 }
 
 
+def recorded(monkeypatch, path, view, rows):
+    """The line the step recorder writes of a batch of `rows` priced from `view`."""
+    monkeypatch.setattr(projection, "forward_mode", lambda *_: None)
+    monkeypatch.setattr(projection, "batch_view", lambda *_: view)
+    queries, contexts, _ = zip(*rows)
+    batch = SimpleNamespace(
+        is_dummy_run=False,
+        total_seqs_num=len(rows),
+        req_ids=list(range(len(rows))),
+        num_scheduled_tokens=queries,
+        context_lens=contexts,
+        is_final_chunk=None,  # a decode instance's batch: no prompt to digest
+        external_request_ids=[None] * len(rows),
+        produces_output=lambda: True,
+        final_prefill_requests=lambda: 0,
+    )
+    StepRecord(path, 0).add(batch, None)
+    line = json.loads((path / "dp0.jsonl").read_text())
+    del line["step"], line["dp_rank"]
+    return line
+
+
 @pytest.mark.parametrize("reader", READERS)
 def test_a_reader_asks_a_recorded_eager_dp_drafter_what_a_simulated_run_asks(
     monkeypatch, tmp_path, reader
@@ -844,22 +867,7 @@ def test_a_reader_asks_a_recorded_eager_dp_drafter_what_a_simulated_run_asks(
     # passes run 4 rows on each rank, gathering 8. Its line is the one the step
     # recorder writes of its batch, run alike on two ranks.
     view = settled(monkeypatch, DECODE, [(4, 12, False)], eager=True, step=False)
-    monkeypatch.setattr(projection, "forward_mode", lambda *_: None)
-    monkeypatch.setattr(projection, "batch_view", lambda *_: view)
-    batch = SimpleNamespace(
-        is_dummy_run=False,
-        total_seqs_num=3,
-        req_ids=[0, 1, 2],
-        num_scheduled_tokens=[3, 3, 3],
-        context_lens=[90, 90, 90],
-        is_final_chunk=None,  # a decode instance's batch: no prompt to digest
-        external_request_ids=[None] * 3,
-        produces_output=lambda: True,
-        final_prefill_requests=lambda: 0,
-    )
-    StepRecord(tmp_path / "recorded", 0).add(batch, None)
-    line = json.loads((tmp_path / "recorded" / "dp0.jsonl").read_text())
-    del line["step"], line["dp_rank"]
+    line = recorded(monkeypatch, tmp_path / "recorded", view, DECODE)
     record = padded_record(tmp_path, [line] * 2)
     drafted = [g(9, 64, 64), g(21, 32, 64), argmax(3), g(4, 64, 64), g(8, 32, 64)]
     graphs = {False: {"seq": [g(4, 64, 64)]}, True: {"seq": drafted}}
@@ -880,3 +888,39 @@ def test_a_reader_asks_a_recorded_eager_dp_drafter_what_a_simulated_run_asks(
 
     simulated = asked(lambda backend: backend.price(view))
     assert asked(lambda backend: READERS[reader](record, backend)) == simulated
+
+
+#: The token graphs DSpark's capture records of `LADDER` at a query of 6.
+GRAPHS = (6, 12, 24, 48)
+SIX, FIVE, TWO = ((q, 90, True) for q in (6, 5, 2))
+
+
+@pytest.mark.parametrize(
+    "rows,peers,graphs,eager,ran",
+    [
+        # One flat run of 10 rows, on the token graph that holds it or at its size.
+        ([SIX, TWO, TWO], (), GRAPHS, False, 12),
+        ([SIX, TWO, TWO], (), GRAPHS, True, 12),
+        ([SIX, FIVE], (), GRAPHS, False, 12),
+        ([SIX, FIVE], (), (), True, 12),  # two requests of 6
+        ([FIVE], [(1, 6, False)], (), True, 6),  # a peer's
+        ([FIVE], [(3, 18, False)], GRAPHS, False, 24),
+        ([], [(3, 10, False)], GRAPHS, False, 12),  # an idle rank's, all pads
+        # Six a request of a batch of 4, as the view's other fields say.
+        ([SIX] * 3, (), GRAPHS, False, None),
+        ([SIX] * 3, (), (), True, None),
+        ([FIVE], [(1, 60, True)], (), True, None),  # its own rows
+    ],
+)
+def test_a_decode_atom_pads_past_its_requests_queries_states_its_rows(
+    monkeypatch, tmp_path, rows, peers, graphs, eager, ran
+):
+    sizes = {"decode": graphs}
+    monkeypatch.setattr(TokenGraph, "captured_sizes", lambda p=None: sizes.get(p, ()))
+    view = settled(monkeypatch, rows, peers, eager, drafts=5, q=6)
+    assert view.decode_tokens == ran
+    if rows:
+        line = recorded(monkeypatch, tmp_path / "recorded", view, rows)
+        assert line.get("decode_tokens") == ran
+        record = padded_record(tmp_path, [line] * 2)
+        assert {v.decode_tokens for _, v, _ in bound.steps(record)} == {ran}

@@ -35,7 +35,7 @@ from compass.cost.registry import build_backend
 from compass.cost.work import CONTEXT, _work
 from compass.engines.atom.run import deployment
 from compass.pricing import CostRefused
-from compass.pricing.roofline.step_roofline import StepRooflineBackend
+from compass.pricing.roofline.step_roofline import StepRooflineBackend, _drafter_group
 
 #: The model walked as ATOM serves it, with mono off, and with no kernel to import.
 WALKS = """
@@ -837,7 +837,7 @@ def test_a_graphs_pad_rows_count_where_its_index_keys_split(
         ((1,) * 33, (100000,) * 33, 40, slice(5)),  # the pads are the last ranks'
         ((1,) * 33, (100000,) * 33, 48, slice(6)),
         ((4,) * 10, (100000,) * 10, None, slice(2)),  # five rows, of two requests
-        ((5,) * 7 + (6,), (100000,) * 8, 8, slice(1)),  # each padded to six rows
+        ((5,) * 7 + (6,), (100000,) * 8, 8, slice(2)),  # and the next's first
         ((1,) * 40, range(2000, 82000, 2000), None, slice(35, 40)),
     ],
 )
@@ -938,3 +938,60 @@ def test_no_other_step_runs_a_pad_row():
     ):
         bare = run(step, target_bs=None)
         assert _ran(name, run(step))[0] == _seconds(_walks(name)[0], bare)
+
+
+NINE = (6,) + (2,) * 8  # 22 rows, of a batch of 16
+#: What a decode of many tokens a request prices apart from as many decodes: the window
+#: and keys its rows share, and the launches of its metadata and its drafts' verdict.
+SHARED = "sparse_attention", "index_keys", "launch", "accept"
+BY_REQUEST = {f"roofline.{k}" for k in SHARED}
+
+
+@pytest.mark.parametrize("width", ["target_bs", "graph_rows"])
+@pytest.mark.parametrize(
+    "name,queries,bs,ran,us,off",
+    [
+        # At its own five rows 4069.549 and 6310.255: a peer's verify is of six.
+        ("dp8 fp4 draft", (5,), 1, 6, 4071.328, 6314.525),
+        # At 16 of its longest 4250.238, past Mono's 48 rows.
+        ("hi off", NINE, 16, 24, 2069.641, 3837.875),
+        ("hi off", (6, 5), 2, 12, 1233.516, 2732.227),  # on a graph 11 rows' 1232.899
+    ],
+)
+def test_a_decode_runs_the_rows_its_view_states(name, queries, bs, ran, us, off, width):
+    """As many decodes of a token on a graph of those rows, in all but what is a
+    request's."""
+    (served, alone, _), step = _walks(name), _verify(1024, *queries)
+    ones = dataclasses.replace(_verify(1024, *[1] * sum(queries)), graph_rows=ran)
+    if name[0] == "d":  # seven peers' verifies of six
+        group = {"moe_routed_rows": 48, "moe_tokens": 47, "draft_group_bs": 1}
+        step, ones = (dataclasses.replace(s, **group) for s in (step, ones))
+    padded = dataclasses.replace(step, decode_tokens=ran, **{width: bs})
+    for walked, price in (served, us), (alone, off):
+        cost = StepRooflineBackend(_machine(), walked).price(padded)
+        target = sum(t.seconds for t in cost.terms) * 1e6
+        assert target == pytest.approx(price, abs=0.002)
+    rows, like = (
+        {k: s for k, s in _apart(_seconds(alone, s))[0].items() if k not in BY_REQUEST}
+        for s in (padded, ones)
+    )
+    assert rows == pytest.approx(like)
+    bare = _ran(name, padded, padding="none")[0]
+    assert _apart(bare)[0] == _apart(_seconds(served, step))[0]
+
+
+@pytest.mark.parametrize(
+    "query,tokens,bs,ran,blocks",
+    [
+        (5, 47, 1, None, 9),  # an older record's line
+        (5, 47, 1, 6, 8),  # seven peers' verifies of six
+        (2, 44, 4, None, 22),
+        (2, 44, 4, 24, 8),
+    ],
+)
+def test_a_groups_draft_blocks_are_counted_at_its_longest_verify(
+    query, tokens, bs, ran, blocks
+):
+    step = dataclasses.replace(_verify(1024, query), moe_tokens=tokens)
+    step = dataclasses.replace(step, draft_group_bs=bs, decode_tokens=ran)
+    assert _drafter_group(step, step.requests, 8, 5).moe_tokens == 5 * blocks
