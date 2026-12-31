@@ -419,6 +419,8 @@ def test_a_rank_s_view_names_its_own_slot_of_the_split():
         (3 * [1], True, (2, 2), {"moe_tokens": 7}, [([1, 1], 4), ([1], 3)]),
         # A second micro-batch all padding.
         ([1], True, (2, 2), {"moe_tokens": 5}, [([1], 3), ([1], 1)]),
+        # A full rank beside a peer of one: its own rows are among the real ones.
+        (4 * [1], True, (2, 2), {"moe_tokens": 5}, [([1, 1], 3), ([1, 1], 2)]),
         # A group of one over TP, which states no rank.
         (3 * [1], True, (2,), {"dp_rank": None}, [([1, 1], None), ([1], None)]),
         # Verifies of 2 tokens beside a peer's of 4: cut between requests, not at
@@ -431,7 +433,7 @@ def test_a_rank_s_view_names_its_own_slot_of_the_split():
             [([1], 300), ([1], 299)],
         ),
     ],
-    ids=["short", "one-side", "group-of-one", "ragged", "idle-decode", "idle-prefill"],
+    ids=["short", "one-side", "full", "alone", "ragged", "idle-decode", "idle-prefill"],
 )
 def test_a_padded_split_holds_its_real_rows_and_is_priced(
     q, decode, tbo, states, halves
