@@ -466,6 +466,12 @@ def check_server(run: dict, server_args) -> None:
             "a real server fails to start on it; --enable-deterministic-inference "
             "picks it where none is named: add --attention-backend triton"
         )
+    if p.tp_size > 1 and get_exec().comm.enable_symm_mem:
+        raise ValueError(
+            "--enable-symm-mem: SGLang's ROCm image lacks the library its allocator "
+            "links to, libnccl, so a real server fails to start on it above one TP "
+            "rank: start SGLang without it"
+        )
     prefill, decode = attention_backends()
     # A P/D decode server prefills nothing, and a prefill one decodes nothing.
     runs = {"prefill": [prefill], "decode": [decode]}.get(mode, [prefill, decode])

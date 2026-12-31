@@ -189,6 +189,7 @@ def sgl(monkeypatch, tmp_path):
         ),
         overlap=NS(enable_two_batch_overlap=False),
         lora=NS(enable_lora=None),
+        comm=NS(enable_symm_mem=False),
         prefill_graph=NS(backend="disabled"),
         kernel=NS(
             attention_backend="triton",
@@ -252,6 +253,7 @@ def sgl(monkeypatch, tmp_path):
             "get_exec": lambda: NS(
                 overlap=ctx.overlap,
                 graph=NS(cuda_graph_config=NS(prefill=ctx.prefill_graph)),
+                comm=ctx.comm,
             ),
             "get_lora": lambda: ctx.lora,
             "get_memory": lambda: ctx.memory,
@@ -850,6 +852,7 @@ def _serve(sgl, run, server):
                 sgl.memory,
                 sgl.overlap,
                 sgl.lora,
+                sgl.comm,
                 sgl.prefill_graph,
                 sgl.kernel,
             )
@@ -867,6 +870,7 @@ LOADS = DP2 | {"load_balance_method": "total_requests"}
         (PD, {}, []),
         (PD, {"disaggregation_mode": "decode", "backend": "breakable"}, []),
         (PD, {"moe_dense_tp_size": 1}, []),
+        (PD, {"enable_symm_mem": True}, []),
         (PD, {"disaggregation_decode_retraction_backup": "cpu_tensor"}, []),
         (PD | DP2, {"dp_size": 2, "load_balance_method": "follow_bootstrap_room"}, []),
         (
@@ -964,6 +968,7 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
             )
         ),
         ({}, {"attention_backend": "fa3"}, "backend fa3: .*--attention-backend triton"),
+        ({}, {"tp_size": 2, "enable_symm_mem": True}, "--enable-symm-mem:"),
         ({}, {"dp_size": 2}, "--dp-size 2: .* prefill_data_parallel_size is 1"),
         (
             {"prefill_data_parallel_size": 2},

@@ -585,6 +585,18 @@ def test_the_step_backend_charges_the_launches_a_module_counts(monkeypatch, tmp_
     assert priced.seconds == pytest.approx(2 * floor)
 
 
+def test_the_step_backend_pads_a_recorded_short_verify(monkeypatch, tmp_path):
+    step = _backends(monkeypatch, tmp_path, _config())["step"]
+    short, whole = (
+        {t.name: t.seconds for t in step.price(BatchView(rows)).terms}
+        for rows in (
+            (RequestShape(6, 512, True), RequestShape(5, 512, True)),
+            (RequestShape(6, 512, True), RequestShape(6, 513, True)),
+        )
+    )
+    assert short["roofline.gemm"] == whole["roofline.gemm"]
+
+
 def drafted(*shape, draft=False):
     """A target's graph, and a drafter's that costs far more."""
     return {"seq": [g(shape[1], 8192, 8192)]} if draft else graph(*shape)

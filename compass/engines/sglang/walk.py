@@ -39,9 +39,8 @@ TYPES = engines.LayerTypes(
     },
     attention=LAYERS + "radix_attention.RadixAttention",
     acts=(LAYERS + "activation.SiluAndMul",),
-    # The logits processor samples from the LM head's output (the LM head is
-    # priced), the pooler serves embedding requests, and a pipeline's missing
-    # layer is another stage's.
+    # `_around_head` prices what the logits processor launches, the pooler serves
+    # embedding requests, and a pipeline's missing layer is another stage's.
     silent=(
         LAYERS + "logits_processor.LogitsProcessor",
         LAYERS + "pooler.Pooler",
@@ -79,6 +78,7 @@ MROPE = LAYERS + "rotary_embedding.mrope.MRotaryEmbedding"
 # them that the first layer calls before there is one.
 FIRST = "input_layernorm", "attention_norm", "ln_1"
 SUMS = *FIRST, "post_attention_layernorm", "ffn_norm", "ln_2", "norm", "ln_f"
+LOGIT_SCALE = "logit_scale"
 ONE_POSITION = 21  # an M-RoPE's: an index into its table, and ten for each of Q and K
 # The kernels Inductor fuses a rotation's own into: one for Q and one for K, and a cast to
 # bf16 of each where a Qwen3 rotates in fp32.
@@ -153,6 +153,28 @@ def _fused_write(layer, kv_dtype) -> tuple[float, float]:
     return fused * 2 * layer.attn.tp_k_head_num * size * moved, 0
 
 
+def _around_head(head, model) -> list[Module]:
+    """What `model` launches between its last norm and the end of its forward, but its LM
+    `head`. The cast of a bf16 head's logits to fp32 has no price: at one TP rank SGLang's
+    samplers take bf16 ones, and past one its kernel that copies the gathered can cast."""
+    wide, found = 1 + (head.out == "fp32"), []
+    logits = getattr(model, "logits_processor", None)
+    if hasattr(model, "scale_width"):  # MiniCPM divides all rows, not the sampled
+        found.append(Module("divide", "launch", (head.dims[1],) * 2))
+    if getattr(logits, "logit_scale", None) is not None:
+        # Inductor fuses it into a product it writes itself, which is never one to fp32.
+        dims = (wide * head.dims[0],) * 2
+        found.append(Module(LOGIT_SCALE, "launch", dims, eager=wide == 1, head=True))
+    capped = getattr(logits, "final_logit_softcapping", None)
+    if capped:  # one kernel, which casts too
+        dims = wide * logits.vocab_size, 2 * logits.vocab_size
+        found.append(Module("softcap", "launch", dims, head=True))
+    if head.ranks > 1 and not capped:  # the cap's kernel can read what was gathered
+        # The logits' all-gather ends in a copy of them, a view of one row.
+        found.append(Module(f"{head.name}.gather_copy", "copy", head=True))
+    return found
+
+
 def _native(m, tree, native, adds, fp32, aiter) -> Module:
     """`m` in SGLang's own PyTorch, a kernel an operator, under `--rl-on-policy-target`
     (`native`) or, for OLMo2's norms of Q and K, always. A Qwen3 then holds the weights
@@ -209,7 +231,10 @@ def compiled(modules, rows) -> list[Module]:
         m = dataclasses.replace(m, fmt=ACT if rotary else m.fmt, launches=past)
         return dataclasses.replace(m, kernels=min(own, most))
 
-    return [fused(m) for m in modules if not m.eager]
+    alone = rows == 1  # one row's product is Inductor's own in fp32 too
+    return [
+        fused(m) for m in modules if not (m.eager or alone and m.name == LOGIT_SCALE)
+    ]
 
 
 def _launches(m, joined) -> tuple[int, int, int]:
@@ -428,9 +453,8 @@ def walk(
         if m.kind == "embedding" and _scales(tree.get_submodule(above)):
             # A compiled decode runs its norms in PyTorch, and Inductor fuses it into one.
             found.append(Module(f"{m.name}.scale", "launch", m.dims * 2, eager=True))
-        if m.kind == "lm_head" and m.ranks > 1:
-            # The logits' all-gather ends in a copy of them, a view of one row.
-            found.append(Module(f"{m.name}.gather_copy", "copy", head=True))
+        if m.kind == "lm_head":
+            found += _around_head(m, tree.get_submodule(above))
     adds = any(m.name.endswith(".add") for m in found)
     weights = tree.named_parameters(remove_duplicate=False)
     fp32 = {n for n, w in weights if str(w.dtype) == "torch.float32"}
