@@ -204,9 +204,9 @@ node or card, since the errors then hold the two cards' difference. The real ser
 more request after the load, because vLLM logs a step only once a later one has run.
 
 Under `LAWS`, SGLang's table states those errors for the conversation and for each of `mvp.sh`'s
-closed loops, which the real server runs once uncounted before aiperf too, and vLLM's for the
-conversation and the unequal streams. `SIM`, the `sim` of
+closed loops, which the real server runs once uncounted before aiperf too. `SIM`, the `sim` of
 an earlier run under the same laws and load, is compared instead of a new one.
+vLLM's table states them for the conversation and the unequal streams.
 
 ### `mvp_compare.sh vllm|sglang pd [tp1|tp2|dp2|dp1dp2]`
 
@@ -410,9 +410,9 @@ which `python -m compass.engines.sglang.operators` writes on that card, with the
 - `tokenizer` is `vllm_laws.sh`'s, on the tokenizer calls SGLang makes: an encode, one in pieces
   for a prompt over 10,000 tokens, and the decode of a batch's new tokens;
 - `compare` runs `mvp_compare.sh sglang tp1` under them into `OUT/compare`: the conversation, then
-  closed loops of 1, 8 and 32 streams of 1,000 new prompt tokens and 64 to 192 output tokens, and
-  `mvp.sh`'s unequal streams. It prints the card's and the host's state while they ran, from
-  `OUT/card.json` and `OUT/host.jsonl`.
+  closed loops of 1, 8 and 32 streams of 1,000 new prompt tokens and 64 to 192 output tokens. It
+  prints the card's and the host's state while they ran, from `OUT/card.json` and `OUT/host.jsonl`.
+  `mvp.sh`'s unequal streams come last.
   On both sides a loop's first request leaves 10 ms before the rest: at an equal start, a race on
   the real host decides whether the first prompt batch takes one request or two, and where it
   took two, at 8 streams, the simulated TTFT p90 was 152% and 158% over. `loops.log` states each
@@ -436,8 +436,7 @@ are of card `0001:82:00.0`, PTL disabled. The largest errors of each three:
 | 32 streams | -1.4%, -1.4% | -1.2%, -1.4% | +1.5%, +1.6% |
 | 16 unequal streams, 256 requests | not run, +1.1% | not run, +1.0% | not run, +0.3% |
 
-- **The unequal streams'** steps are as uneven as vLLM's above. They are not split by kind, so errors that
-  offset each other would not show.
+- **The unequal streams'** steps, as uneven as vLLM's, are not split by kind: offsetting errors would not show.
 - **Cache pages:** the pool holds 914,493, one a token. A serve has taken about 0.92 million by the end of
   the conversation and 1.8 million by its own, so every loop runs on pages used before, whose order no
   column holds. No row above shows it.
