@@ -702,9 +702,20 @@ def request_sampling_params(
 ) -> SamplingParams:
     """The SamplingParams the completions and chat routes admit `request` with: its
     sampling fields, with the request model's defaults, and its effective n.
-    `chat_fields` are the ones only the chat route sets."""
+    `chat_fields` are the ones only the chat route sets. A temperature, top_k or
+    top_p the request leaves out comes from the model's generation_config, as on
+    the Anthropic route."""
+    model_defaults = getattr(_get_engine_config(), "generation_config", None)
+
+    def sampled(name: str, default):
+        value = getattr(request, name) if name in request.model_fields_set else None
+        if value is None:
+            value = getattr(model_defaults, name, None)
+        return default if value is None else value
+
+    temperature = sampled("temperature", DEFAULT_TEMPERATURE)
     return _build_sampling_params(
-        temperature=request.temperature,
+        temperature=temperature,
         # 0 (only /beta/completions takes it) is answered without the engine.
         max_tokens=max(request.get_max_tokens(), 1),
         max_tokens_is_default=not any(
@@ -713,9 +724,9 @@ def request_sampling_params(
         ),
         stop_strings=request.stop,
         ignore_eos=request.ignore_eos,
-        top_k=request.top_k,
-        top_p=request.top_p,
-        n=_coerce_n(request.n, request.temperature),
+        top_k=sampled("top_k", DEFAULT_TOP_K),
+        top_p=sampled("top_p", DEFAULT_TOP_P),
+        n=_coerce_n(request.n, temperature),
         **chat_fields,
     )
 
