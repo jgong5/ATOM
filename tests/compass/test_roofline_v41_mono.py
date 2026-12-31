@@ -76,6 +76,9 @@ DEPLOYED["sampled"] = (8, "gfx950", *DSPARK)  # its block draws from its q
 DEPLOYED["fp4 sampled"] = (*DEPLOYED["fp4"], *DSPARK)  # hi serves it unsampled
 DEPLOYED["hi"] = DEPLOYED["hi off"] = (*DEPLOYED["tp8"], *DEPLOYED["fp4"][2:])
 DEPLOYED["hi 256 experts"] = DEPLOYED["hi"]
+# RapidServe's prefill side arms no ratio rule.
+DEPLOYED["sampled rapidserve"] = (*DEPLOYED["sampled"], "--enable-rapidserve")
+DEPLOYED["hi sampled rapidserve"] = (*DEPLOYED["hi"], "--enable-rapidserve")
 DEPLOYED["hi tp2"] = (2, *DEPLOYED["hi"][1:])
 DEPLOYED["dp8 fp4 draft"] = (*DEPLOYED["dp8 fp4"], *DSPARK)
 DEPLOYED["dp8 fp4 256 experts"] = DEPLOYED["dp8 fp4"]
@@ -514,6 +517,7 @@ def _drafts(name: str) -> list:
         ("fp8 draft", 1, None, None, None),
         ("sampled", 8, "mono_layer", "mono_layer", None),
         ("fp4 sampled", 8, "mono_layer", "mono_layer", None),
+        ("sampled rapidserve", 8, "mono_layer", "mono_layer", "mono_head"),
         ("unfused", 8, "mono_layer", "mono_layer", None),
         ("refused", 1, None, None, None),
     ],
@@ -698,6 +702,7 @@ def test_only_a_draft_pass_mono_serves_moves():
 
 def test_the_hi_path_launches_a_verify_once_a_layer_and_a_draft_once_a_stage():
     walked = _walks("hi")[0]
+    assert _walks("hi sampled rapidserve")[0] == walked
     for requests in 1, 5, 8:
         step = _step(*[(6, 1024, True)] * requests)
         ran = _held(StepRooflineBackend(_machine(), walked), step, 6 * requests)
