@@ -554,6 +554,7 @@ def test_split_finds_the_card_idle_only_where_the_worker_did(
         line = {"step": i, "now": launched, "arrived": ends, "handed": ends}
         line |= {"launched": launched, "launch_end": launched + 5e-4}
         line |= {"elapsed_s": 1e-3 - 2e-5, "exposed": exposed}  # 20 us are missed
+        line |= {"kind": "free", "graph_s": 1e-4, "graph_rows": 4 if i else None}
         lines.append(line)
     for file in out.glob("*-dp0*.jsonl"):
         head, first = file.read_text().splitlines()[:2]
@@ -564,7 +565,8 @@ def test_split_finds_the_card_idle_only_where_the_worker_did(
     for last, step in pairwise(steps):
         end = last["started"] + last["elapsed_s"]  # what no launch says is late
         end = end if step["step"] == 3 else last["arrived"]
-        want = end, end, (end - last["started"], last.get("W_graph", 0.0))
+        wait = 0 if last["graph_rows"] else last["W_graph"]
+        want = end, end, (end - last["started"], wait)
         assert (step["before"], last["end"], last["took"]) == want
 
 
