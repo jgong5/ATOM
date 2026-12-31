@@ -389,10 +389,13 @@ SGLang renders the template once as it starts, so no request pays the 19 ms of i
 `sglang_image` is the digest of the image the simulated serve runs in. The server compares
 it, and the rest of the start, with each law's key (`laws.key`, `laws.host_key`), and
 refuses the run naming each field that differs. The host law's key states the schedule, so
-each schedule needs its own recording. The host CPU is the host law's own and refuses
-nothing. Refused too: laws at a TP or DP width over 1 or on a server of a prefill-decode
-pair, one law without the other, `step_roofline: true` beside them, laws with no
-`sglang_image`, and laws of two nodes or of none.
+each schedule needs its own recording. Without overlap a graph's step starts on an idle
+card and gives no `D`: name that recording first and one of the same server with overlap
+after it. `fit` takes `D` from both, and the host law and `http_intake` from the first's
+schedule. The host CPU is the host law's own and refuses nothing. Refused too: laws at a
+TP or DP width over 1 or on a server of a prefill-decode pair, one law without the
+other, `step_roofline: true` beside them, laws with no `sglang_image`, and laws of two
+nodes or of none.
 
 By these laws a run is still off by the following, of Qwen3-8B on one MI308X:
 

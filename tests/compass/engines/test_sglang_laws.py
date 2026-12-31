@@ -5,6 +5,7 @@
 the fit of both from a record, and the start of a server that prices by them."""
 
 import json
+import re
 import sys
 from types import SimpleNamespace as NS
 
@@ -137,11 +138,11 @@ def _resolved(overlap=True):
     return view
 
 
-def _keys():
-    """Both laws' keys, as the recorder of an overlap start writes them."""
+def _keys(overlap=True):
+    """Both laws' keys, as the recorder of an overlap start or another writes them."""
     envs = sys.modules["sglang.srt.environ"].envs
     return {
-        kind.value: key(server_args(), _resolved(), envs, IMAGE)
+        kind.value: key(server_args(), _resolved(overlap), envs, IMAGE)
         | keyed_platform(kind, machine_platform(SPEC))
         for kind, key in (
             (Kind.STEP_LINEAR_LAW, laws.key),
@@ -150,12 +151,17 @@ def _keys():
     }
 
 
-def _record(out):
-    """A record of the normal schedule, in the directory `out`: a prompt step, a
-    decode in the graph of 4 rows, one past it and an idle pass, in turn, whose times
-    are those of `HOST` and `_seconds`. The free ones start on an idle card."""
+#: A step's host seconds over those of `HOST`, by whether the overlap schedule ran it.
+PACE = {True: 1, False: 2}
+
+
+def _record(out, overlap=True):
+    """A record in the directory `out`: a prompt step, a decode in the graph of 4 rows,
+    one past it and an idle pass, in turn, whose times are those of `HOST`, at its
+    `PACE`, and `_seconds`. The free ones start on an idle card, and so does each graph
+    of the normal schedule."""
     rng, now = np.random.default_rng(1), 100.0
-    head = {"keys": _keys(), "settings": {}, "hold_s": 0.1, "allowed": {}}
+    head = {"keys": _keys(overlap), "settings": {}, "hold_s": 0.1, "allowed": {}}
     engine, worker = [{}], [head]
     for i in range(320):
         name = laws.KINDS[i % 4]
@@ -169,10 +175,13 @@ def _record(out):
         view = _view(name, chunks) if chunks else NS(requests=())
         device = _seconds(view, k=1) if chunks else 0
         host = {
-            s: float(np.dot(c, (1, tokens, len(chunks)))) for s, c in HOST[name].items()
+            s: float(PACE[overlap] * np.dot(c, (1, tokens, len(chunks))))
+            for s, c in HOST[name].items()
         }
         kind = KINDS[i // 4 % 4] if chunks else "idle"
-        first = host.get("W_graph", 0) if kind == "free" else 0
+        graph = name == "graph_decode"
+        idle = kind == "free" or graph and not overlap
+        first = host.get("W_graph", 0) if idle else 0
         launched = now + host["E"]
         returned = launched + host.get("W_launch", 0)
         arrived = max(launched + first + device, returned)
@@ -183,7 +192,8 @@ def _record(out):
         engine.append(line | ({"graph_rows": view.graph_rows} if chunks else {}))
         line = {"step": i, "kind": kind}
         line |= {"tokens": tokens, "launched": launched, "launch_end": returned}
-        line |= {"elapsed_s": first + device, "exposed": bool(first)}
+        elapsed = arrived - launched - (0 if graph else first) if idle else device
+        line |= {"elapsed_s": elapsed, "exposed": bool(first)}
         line |= {"graph_s": first or 9}  # 9: behind a running step
         worker.append(line | dict.fromkeys(("read_s", "blocked_s", "evicted_s"), 0))
         now = handed
@@ -228,17 +238,20 @@ def _stamps(bursts):
 
 @pytest.fixture
 def fitted(sgl, tmp_path):  # noqa: F811
-    """The laws fitted on a record and the operators timed at its start but for
-    `moved`, the record's API server stamped on `bursts`, as a run file states them."""
+    """The laws fitted on a record of each of `overlaps` and the operators timed at
+    their start but for `moved`, the last one's API server stamped on `bursts`, as a
+    run file states them."""
 
-    def fitted(bursts=(), **moved):
-        _record(tmp_path / "record")
+    def fitted(bursts=(), overlaps=(True,), **moved):
+        records = [tmp_path / f"record{i or ''}" for i in range(len(overlaps))]
+        for record, overlap in zip(records, overlaps):
+            _record(record, overlap)
         if bursts:
-            (tmp_path / "record" / INTAKE_RECORD).write_text(_stamps(bursts))
+            (records[-1] / INTAKE_RECORD).write_text(_stamps(bursts))
         key = _keys()[Kind.STEP_LINEAR_LAW.value] | moved
         told = {"key": key, "node": NODE, "operators": OPERATORS}
         (tmp_path / "operators.json").write_text(json.dumps(told))
-        argv = [str(tmp_path / "record"), "--out", str(tmp_path / "laws")]
+        argv = [*map(str, records), "--out", str(tmp_path / "laws")]
         fit.main([*argv, "--operators", str(tmp_path / "operators.json")])
         return {
             name: json.loads((tmp_path / f"laws/{name}.json").read_text())
@@ -406,3 +419,44 @@ def test_a_start_the_laws_are_not_of_is_refused_by_name(
 def test_the_normal_schedule_refuses_an_overlap_serves_host_law(fitted, start):
     with pytest.raises(ValueError, match="host.key is .*: disable_overlap_schedule F"):
         start(fitted(), ALONE, overlap=False)
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_records_of_both_schedules_give_the_host_law_of_the_first_ones(
+    fitted, start, capsys, first
+):
+    run = fitted(bursts=[1] * 24 + [8, 32], overlaps=[first, not first])
+    assert run["step_linear"]["prefill"]["coefficients"] == pytest.approx(PREFILL)
+    for name, segments in HOST.items():
+        known = {s: PACE[first] * np.dot(c, (1, 9, 9)) for s, c in segments.items()}
+        given = serve_laws.seconds(run["host"]["laws"], name, 9, 9)
+        assert given == pytest.approx(known)
+    assert "http_intake" not in run["host"]  # the other schedule's record holds stamps
+    lines = capsys.readouterr().out.splitlines()[-4:-1]
+    checked = [line.split(" | ") for line in lines if " | 0 | 0 | " not in line]
+    assert first or len(checked) == 3  # each kind of step the device runs
+    assert {float(ms) for _, _, _, _, *less in checked for ms in less} == {0}
+    start(run, ALONE, overlap=first)
+    with pytest.raises(ValueError, match="host.key is .*: disable_overlap_schedule"):
+        start(run, ALONE, overlap=not first)
+
+
+def test_a_normal_schedules_record_alone_asks_for_an_overlap_one(fitted, capsys):
+    with pytest.raises(SystemExit):
+        fitted(overlaps=[False])
+    why = "no graph's step gives its device_s, .* add an overlap record"
+    assert re.search(why, capsys.readouterr().err)
+
+
+@pytest.mark.parametrize("field", ["dtype", "host_cpu"])  # of both keys, of the host's
+def test_records_of_both_schedules_that_differ_in_more_are_refused(
+    sgl, tmp_path, field  # noqa: F811
+):
+    records = [tmp_path / "normal", tmp_path / "overlap"]
+    for record in records:
+        _record(record, overlap=record.name == "overlap")
+    worker = records[1] / "worker-dp0-0.jsonl"
+    text = worker.read_text().replace(f'"{field}": "', f'"{field}": "not ')
+    worker.write_text(text)
+    with pytest.raises(ValueError, match=f"keys differ in {field}, so no one law"):
+        fit.main([*map(str, records), "--out", str(tmp_path / "laws"), "--operators=o"])
