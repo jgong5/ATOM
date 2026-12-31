@@ -418,6 +418,7 @@ By these laws a run is still off by the following, of Qwen3-8B on one MI308X:
 |---|---|
 | A prompt's launch waits for the step before (#6144, above) | The earlier result is early by 11 to 12 ms after a decode and 39 to 40 after a prompt. A short prompt behind a cached prefix ends early too, by the same wait: also where its launch sets its end |
 | An idle server's prompt step, beyond the 1.1 ms its `W_graph` states | 0.5 to 1.6 ms early, cause not isolated |
+| A prompt step of 5 to 16 tokens on an idle card ([#6890](https://github.com/jgong5/ATOM/issues/6890)) | [2.1 to 2.6 ms early](https://github.com/jgong5/ATOM/issues/6890#issuecomment-8251305215): aiter has a tuned kernel for this model's qkv product at 8 and 16 rows alone, and checks and converts its arguments again at each of the 36 calls |
 | Scattered KV pages ([#6228](https://github.com/jgong5/ATOM/issues/6228)) | Cheap: 46 ms of a 10,137-token prompt's 1,276 |
 | The step law's columns say how uneven a batch is, not which kernel ran, [read on three serves of decodes and one of prompts](https://github.com/jgong5/ATOM/issues/6481) | Decode steps 3.1% at p90, prompt steps 41.4% at p90 held out, the slowest tenth of them 7.5% and those whose requests all have one new token 48.6% |
 | Another card of the same model ([#6171](https://github.com/jgong5/ATOM/issues/6171)) | Decode attention timed alone differed by 3 to 5% between two cards |
