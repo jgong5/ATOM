@@ -42,9 +42,11 @@ LEFT = (
 
 @pytest.fixture
 def walked(stubbed, monkeypatch):  # noqa: F811
-    """The stand-in walk of each build, its calls recorded, its modules
-    classified unless a test adds one; every child in this process."""
-    held = SimpleNamespace(calls=[], modules=[Module("gemm at a", "gemm")])
+    """The stand-in walk of each build, its calls recorded, its module
+    priced on the suite's platform, here with a kernel floor, and each a test
+    adds beside it; every child in this process."""
+    monkeypatch.setitem(DOCUMENT["device"], "kernel_floor_s", 1.5e-6)
+    held = SimpleNamespace(calls=[], modules=[Module("gemm at a", "gemm", (8, 8))])
 
     def walk(atom_args, arch, stage=0):
         held.calls.append(atom_args)

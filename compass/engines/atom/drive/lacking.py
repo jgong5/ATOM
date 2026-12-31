@@ -61,7 +61,8 @@ Printed apart, outside the exit status: the gaps `--coverage`'s check counts;
 an op graph's absent price list, which prices every leaf by its analytical
 law, unless `--coverage` asks for its check, which then refuses; and the
 modules the step roofline leaves unclassified on the model built on the meta
-device, each pipeline stage's, when it prices every step, as
+device, each pipeline stage's, or else each reason it refuses their steps for
+on this platform, when it prices every step, as
 ``--step-roofline`` alone, or the steps the backend refuses; and why the
 prefill token-graph buckets cannot be worked out, so no law is held to them.
 """
@@ -360,7 +361,7 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
         if found := met("coverage input", made, drive_run.check, *given):
             apart.append(_coverage(found))
     if args.step_roofline or STEP_GRID in flags:
-        apart += _unclassified(atom_args, arch)
+        apart += _unclassified(atom_args, machine)
     return lacks, apart
 
 
@@ -844,24 +845,40 @@ def _coverage(report: dict) -> str:
     )
 
 
-def _unclassified(atom_args, arch: str) -> list[str]:
+def _unclassified(atom_args, machine) -> list[str]:
     """The line naming each module the step roofline leaves unclassified on the
-    model ATOM's arguments build on the meta device of `arch`, each pipeline
-    stage's, which refuses every step it is asked for; none when it classifies
-    all. Above one stage, a module is named with the stage it sits in. Each
-    build declares a device process-wide, so it runs in a process of its own."""
+    model ATOM's arguments build on the meta device of `machine`'s arch, each
+    pipeline stage's, which refuses every step it is asked for; else that of each
+    reason it refuses their least prefill or decode for, a P/D side's own. Above
+    one stage, a module is named with the stage it sits in. Each build declares a
+    device process-wide, so it runs in a process of its own."""
     from compass.cost.node import _child
+    from compass.cost.resolver import CostRefused
+    from compass.cost.shape import BatchView, RequestShape
     from compass.cost.work import UNCLASSIFIED
     from compass.engines.atom.run.modules import walked
+    from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
-    names, stages = [], runfile._engine_args(atom_args).pipeline_parallel_size
+    engine, side = runfile._engine_args(atom_args), runfile.pd_side(atom_args)
+    n = 1 + (engine.num_speculative_tokens if engine.method else 0)  # a verify's
+    steps = {"P": RequestShape(1, 1, False), "D": RequestShape(n, n + 1, True)}
+    # A data-parallel group's MoE is refused without these; one rank ignores them.
+    gathers = {"moe_routed_rows": 1, "draft_moe_routed_rows": 1, "draft_group_bs": 1}
+    names, reasons, stages = [], {}, engine.pipeline_parallel_size
     for stage in range(stages):
         on = f" on pipeline stage {stage}" if stages > 1 else ""
-        modules = _child(walked, atom_args, arch, stage)
+        modules = _child(walked, atom_args, machine.value("device.arch"), stage)
         names += [m.name + on for m in modules if m.kind == UNCLASSIFIED]
+        backend = StepRooflineBackend(machine, modules, rectangular=True)
+        for step in [steps[side]] if side else steps.values():
+            try:
+                backend.price(BatchView((step,), produces_output=True, **gathers))
+            except CostRefused as refused:
+                reasons |= dict.fromkeys(r.reason for r in refused.declined)
     if names:
         return [
             "the step roofline refuses each step it is asked for, leaving these "
             "modules unclassified: " + ", ".join(names)
         ]
-    return []
+    said = "the step roofline refuses steps it is asked for: "
+    return [said + "; ".join(reasons)] if reasons else []

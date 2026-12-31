@@ -63,6 +63,8 @@ print(json.dumps([dataclasses.asdict(m) for m in walked]))
 def built(tmp_path_factory):
     """By build, TP8 or DP attention over 8 ranks, the walk's modules."""
     root = tmp_path_factory.mktemp("v4_dspark")
+    # Its draft cannot sample, so the ratio rule asked for stays off.
+    flags = {"ATOM_MONO_ENABLE": "0", "ATOM_SPEC_LOSSLESS_SAMPLING": "1"}
 
     def build(dpa, kv):
         home = root / f"{kv}-{dpa}"
@@ -76,7 +78,7 @@ def built(tmp_path_factory):
             check=False,
             timeout=900,
             cwd=TREE,
-            env={**os.environ, "PYTHONPATH": str(TREE), "ATOM_MONO_ENABLE": "0"},
+            env={**os.environ, "PYTHONPATH": str(TREE), **flags},
         )
         assert done.returncode == 0, done.stderr[-4000:]
         return [

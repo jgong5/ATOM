@@ -367,6 +367,10 @@ class BatchView:
     requests' tokens for each of `running_bs`: a peer's verify is longer, its own
     differ, or a token graph packs them. None else, or when the caller did not say.
     The step roofline alone reads it.
+    `draft_blocks` is the fewest blocks a block drafter drafts in a group whose every
+    rank decodes: one a request here, and on each peer its scheduled tokens over the
+    group's longest query, rounded up. None else, or when the caller did not say. The
+    step roofline alone reads it.
     `checkpoint_offsets` is, for each midstep checkpoint the forward writes outside
     its request's live state slot, that request's index in `requests` and its tokens
     the forward runs before it; ``()`` with none or when the caller did not say. The
@@ -375,7 +379,8 @@ class BatchView:
     the records its rows read back, and the rows that store their state; None on any
     other step or when the caller did not say. The step roofline alone reads it.
     `samples` says a request of the step draws its token at a temperature or asks for
-    its logprobs; False when the caller did not say. The step roofline alone reads it.
+    its logprobs, and `draws` the first alone; False when the caller did not say. The
+    step roofline alone reads them.
 
     What this does not do is make the collapsed form unreachable: one row is
     a legal batch, and a one-row batch is `tokens x history` by construction.
@@ -414,7 +419,9 @@ class BatchView:
     checkpoint_offsets: tuple[tuple[int, int], ...] = ()
     replayssm: tuple[int, int] | None = None
     samples: bool = False
+    draws: bool = False
     decode_tokens: int | None = None
+    draft_blocks: int | None = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)

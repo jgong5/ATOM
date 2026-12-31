@@ -187,10 +187,8 @@ class Worker(WorkerBase):
             or cc.use_inductor_graph_partition
             or KV_READERS.isdisjoint(cc.splitting_ops)
         )
-        # And only it lowers vLLM's norm and rotary ops to ones Inductor fuses into.
-        calls = whole and cc.mode != CompilationMode.VLLM_COMPILE
         once = compiler == "inductor" and not stock
-        modules = walk.walk(self.model, whole, calls, once)
+        modules = walk.walk(self.model, whole, once)
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
             raise ValueError(
@@ -238,6 +236,16 @@ class Worker(WorkerBase):
                 "know the kernels it runs; give the backend inductor, vLLM's default, "
                 "or eager"
             )
+        if whole and cc.mode in (1, 2):
+            # Inductor gets what a norm or a rope calls, by default code it fuses.
+            ops = vars(self.vllm_config.kernel_config.ir_op_priority)
+            if cc.ir_enable_torch_wrap or any(p[0] != "native" for p in ops.values()):
+                raise ValueError(
+                    f"compile mode {int(cc.mode)} with ir_enable_torch_wrap "
+                    f"{cc.ir_enable_torch_wrap} and ir_op_priority {ops}: the vLLM "
+                    "worker prices the norms and ropes Inductor fuses there, so leave "
+                    "both at vLLM's default"
+                )
         deployment = Deployment(
             machine=self.machine,
             modules=modules,

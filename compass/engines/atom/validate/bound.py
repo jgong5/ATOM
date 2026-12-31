@@ -17,7 +17,7 @@ trace ops` published in S for the spec's arch; both price the rows a replayed
 graph pads to, and the op level a target and drafter at the widths and rows a
 line states they ran at (`target_bs`, `draft_bs`, `draft_moe_rows`,
 `draft_rows`), and the step level the rows it states a decode pads to
-(`decode_tokens`), the records a ReplaySSM decode read back and
+(`decode_tokens`), the blocks its group drafts (`draft_blocks`), the records a ReplaySSM decode read back and
 the states it stored (`replayssm`).
 Each price is compared with the step's device busy time,
 `d_busy_ns`, or on an MTP record the target's, `d_target_ns`, plus on a step
@@ -189,6 +189,7 @@ def steps(record, tbo=False, mtp=False):
                 draft_rows=s.get("draft_rows"),
                 target_bs=s.get("target_bs"),
                 decode_tokens=s.get("decode_tokens"),
+                draft_blocks=s.get("draft_blocks"),
                 produces_output=s["produces_output"],
                 micro_batch_tokens=split,
                 moe_tokens=tokens if dp else None,

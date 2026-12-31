@@ -35,6 +35,7 @@ from compass.engines.atom.validate import bound
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.op.capture import population_shapes
 from compass.pricing.op.op_graph import LISTED, OpGraphBackend
+from compass.pricing.roofline.step_roofline import _drafter_group
 from compass.tools.validate.cost import cost_accuracy
 
 #: A rank's lookup in the whole table it holds, a draft's -1 sentinel masked.
@@ -924,3 +925,28 @@ def test_a_decode_atom_pads_past_its_requests_queries_states_its_rows(
         assert line.get("decode_tokens") == ran
         record = padded_record(tmp_path, [line] * 2)
         assert {v.decode_tokens for _, v, _ in bound.steps(record)} == {ran}
+
+
+@pytest.mark.parametrize(
+    "rows,peers,q,blocks",
+    [
+        ([SIX], [(1, 5, False)] * 7, 6, 8),
+        ([FIVE], [(1, 6, False)] + [(1, 5, False)] * 6, 6, 8),
+        ([TWO] * 3, [(3, 6, False)] * 7, 2, 24),  # one length, so all of them
+        ([SIX] * 2, [(0, 0, False)] * 7, 6, 2),  # idle peers draft nothing
+        # A verify of 2 on each of 8 requests beside seven ranks of 22 tokens, which
+        # may be four verifies, though a 6 and eight of 2 are nine.
+        ([TWO] * 8, [(9, 22, False)] * 7, 6, 8 + 7 * 4),
+        ([SIX] + [TWO] * 8, [(8, 16, False)] + [(9, 22, False)] * 6, 6, 9 + 3 + 6 * 4),
+        ([SIX], [(1, 60, True)] * 7, 6, None),
+    ],
+)
+def test_a_group_drafts_at_least_each_ranks_tokens_over_its_longest_query(
+    monkeypatch, tmp_path, rows, peers, q, blocks
+):
+    view = settled(monkeypatch, rows, peers, True, drafts=5, q=q)
+    line = recorded(monkeypatch, tmp_path / "recorded", view, rows)
+    record = padded_record(tmp_path, [line] * 2)
+    assert {v.draft_blocks for _, v, _ in bound.steps(record)} == {blocks}
+    routed = _drafter_group(view, view.requests, 8, 5).moe_tokens
+    assert routed == (blocks and 5 * blocks)

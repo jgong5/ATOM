@@ -205,9 +205,12 @@ def test_a_step_samples_where_a_request_has_a_temperature_or_asks_for_logprobs(t
         (greedy, False, False),
         *((row, False, True) for row in np.eye(len(greedy))),  # on each row alone
         (greedy, True, True),
+        (greedy + 1, True, True),
     ):
         batch.temperatures, batch.any_logprobs = temperatures, logprobs
-        assert view(batch, runner()).samples is samples
+        v = view(batch, runner())
+        assert v.samples is samples
+        assert v.draws is bool(temperatures.any())
     del batch.temperatures, batch.any_logprobs  # as `overrides._designed` builds one
     assert not view(batch, runner()).samples
 

@@ -436,7 +436,9 @@ def walk(
                 past = m.kernels - 1
                 m = dataclasses.replace(m, kernels=1, launches=(0, past, past))
             elif native and (m.kind, m.kernels) == ("rotary", 1):
-                m = dataclasses.replace(m, kernels=5 + 2 * qwen3)
+                own = dataclasses.replace(m, kernels=5 + 2 * qwen3)
+                kernels = own.kernels - _spared(tree.get_submodule(m.name))
+                m = dataclasses.replace(own, kernels=kernels, other=own)
         if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
         if m.kind == "attention":  # its kernels cast Q to the cache's format
