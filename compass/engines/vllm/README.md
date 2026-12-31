@@ -385,7 +385,7 @@ once, and the token ids `LogprobsProcessor` decodes for a request that asks for
 
 ## Request intake
 
-    host: {..., http_intake: {fixed_s: 1.0e-3, per_byte_s: 2.0e-8, idle_s: 2.0e-3, bytes: [900, 970000]}}
+    host: {..., http_intake: {fixed_s: 1.0e-3, per_byte_s: 2.0e-8, idle_s: 1.1e-3, bytes: [820, 970000]}}
 
 `http_intake` is the API server's seconds to take in a completion or chat request, from the call of
 its app to its send to the engine core: `idle_s` and `per_byte_s` a byte of its body, or `fixed_s` in
@@ -394,9 +394,10 @@ after another, and of those sent at once the shortest first. A `host` entry with
 nothing for it, and a run warns of that. A body outside `bytes` is charged by the same line, with a
 warning.
 
-`vllm_laws.sh tokenizer` times it on vLLM's own API server and states it. It is the CPU time of the
-server's event loop for completions of token IDs. It leaves out the renderer's pool jobs, whose
-encodes the `tokenizer` term prices. A text or a chat body of as many bytes takes about as long.
+`vllm_laws.sh tokenizer` times it on vLLM's own API server, with a stand-in for its engine core, and
+states it. It is the CPU time of the server's event loop for completions of token IDs, sent alone
+and in bursts. It leaves out the renderer's pool jobs, whose encodes the `tokenizer` term prices. A
+text or a chat body of as many bytes takes about as long.
 
 ## Memory readings
 

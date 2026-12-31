@@ -327,9 +327,9 @@ named alone reads the earlier ones' there:
   and a streamed answer's detokenization per token. Each call is alone, an encode or a whole
   decode on vLLM's own pool of tokenizer copies, on the text aiperf makes cc-traces' prompts
   of, for another text's tokens take another time each. It prints the term's error at each
-  length from 500 to 216,000 tokens. It then states `http_intake`, what vLLM's API server takes to
-  take a request in, from completions of token IDs sent to one with a stand-in for its engine core,
-  alone and in bursts. Run it again after `fit`, which writes `OUT/laws` anew;
+  length from 500 to 216,000 tokens. It then states
+  [`http_intake`](../../../compass/engines/vllm/README.md#request-intake). Run it
+  again after `fit`, which writes `OUT/laws` anew;
 - `compare` runs `mvp_compare.sh vllm` at the layout under them into `OUT/compare`, and samples the
   card beside its real serve into `OUT/card.json`, and the host into `OUT/host.jsonl`;
 - `split` divides the seconds between the two sides, over the turns both finished, into time
