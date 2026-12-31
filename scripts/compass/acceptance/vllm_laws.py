@@ -345,7 +345,7 @@ def state_term(path: Path, entry: dict, tok, calls: dict, others: dict) -> None:
     term |= others
     json_file.write_json(entry | {"tokenizer": term}, path)
     print(json.dumps(term))
-    rows = serve_record._lines(path.parent.with_name("tokenizer_host.jsonl"))
+    rows = serve_record._lines(path.with_name("tokenizer_host.jsonl"))
     print(f"the host beside them: {json.dumps(serve_record.host_state(rows))}")
 
 
@@ -367,7 +367,7 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     # As vLLM's renderer calls it: copies of the tokenizer, on a pool of threads.
     hf.maybe_make_thread_pool(tok, DEFAULT_RENDERER_NUM_WORKERS + 1)
     pool = ThreadPoolExecutor(DEFAULT_RENDERER_NUM_WORKERS)
-    beside = path.parent.with_name("tokenizer_host.jsonl")
+    beside = path.with_name("tokenizer_host.jsonl")
     serve_record.watch_host(beside, pool.submit(get_native_id).result())
 
     def timed(call, given):

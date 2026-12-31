@@ -321,12 +321,9 @@ named alone reads the earlier ones' there:
   (`compass/engines/vllm/README.md`), warms it as `mvp_compare.sh` does, and sends the load
   at the head of `vllm_laws.py`: sessions of two turns at each concurrency, single
   completions, batches of long and short contexts, and prompts under 512 tokens beside 8 to
-  15 requests that decode. It does so once for each seed of `SEEDS` (`6588 7588`). But for
-  `tp1` an answer is a third as long. At `dp2` each rank gets a load of its own, with its number
-  added to the seed. A pair's requests are of one prompt each, and none decodes beside a prompt;
+  15 requests that decode. It does so once for each seed of `SEEDS` (`6588 7588`);
 - `operators` times a layer's matrix products at each row count, and a decode step's, alone
-  on the first card, in 65 minutes: at `tp2` a rank's half of them, and for a pair on each side's
-  card, to 1024 rows on decode's;
+  on the first card, or on each side's for a pair, in 65 minutes;
 - `fit` fits both laws once on all the recordings into `OUT/laws`, and prints their held-out
   errors and the check of a step's elapsed time;
 - `tokenizer` times the model's tokenizer on this host's CPUs and states it as the `tokenizer`

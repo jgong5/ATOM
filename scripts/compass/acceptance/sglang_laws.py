@@ -116,7 +116,9 @@ def loops(address: str, model: str, seed: str, out: str, engine: str) -> None:
 
         me, run = LpId("traffic"), runfile.spec()
         table, _ = engines.topology(run)
-        [asked], [answered] = table.channels_from(me), table.channels_into(me)
+        [asked] = table.channels_from(me)
+        # A pair's prefill server refuses a request on a channel of its own, `answer`.
+        into = {c.name.rpartition(":")[2]: c.name for c in table.channels_into(me)}
         endpoint = run["clock_endpoint"]
         clock = LPRuntime(me, table, clock_transport.connect(me, endpoint))
 
@@ -159,9 +161,11 @@ def loops(address: str, model: str, seed: str, out: str, engine: str) -> None:
         if not run:
             return [taken()]
         clock.next_event(math.inf)
-        released, got = clock.released[answered.name], []
+        while clock.released.get(into.get("answer")):
+            heapq.heappush(early, taken())  # until the refusal, which it raises
+        released, got = clock.released[into["stream"]], []
         while released:
-            while early and early[0][0] in released:
+            while early and early[0][0] == min(released, default=None):
                 got.append(heapq.heappop(early))
                 released.discard(got[-1][0])
             if released:

@@ -34,9 +34,8 @@ from compass.cost.records import _file_digest
 
 #: The most requests a step of vLLM holds, unless told otherwise.
 DECODE_ROWS = 1024
-#: The model whose layer's products `serve_record.products` launches, and its KV
-#: cache's block.
-MODEL, BLOCK = "Qwen3ForCausalLM", 16
+#: The model whose layer's products `serve_record.products` launches.
+MODEL = "Qwen3ForCausalLM"
 #: What of the config a TP rank holds a part of.
 SPLIT = (
     "num_attention_heads",
@@ -79,7 +78,6 @@ def main(argv=None) -> None:
         "model": _file_digest(args.model, "config.json"),
         "dtype": str(torch.bfloat16),
         "kv_cache_dtype": "auto",
-        "block_size": BLOCK,
         "tensor_parallel_size": args.tp,
     }
     read, reads = serve_record.reader(), READS[0]

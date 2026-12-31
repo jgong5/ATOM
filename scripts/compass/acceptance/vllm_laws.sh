@@ -23,9 +23,9 @@
 # GPUS, the layout's cards, as HIP_VISIBLE_DEVICES, which no other process may use from the
 # first stage to the last, for pd the prefill server's first; and OUT, which a later stage reads
 # the earlier ones' results from: record-<seed>, operators, laws (mvp_compare.sh's LAWS), each
-# with a prefill and a decode under pd, compare (its OUT), card.json,
-# host.jsonl, tokenizer_host.jsonl and each stage's log. The recorded serve, the operators
-# and the fit run in <MVP_CONTAINER>_rec, made by mvp_env.sh when absent, with OUT mounted;
+# with a prefill and a decode under pd, compare (its OUT), card.json, host.jsonl and each
+# stage's log. The recorded serve, the operators and the fit run in <MVP_CONTAINER>_rec,
+# made by mvp_env.sh when absent, with OUT mounted;
 # mvp_compare.sh takes compass out of the container of its real serve, which mounts OUT too.
 # Prints VLLM_LAWS_RC=<rc> and exits with <rc>, mvp_compare.sh's 3 past its bar.
 set -euo pipefail
