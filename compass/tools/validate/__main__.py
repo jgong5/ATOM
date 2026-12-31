@@ -356,6 +356,7 @@ def _grid(sim: Path, run: dict, summary: dict):
         machine=machine,
         modules=modules,
         padded=run_file.get("padding") != "none",
+        rectangular=True,
         grid_digest=digests[0],
     )
     return build_backend({STEP_GRID: run_file[STEP_GRID]}, deployment)

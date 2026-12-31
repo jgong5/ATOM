@@ -135,6 +135,16 @@ PINNED = {
     "aiperf.dataset.dataset_manager:DatasetManager._run_mmap_paths": "ac4d3b5a8926ad45851193b02073dfee7a24c1aafc16e3a3048c401fea7cdb4e",
     "aiperf.workers.worker:Worker._process_credit_with_session": "9d593d3d154100e44414af629c813265f50a38eabb7cbecc392d7cc34c00387d",
     "aiperf.workers.worker:Worker._handle_terminal_disposition": "22213cb528263a8fd9dfb242ea690ed25c1eda9ed9113b67b2db00735b0acac5",
+    # The start model's connect_waits: a worker's one HTTP client and its pool,
+    # how that hands a connection out, and how the worker's loop takes the
+    # credits waiting, a task each.
+    "aiperf.transports.aiohttp_transport:AioHttpTransport._init_aiohttp_client": "fbd149fd70f8971589b6cabbf43db554c70d3f13559cf510b3dc97b8286742df",
+    "aiperf.transports.aiohttp_client:AioHttpClient.__init__": "0f9c9ee8f81508a45fbca1bfd8caf6caf10778c0809bfcde60191c295609fa84",
+    "aiperf.transports.aiohttp_client:create_tcp_connector": "f6cfe18b2b0dda8ebdb9fe641feb068f3a745a9bc1271201e231f831bbd0c7f3",
+    "aiperf.transports.http_defaults:AioHttpDefaults": "407bdb0d4b84971e8aa935fbca764e30a272217f789983011283f4eebc9f6349",
+    "aiperf.transports.aiohttp_client:PoolCheckingTCPConnector": "7a141b508008fd9af3b7cd13a9f216b51dfc873b4d4a0ba4553b201c35e2708e",
+    "aiperf.zmq.fd_reader:FdEdgeReader._pump": "0be7483be49bbae28af654d4fff078aa41b3ebc5b4560ad8535d41a5c7ac5e8b",
+    "aiperf.workers.worker:Worker._schedule_credit_drop_task": "cffa2e9d61dade2dca981ccd66196d50711b0e42cee53e43a079df2b74e5b4e7",
     # i3xCA-IR: the phase start's dispatch CompassAgenticReplay.execute_phase wraps as one trigger.
     "aiperf.timing.strategies.agentic_replay:AgenticReplayStrategy.execute_phase": "94804858fdfcc6dbf364ebe43871d182eeb5be5057ebd2ec25ffddf02c598ddc",
 }

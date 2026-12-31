@@ -21,6 +21,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -32,10 +33,15 @@ from unittest import mock
 import pytest
 import torch
 from test_sglang_memory import _readings, entry, server_args
+from test_vllm_abort import answers
 from torch import nn
 
 from compass.core import hooks, runfile
 from compass.core import runtime as clock
+from compass.cost.artifacts import Kind, keyed_platform, machine_platform
+from compass.cost.shape import BatchView, RequestShape
+from compass.cost.spec.machine import MachineSpec
+from compass.cost.work import Module, _work
 from compass.engines.sglang import measure, plugin, project
 from compass.engines.sglang.clock_modules import CLOCK_MODULES
 from compass.engines.sglang.memory import free_bytes
@@ -51,9 +57,15 @@ REGISTERED = [
     ("sglang.srt.entrypoints.http_server._setup_and_run_http_server", "around"),
     ("sglang.srt.distributed.bootstrap._bind_threads_if_cpu", "replace"),
     ("sglang.srt.utils.device.is_gfx95_supported", "replace"),
+    ("sglang.srt.utils.device.is_gfx1250_supported", "replace"),
     ("sglang.srt.utils.device.get_device_capability", "replace"),
     (
         "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
+        "around",
+    ),
+    (
+        "sglang.srt.layers.quantization.compressed_tensors.compressed_tensors"
+        + ".CompressedTensorsConfig._check_scheme_supported",
         "around",
     ),
     ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"),
@@ -75,9 +87,11 @@ REGISTERED = [
     (M + "tokenizer_manager.TokenizerManager.pause_generation", "around"),
     (M + "scheduler.Scheduler.__init__", "around"),
     (M + "scheduler.Scheduler.init_tp_model_worker", "replace"),
+    (M + "scheduler.Scheduler.run_event_loop", "around"),
     (M + "scheduler.Scheduler.maybe_sleep_on_idle", "replace"),
     (M + "scheduler.Scheduler.on_idle", "around"),
     (M + "detokenizer_manager.DetokenizerManager.__init__", "around"),
+    (M + "detokenizer_manager.DetokenizerManager.event_loop", "around"),
     (M + "tokenizer_manager.TokenizerManager.__init__", "around"),
 ]
 #: The registrations whose hook is a function of the plugin's, by name.
@@ -119,6 +133,7 @@ MACHINE, MI308X = (
 )
 #: The readings `mvp.sh sglang tp1` serves with, of a start with no other flag.
 TP1 = Path(__file__).parents[3] / "scripts/compass/acceptance/mvp_sglang/tp1.json"
+MACHINES = Path(__file__).parents[1] / "machines"
 
 
 class Registry:
@@ -210,17 +225,22 @@ for case in ([qwen], [qwen, "--attention-backend", "triton"], [mla]):
 """
 
 
+def _run_file(tmp_path, machine: str, **stated) -> None:
+    """Writes the file of a run on the committed `machine` that states `stated`."""
+    run = {
+        "engine": "sglang",
+        "bound_s": 600.0,
+        "step_roofline": True,
+        "machine": json.loads((MACHINES / f"{machine}.json").read_text()),
+    }
+    (tmp_path / "run.json").write_text(json.dumps(run | stated))
+
+
 def _under_a_run(tmp_path, script: str, *args, machine="mi355x-node1") -> list[str]:
     """The lines `script`, over SGLang's own modules, prints given Qwen3-8B's
     directory and `args`, in a process under a run on the committed `machine`."""
     pytest.importorskip("sglang")
-    path = Path(__file__).parents[1] / "machines" / f"{machine}.json"
-    run = {
-        "engine": "sglang",
-        "bound_s": 600.0,
-        "machine": json.loads(path.read_text()),
-    }
-    (tmp_path / "run.json").write_text(json.dumps(run))
+    _run_file(tmp_path, machine)
     out = subprocess.run(
         [sys.executable, "-c", script, os.environ["COMPASS_TEST_QWEN3_8B"], *args],
         env=os.environ | {runfile.ENV: str(tmp_path / "run.json")},
@@ -395,6 +415,116 @@ def test_a_gfx950_machine_alone_takes_what_only_gfx950_serves(
     assert [x for x in out if x.startswith("start")] == starts
 
 
+#: The kernel aiter decodes a latent attention by, asked as a scheduler does.
+GFX1250 = """
+import torch
+from sglang.srt.layers.attention import aiter_triton_mla as mla
+from sglang.srt.plugins import load_plugins
+load_plugins()
+print("start", mla.is_gfx1250_supported(), mla.resolve_aiter_mla_decode_backend(
+    "auto", use_mla=True, input_dtype=torch.bfloat16, dcp_world_size=1, qk_rope_head_dim=64
+))
+"""
+
+
+@pytest.mark.parametrize(
+    ("machine", "start"),
+    [("mi455-b0", "start True triton"), ("mi355x-node1", "start False asm")],
+)
+def test_a_gfx1250_machine_alone_decodes_by_aiters_triton_kernel(
+    tmp_path, machine, start
+):
+    assert start in _under_a_run(tmp_path, GFX1250, machine=machine)
+
+
+#: Prints what SGLang's worker, started as a scheduler starts it, prices 32
+#: decodes at 8192 tokens at, then what refuses to size its KV pool.
+STEP = """
+import sys
+from types import SimpleNamespace as NS
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.configs.model_config import ModelConfig
+from sglang.srt.distributed import bootstrap
+from sglang.srt.runtime_context import SpawnRanks, publish
+from sglang.srt.server_args import prepare_server_args
+from compass.core import runtime
+from compass.cost.artifacts import ArtifactRefusal
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.sglang.runner import Runner
+args = ["--model-path", sys.argv[2], "--skip-tokenizer-init", *sys.argv[3:]]
+args = prepare_server_args(args)
+publish(args, role="scheduler", ranks=SpawnRanks(world_rank=0, gpu_id=0))
+runtime.install(NS(now=0.0, read_clock=lambda: 0.0))
+config = ModelConfig.from_server_args(args)
+bootstrap.init_parallel_runtime(server_args=args, device="cpu", dist_port=0)
+bootstrap.init_layer_runtime(model_config=config)
+runner = Runner(config, 0.75, 0, nccl_port=0, server_args=args)
+step = BatchView((RequestShape(1, 8192, True),) * 32)
+print("step", runner.backend.price(step).seconds)
+try:
+    runner.alloc_memory_pool()
+except ArtifactRefusal as e:
+    print("refused", e)
+"""
+
+
+@pytest.mark.parametrize("machine", ["mi455-a0", "mi455-b0"])
+def test_a_server_on_mi455_prices_a_step_and_lacks_memory_readings(tmp_path, machine):
+    v3 = Path(__file__).parents[1] / "deepseek_v3_config.json"
+    # Its dense layers alone: the step roofline prices no MoE layer of SGLang's.
+    dense = json.loads(v3.read_text()) | {"num_hidden_layers": 3}
+    (tmp_path / "config.json").write_text(json.dumps(dense))
+    out = _under_a_run(tmp_path, STEP, tmp_path, machine=machine)
+    step, refused = (x for x in out if x.startswith(("step ", "refused ")))
+    assert float(step.split()[1]) > 0
+    assert "the run file carries no readings" in refused
+
+
+def test_a_qwen3_under_rl_on_policy_target_prices_a_step_without_a_card(tmp_path):
+    pytest.importorskip("sglang")
+    qwen = Path(os.environ["COMPASS_TEST_QWEN3_8B"], "config.json").read_text()
+    # A plain RoPE: a scaled one asks for no card.
+    plain = json.loads(qwen) | {"rope_scaling": None}
+    (tmp_path / "config.json").write_text(json.dumps(plain))
+    steps = []
+    for flags in [], ["--rl-on-policy-target", "fsdp"]:
+        out = _under_a_run(tmp_path, STEP, tmp_path, *flags, machine="mi308x-node1")
+        steps += [float(x.split()[1]) for x in out if x.startswith("step ")]
+    plain, native = steps
+    assert 0 < plain < native  # which runs a kernel an operator
+
+
+def test_the_mi455_b0_readings_are_at_that_machines_platform_alone():
+    held = json.loads(TP1.with_name("tp1_mi455-b0.json").read_text())
+    capacity = {}
+    for path in MACHINES.glob("*.json"):
+        machine = MachineSpec.from_mapping(json.loads(path.read_text()))
+        platform = keyed_platform(Kind.MEMORY_READINGS, machine_platform(machine))
+        if held["key"] == held["key"] | platform:
+            capacity[path.stem] = machine.value("device.memory.capacity_bytes")
+    (member,) = held["members"].values()
+    assert capacity == {"mi455-b0": member["capacity_bytes"]}
+
+
+def test_a_server_on_mi455_b0_starts_from_its_assumed_readings(tmp_path):
+    pytest.importorskip("sglang")
+    held = json.loads(TP1.with_name("tp1_mi455-b0.json").read_text())
+    stated = {"on_refusal": "abort", "memory_readings": [held]}
+    _run_file(tmp_path, "mi455-b0", **stated)
+    body = {"model": os.environ["COMPASS_TEST_QWEN3_8B"], "prompt": "Hello"}
+    body |= {"max_tokens": 2, "ignore_eos": True, "stream": True}
+    flags = ["--attention-backend", "triton"]
+    # Triton multiplies in fp32 there.
+    [(reason, _)] = answers("sglang", tmp_path, [(0, "/v1/completions", body)], flags)
+    assert reason == "length"
+    log = (tmp_path / "log").read_text()
+    assert "max_total_num_tokens=2843526," in log
+    assert re.search(r"load residue +95\.3 +declared", log)
+    note = r"\* load residue: [^*]*; a measuring start of this engine on this platform "
+    assert re.search(note + "replaces it", " ".join(log.split()))
+
+
 #: Prints what SGLang runs a linear layer by in the model each set of flags makes
 #: the runner build, or why it makes none, in a process that imports its modules
 #: before the plugins, as a scheduler's does.
@@ -406,6 +536,7 @@ from sglang.srt.plugins import load_plugins
 load_plugins()
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.layers.linear import ReplicatedLinear
+from sglang.srt.layers.quantization import fp8_utils
 from sglang.srt.server_args import prepare_server_args
 from compass.engines.sglang import runner
 def build(config, load, quant):
@@ -416,15 +547,18 @@ for flags in sys.argv[2:]:
     try:
         args.resolve_once()
         config = ModelConfig.from_server_args(args)
+        gemm = fp8_utils.Fp8GemmRunnerBackend(args.fp8_gemm_runner_backend)
+        fp8_utils.FP8_GEMM_RUNNER_BACKEND = gemm
         runner.Runner.load_model(mock.Mock(model_config=config))
-    except (NotImplementedError, ValueError) as e:
+    except (RuntimeError, ValueError) as e:
         print("start", e)
 """
 ON_ROCM = " quantization is currently not supported in ROCm."
+NO_W8A8 = "Current platform does not support w8a8"
 
 
 @pytest.mark.parametrize(
-    ("machine", "modelopt_fp8", "mxfp4", "quark_mxfp4"),
+    ("machine", "modelopt_fp8", "mxfp4", "quark_mxfp4", "compressed_mxfp8", "aiter"),
     [
         (
             "mi355x-node1",
@@ -432,26 +566,54 @@ ON_ROCM = " quantization is currently not supported in ROCm."
             "Cannot find the config file for modelopt_fp8",
             "UnquantizedLinearMethod",
             "QuarkLinearMethod",
+            NO_W8A8,
+            "Fp8LinearMethod",
         ),
         (
             "mi308x-node1",
             "modelopt_fp8" + ON_ROCM,
             "Unknown quantization method: mxfp4.",
             "Online MXFP4 quantization requires an AMD ROCm device with FP4 hardware",
+            NO_W8A8,
+            "Fp8LinearMethod",
+        ),
+        (
+            "mi455-b0",
+            "modelopt_fp8" + ON_ROCM,
+            "Unknown quantization method: mxfp4.",
+            "Online MXFP4 quantization requires an AMD ROCm device with FP4 hardware",
+            "CompressedTensorsLinearMethod",
+            "AITER backend requested via --fp8-gemm-backend=aiter, but AITER is not",
         ),
     ],
 )
 def test_a_quantization_starts_or_is_refused_by_name(
-    tmp_path, machine, modelopt_fp8, mxfp4, quark_mxfp4
+    tmp_path, machine, modelopt_fp8, mxfp4, quark_mxfp4, compressed_mxfp8, aiter
 ):
     pytest.importorskip("sglang")
     config = json.loads(
         Path(os.environ["COMPASS_TEST_QWEN3_8B"], "config.json").read_text()
     )
-    for method in ("fp8", "mxfp8"):
-        quant = {"quant_method": method, "activation_scheme": "dynamic"}
-        (tmp_path / method).mkdir()
-        (tmp_path / method / "config.json").write_text(
+    quants = {
+        method: {"quant_method": method, "activation_scheme": "dynamic"}
+        for method in ("fp8", "mxfp8")
+    }
+    quants["blocks"] = quants["fp8"] | {"weight_block_size": [128, 128]}
+    fp8 = {"num_bits": 8, "type": "float", "symmetric": True}
+    for scheme, weights, inputs in (
+        ("float", {"strategy": "tensor"}, {"strategy": "token"}),
+        ("mxfp8", *({"strategy": "group", "group_size": 32},) * 2),
+    ):
+        group = {"targets": ["Linear"], "weights": fp8 | weights}
+        group["input_activations"] = fp8 | inputs | {"dynamic": True}
+        quants[f"compressed_{scheme}"] = {
+            "quant_method": "compressed-tensors",
+            "format": f"{scheme}-quantized",
+            "config_groups": {"group_0": group},
+        }
+    for name, quant in quants.items():
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "config.json").write_text(
             json.dumps(config | {"quantization_config": quant})
         )
     starts = {
@@ -462,6 +624,9 @@ def test_a_quantization_starts_or_is_refused_by_name(
         "--quantization mxfp8": "--quantization mxfp8: SGLang converts the weights to fp8",
         f"--model-path {tmp_path}/fp8": "Fp8LinearMethod",
         f"--model-path {tmp_path}/mxfp8": "Fp8LinearMethod",
+        f"--model-path {tmp_path}/compressed_float": "CompressedTensorsLinearMethod",
+        f"--model-path {tmp_path}/compressed_mxfp8": compressed_mxfp8,
+        f"--model-path {tmp_path}/blocks --fp8-gemm-backend aiter": aiter,
         "--quantization mxfp4": mxfp4,
         "--quantization quark_mxfp4": quark_mxfp4,
     }
@@ -680,7 +845,7 @@ MLA = type(
         "tp_k_head_num": 1,
     },
 )
-#: DeepSeek-V3's, of the rows aiter's latent kernel takes.
+#: DeepSeek-V3's and Sarvam's, of the rows aiter's latent kernel takes.
 WIDE = type("RadixAttention", (MLA,), {"head_dim": 576, "v_head_dim": 512})
 
 
@@ -695,17 +860,30 @@ def _initialize(
     mla=False,
     backends=("triton", "triton"),
     deterministic=False,
+    lean=None,
+    gemm="auto",
+    qk=None,
     machine=MACHINE,
-    compiled=False,
+    side="null",
 ):
     """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
-    on a model whose one layer is a `layer`, served on the attention `backends`."""
+    on a model whose one layer is a `layer`, served on the attention `backends`
+    on the P/D `side`."""
     flags = NS(
         deterministic=NS(enable_deterministic_inference=deterministic),
-        graph=NS(enable_torch_compile=compiled),
+        kernel=NS(
+            enable_lean_attention=lean,
+            fp8_gemm_runner_backend=gemm,
+            enable_fused_qk_norm_rope=qk,
+        ),
+        graph=NS(
+            cuda_graph_config=NS(decode=NS(backend="full")),
+            disable_cuda_graph_padding=False,
+        ),
     )
     monkeypatch.setattr(runner, "get_exec", lambda: flags)
     monkeypatch.setattr(runner, "attention_backends", lambda: backends)
+    monkeypatch.setattr(runner, "get_disagg", lambda: NS(disaggregation_mode=side))
     spec = {"step_roofline": True, "machine": machine} if run else None
     monkeypatch.setattr(runfile, "spec", lambda: spec)
     monkeypatch.setattr(clock, "installed", lambda: object() if rt else None)
@@ -717,6 +895,7 @@ def _initialize(
     r.model_config = NS(num_hidden_layers=1, num_attention_layers=1, hidden_size=8)
     r.configure_kv_cache_dtype = lambda: setattr(r, "kv_cache_dtype", torch.bfloat16)
     r.initialize()
+    return r
 
 
 @pytest.mark.parametrize(
@@ -755,12 +934,53 @@ def test_the_runner_prices_the_attention_backends_the_server_runs(runner, monkey
         assert [m.backends for m in built.call_args.args[1].modules] == [backends]
 
 
-@pytest.mark.parametrize("compiled", [False, True])
-def test_the_runner_prices_a_compiled_serve_as_not_eager(runner, monkeypatch, compiled):
+def test_the_runner_reads_enable_lean_attention(runner, monkeypatch):
     built = mock.Mock()
     monkeypatch.setattr(runner, "build_backend", built)
-    _initialize(runner, monkeypatch, layer=MLA, mla=True, compiled=compiled)
-    assert built.call_args.args[1].eager is not compiled
+    for lean in (None, True, False):
+        _initialize(runner, monkeypatch, layer=MLA, mla=True, lean=lean)
+        assert [m.lean for m in built.call_args.args[1].modules] == [lean]
+
+
+def test_the_runner_reads_the_fp8_gemm_backend_and_the_fused_norms_option(
+    runner, monkeypatch
+):
+    walked = mock.Mock(return_value=[])
+    monkeypatch.setattr(runner.walk, "walk", walked)
+    monkeypatch.setattr(runner, "build_backend", mock.Mock())
+    _initialize(runner, monkeypatch, gemm="triton", qk=False)
+    assert walked.call_args.args[-2:] == ("triton", False)
+
+
+def test_a_longrope_is_priced_at_its_compiled_kernels_in_a_decode_sglang_compiles(
+    runner, monkeypatch
+):
+    rope = {"__module__": "sglang.srt.layers.rotary_embedding.rope_variant"}
+    rope = type("Phi3LongRoPEScaledRotaryEmbedding", (nn.Module,), rope)
+    rope.rotary_dim = 128
+
+    def build(run, d):
+        kernels = 1 if d.fuses else d.modules[0].kernels
+        return NS(price=lambda view: NS(seconds=kernels))
+
+    monkeypatch.setattr(runner, "build_backend", build)
+    sizes = [2, 3, 8], [2, 3]  # the graphs SGLang captures, and those it compiles
+    monkeypatch.setattr(runner, "get_batch_sizes_to_capture", lambda r: sizes)
+    r = _initialize(runner, monkeypatch, layer=rope)
+    r.init_cuda_graphs()
+    worker = runner.Worker(enable_overlap=False, tokenizer=None)
+    worker.model_runner, priced = r, []
+    for rows in (1, 3, 8, 9):
+        r.rt, worker.last = NS(now=0.0, advance_to=priced.append), 0.0
+        worker.forward_batch_generation(
+            NS(
+                forward_mode=NS(is_decode=lambda: True),
+                seq_lens_cpu=[5] * rows,
+                reqs=[_req()] * rows,
+                return_logprob=False,
+            )
+        )
+    assert priced == [2, 3, 22, 22]
 
 
 @pytest.mark.parametrize(
@@ -790,12 +1010,55 @@ def test_the_runner_refuses_aiter_for_the_latent_rows_its_kernel_refuses(
     with pytest.raises(ValueError, match=refused):
         _initialize(runner, monkeypatch, layer=model, mla=True, backends=backends)
     built.assert_not_called()
-    _initialize(runner, monkeypatch, layer=WIDE, mla=True, backends=backends)
+    _initialize(runner, monkeypatch, layer=_two_attentions, mla=True, backends=backends)
     [m] = built.call_args.args[1].modules
     assert m.backends == backends
 
 
+@pytest.mark.parametrize(
+    ("heads", "asm", "tile"), [(4, 16, 16), (40, 40, 64), (128, 128, 128)]
+)
+def test_on_a_gfx1250_aiter_multiplies_a_tile_of_heads_and_loads_the_ranks(
+    heads, asm, tile
+):
+    decode, extend = (BatchView((RequestShape(1, 100, d),)) for d in (True, False))
+    dims, on = (heads, 1, 512, 64), ("aiter", "aiter")
+    m = Module("", "latent_attention", dims, "fp8", backends=on)
+    gfx1250 = dataclasses.replace(m, upcast=True)
+    for module, run, read in ((m, asm, asm), (gfx1250, tile, heads)):
+        work = _work(module, decode, 1, 1)
+        assert work.flops_by_format == {"bf16": 217600 * run, "fp8": 0}
+        # Q, the cache's entries and the output.
+        assert work.bytes == 576 * (2 * read + 100) + 2 * 512 * read
+    assert _work(gfx1250, extend, 1, 1) == _work(m, extend, 1, 1)
+
+
+@pytest.mark.parametrize("machine", [MACHINE, MI308X], ids=["gfx950", "gfx942"])
+def test_the_runner_refuses_sarvams_prefills_on_aiter(runner, monkeypatch, machine):
+    built = mock.Mock()
+    monkeypatch.setattr(runner, "build_backend", built)
+    on = {"layer": _sarvam, "mla": True, "machine": machine}
+    refused = "^Sequential: .* backend aiter .* --prefill-attention-backend triton$"
+    for decode, side in (("aiter", "null"), ("triton", "null"), ("aiter", "prefill")):
+        with pytest.raises(ValueError, match=refused):
+            _initialize(
+                runner, monkeypatch, backends=("aiter", decode), side=side, **on
+            )
+    built.assert_not_called()
+    # A decode server prefills nothing.
+    for prefill, side in (("triton", "null"), ("aiter", "decode")):
+        _initialize(runner, monkeypatch, backends=(prefill, "aiter"), side=side, **on)
+        [m] = built.call_args.args[1].modules
+        assert m.backends == (prefill, "aiter")
+
+
 def _two_attentions():
+    layer = _sarvam()
+    layer.dispatch_attn_forward_method = None
+    return layer
+
+
+def _sarvam():
     layer = nn.Module()
     layer.attn_mqa, layer.attn_mha = WIDE(), MLA()
     layer.attn_mha.head_dim, layer.attn_mha.v_head_dim = 192, 128
@@ -834,6 +1097,9 @@ def test_the_meta_build_keeps_the_rotary_table_an_amd_gpu_rank_holds(
     )
     monkeypatch.setattr(runner, "_initialize_model", build)
     monkeypatch.setattr(runner, "reserve_rope_cache_for_long_sequences", reserve)
+    monkeypatch.setattr(runner, "get_model", lambda: NS(kv_cache_dtype="fp8_e4m3"))
+    scales = mock.Mock()
+    monkeypatch.setattr(runner, "load_kv_cache_scales", scales)
     for name in ("_get_quantization_config", "resolve_sliding_window_size"):
         monkeypatch.setattr(runner, name, lambda *_: None)
     r = runner.Runner()
@@ -842,6 +1108,10 @@ def test_the_meta_build_keeps_the_rotary_table_an_amd_gpu_rank_holds(
     table = r.model.table
     assert (table.dtype, len(table), table.device.type) == (torch.float32, 10, "meta")
     assert fp32 == [False]
+    # `--quantization-param-path`'s.
+    scales.assert_called_once_with(
+        model=r.model, kv_cache_dtype="fp8_e4m3", device="meta"
+    )
 
 
 @pytest.mark.parametrize("tp", [1, 2])
@@ -901,6 +1171,12 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     assert received == pytest.approx(least, rel=0 if tp == 1 else 1e-7)
 
 
+def test_a_retraction_that_copies_kv_to_the_host_is_refused(runner):
+    kv = runner._NoKV(8, torch.bfloat16, layers=1, heads=1, head_dim=8)
+    with pytest.raises(RuntimeError, match="retracted.*retraction-backup cpu_tensor"):
+        kv.get_cpu_copy(torch.arange(4), mamba_indices=None, req_pool_index=None)
+
+
 def _req(asked=False, start=-1):
     """A 3-token prompt's request, for logprobs from `start` on if `asked`."""
     return NS(
@@ -953,7 +1229,8 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     worker = runner.Worker(
         enable_overlap=False, tokenizer=tokenizer, model_config=config
     )
-    worker.model_runner = NS(rt=rt, backend=backend, graphs=[4])
+    model = NS(rt=rt, backend=backend, graphs=[4], compiled={}, pads=False)
+    worker.model_runner = model
     # Output logprobs alone: from the prompt's end, or -1 with chosen token ids.
     batch = NS(
         forward_mode=NS(is_decode=lambda: True),
@@ -968,7 +1245,7 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     # A rank with no clock is past TP rank 0: its rank 0 prices and charges.
     if on_lp:
         assert advanced == [2.25]
-        assert viewed == [project.batch_view(batch, [4])]
+        assert viewed == [project.batch_view(batch, [4], False)]
         assert viewed[0].logprobs.top == 2
     else:
         assert advanced == viewed == []
@@ -1007,7 +1284,7 @@ def test_an_overlapped_step_ends_its_price_after_its_launch_or_the_last_end(
     rt, seconds = _lp(2.0), iter([0.25, 0.5, 0.0, 1.0])
     worker = runner.Worker(enable_overlap=True, tokenizer=None)
     backend = NS(price=lambda view: NS(seconds=next(seconds)))
-    worker.model_runner = NS(rt=rt, backend=backend, graphs=())
+    worker.model_runner = NS(rt=rt, backend=backend, graphs=(), compiled={}, pads=True)
     first = _launch(worker)
     assert rt.now == 2.0
     rt.now = 2.125  # host work the first step outlasts
@@ -1028,6 +1305,130 @@ def test_an_overlapped_step_ends_its_price_after_its_launch_or_the_last_end(
     worker.model_runner.rt = None  # past TP rank 0: SGLang's own event stays
     _launch(worker).synchronize()
     assert rt.now == 6.0
+
+
+#: Host seconds per step, token and row of a pass's segments, by its kind.
+HOST = {
+    "graph_decode": {
+        "E": [0.25, 0, 0],
+        "W_launch": [0.125, 0, 0],
+        "W_post": [0, 0, 1 / 32],
+    },
+    "prefill": {
+        "E": [0.125, 0, 0.0625],
+        "W_launch": [0, 1 / 256, 0],
+        "W_graph": [0, 1 / 512, 0],
+        "W_post": [0.125, 0, 0],
+    },
+    "idle": {"E": [1 / 32, 0, 0]},
+}
+
+
+def _priced_by_laws(runner, now, overlap, *device_s):
+    """A worker on an LP at `now` that prices its host's time by `HOST` and its
+    device's by `device_s`, a step each."""
+    worker = runner.Worker(enable_overlap=overlap, tokenizer=None)
+    seconds = iter(device_s)
+    told = NS(source="step_linear-extrapolated", extrapolated=True)
+    terms = [NS(provenance=told)]
+    backend = NS(price=lambda view: NS(seconds=next(seconds), terms=terms))
+    worker.model_runner = NS(
+        rt=_lp(now), backend=backend, graphs=[4], compiled={}, pads=True
+    )
+    worker.host = HOST
+    return worker
+
+
+def _decode(rows):
+    batch = NS(forward_mode=NS(is_decode=lambda: True), return_logprob=False)
+    batch.seq_lens_cpu, batch.reqs = [5] * rows, [_req() for _ in range(rows)]
+    return batch
+
+
+def _passes(worker, batches):
+    """The clock after each pass of SGLang's loop on `batches`, None one that launches
+    nothing: the overlap loop reads the step before once it launched, the other its
+    own."""
+    last, clocks = None, []
+    for batch in batches:
+        ran = worker.forward_batch_generation(batch) if batch else None
+        if worker.enable_overlap:
+            if last:
+                last.end.synchronize()
+            last = ran
+        clocks.append(worker.model_runner.rt.now)
+    return clocks
+
+
+def test_the_overlap_schedule_charges_a_pass_up_to_the_read_of_the_step_before(runner):
+    worker = _priced_by_laws(runner, 0.0, True, 1.0, 0.5, 0.0625, 1.0, 0.0625, 0.0625)
+    decode = _decode(2)  # its W_post 0.0625
+    batches = [decode, decode, None, decode, None, decode, None, decode, decode]
+    assert _passes(worker, batches) == [
+        0.375,  # launched at 0.25, to end at 1.25
+        1.3125,  # queued behind the first, which it waits for, to end at 1.75
+        1.8125,  # read at its end, past the idle pass's own time
+        2.1875,  # launched at 2.0625, on an idle device, whose 0.0625 end first
+        2.28125,  # so read as its launch returned, and the idle pass's time after
+        2.65625,
+        3.59375,
+        3.96875,
+        4.40625,  # that step ended: read as this launch returned, no idle pass
+    ]
+
+
+def test_the_normal_schedule_charges_a_pass_up_to_the_read_of_its_own_step(
+    runner, caplog
+):
+    caplog.set_level("INFO", "compass")
+    worker = _priced_by_laws(runner, 0.0, False, 1.0, 0.0625)
+    # Launched at 0.25 and at 1.5625, whose 0.0625 on the device its launch outlasts.
+    assert _passes(worker, [_decode(2), _decode(2)]) == [1.3125, 1.75]
+    assert (
+        caplog.messages == ["compass step extrapolated: step_linear-extrapolated"] * 2
+    )
+
+
+@pytest.mark.parametrize("overlap", [True, False])
+def test_a_decode_in_a_prompts_batch_is_a_request_of_one_token(runner, overlap):
+    worker = _priced_by_laws(runner, 1.0, overlap, 0.5)
+    prompt, decode = _req(), _req()
+    batch = NS(
+        forward_mode=NS(is_decode=lambda: False),
+        reqs=[prompt, decode],
+        decoding_reqs=[decode],
+        prefix_lens=[0, 5],
+        extend_lens=[31, 1],
+        extend_logprob_start_lens=[31, 1],
+        return_logprob=False,
+    )
+    end = worker.forward_batch_generation(batch).end
+    launched = 1.0 + 0.125 + 2 * 0.0625
+    if overlap:
+        assert worker.model_runner.rt.now == launched + 32 / 256
+    end.synchronize()
+    assert worker.model_runner.rt.now == launched + 32 / 512 + 0.5 + 0.125
+
+
+def test_a_kind_of_step_the_host_law_leaves_out_is_refused(runner):
+    worker = _priced_by_laws(runner, 0.0, True, 1.0)
+    with pytest.raises(ValueError, match="host laws price no eager_decode step"):
+        worker.forward_batch_generation(_decode(5))
+
+
+def test_a_pass_that_holds_a_prefill_takes_an_idle_ones_time(runner, monkeypatch):
+    waits = []
+    monkeypatch.setattr(clock, "idle", lambda deadline: waits.append(deadline()))
+    worker = _priced_by_laws(runner, 1.0, True)
+    held = NS(prefill_delayer=NS(_curr_state="delaying"), tp_worker=worker)
+    plugin._on_idle(lambda self: None, held)
+    assert (worker.model_runner.rt.now, waits) == (1.03125, [])
+    worker.host = None  # a run by the step roofline
+    plugin._on_idle(lambda self: None, held)
+    # And one with nothing to run waits, at no charge.
+    worker.host, held.prefill_delayer = HOST, None
+    plugin._on_idle(lambda self: None, held)
+    assert (worker.model_runner.rt.now, waits) == (1.03125, [math.inf])
 
 
 @pytest.mark.parametrize("top", [0, 5])
@@ -1058,6 +1459,59 @@ def test_sglang_stores_the_stand_in_logprob_of_a_request_decoding_in_a_prefill(t
     assert req.logprob.output_token_logprobs_idx == [0]
 
 
+def _scheduler(worker, batches):
+    """A stand-in for SGLang's scheduler that its loops run `batches` on, then stop."""
+    s, batches = mock.MagicMock(gracefully_exit=False, last_batch=None), iter(batches)
+    s.pause_state.paused = False
+    s.should_process_last_batch_early.return_value = False
+    for polls in ("continuous_input", "transfer_wait", "hicache_wait"):
+        getattr(s, f"_is_{polls}_polling_enabled").return_value = False
+    s.ngram_embedding_manager.prepare_for_forward = lambda batch, chunked_req: batch
+
+    def plan(**kwargs):
+        s.gracefully_exit = (batch := next(batches, None)) is None and not s.last_batch
+        return NS(running_batch=None, batch_to_run=batch)
+
+    s.get_next_batch_to_run = s.get_next_disagg_prefill_batch_to_run = plan
+    s.get_next_disagg_decode_batch_to_run = plan
+    return s
+
+
+@pytest.mark.parametrize(
+    "loop, reads",
+    [
+        # The second queues behind the first and ends 0.5 after it. The third starts
+        # idle and ends with its launch. Under overlap an idle pass, of 1/32, reads it.
+        ("overlap", [1.3125 + 0.0625, 1.8125 + 0.0625, 2.25 + 1 / 32 + 0.0625]),
+        ("normal", [1.3125 + 0.0625, 2.1875 + 0.0625, 2.625 + 0.0625]),
+    ],
+)
+def test_sglangs_loops_start_a_step_on_an_idle_card_as_its_graph_launches(
+    monkeypatch, loop, reads
+):
+    scheduler = pytest.importorskip(M + "scheduler").Scheduler
+    from compass.engines.sglang import runner
+
+    graph = HOST["graph_decode"] | {"W_graph": [0, 0, 1 / 32]}  # 0.0625 of two rows
+    monkeypatch.setitem(HOST, "graph_decode", graph)
+    base = runner.tp_worker.TpModelWorker
+    monkeypatch.setattr(base, "__init__", lambda self, **told: vars(self).update(told))
+    monkeypatch.setattr(runner.Worker, "model_runner", None, raising=False)
+    worker = _priced_by_laws(runner, 0.0, loop == "overlap", 1.0, 0.5, 1 / 32)
+    decode, log = _decode(2), []
+    decode.copy = lambda: decode
+    s = _scheduler(worker, [decode, decode, None, decode])
+    s.run_batch = worker.forward_batch_generation
+
+    def process_batch_result(batch, result):
+        result.end.synchronize()
+        log.append(worker.model_runner.rt.now)
+
+    s.process_batch_result = process_batch_result
+    getattr(scheduler, f"event_loop_{loop}")(s)
+    assert log == reads
+
+
 @pytest.mark.parametrize("loop", ["", "_disagg_prefill", "_disagg_decode"])
 def test_sglangs_overlap_loop_reads_each_result_at_its_steps_end(loop):
     scheduler = pytest.importorskip(M + "scheduler").Scheduler
@@ -1067,20 +1521,8 @@ def test_sglangs_overlap_loop_reads_each_result_at_its_steps_end(loop):
     worker = runner.Worker.__new__(runner.Worker)
     worker.enable_overlap = True
     backend = NS(price=lambda view: NS(seconds=1.0))
-    worker._model_runner = NS(rt=rt, backend=backend, graphs=())
-    s = mock.MagicMock(gracefully_exit=False, last_batch=None)
-    s.pause_state.paused = False
-    s.should_process_last_batch_early.return_value = False
-    for polls in ("continuous_input", "transfer_wait", "hicache_wait"):
-        getattr(s, f"_is_{polls}_polling_enabled").return_value = False
-    s.ngram_embedding_manager.prepare_for_forward = lambda batch, chunked_req: batch
-    batches = iter([["a"], ["b"], ["c"], None])
-
-    def plan(**kwargs):
-        return NS(running_batch=None, batch_to_run=next(batches))
-
-    s.get_next_batch_to_run = s.get_next_disagg_prefill_batch_to_run = plan
-    s.get_next_disagg_decode_batch_to_run = plan
+    worker._model_runner = NS(rt=rt, backend=backend, graphs=(), compiled={}, pads=True)
+    s = _scheduler(worker, [["a"], ["b"], ["c"]])
 
     def run_batch(batch):
         rt.now += next(host)
@@ -1090,7 +1532,6 @@ def test_sglangs_overlap_loop_reads_each_result_at_its_steps_end(loop):
     def process_batch_result(batch, copy_done):
         copy_done.synchronize()
         log.append(("read", *batch, rt.now))
-        s.gracefully_exit = batch == ["c"]
 
     s.run_batch, s.process_batch_result = run_batch, process_batch_result
     getattr(scheduler, "event_loop_overlap" + loop)(s)
@@ -1109,7 +1550,7 @@ def test_sglangs_overlap_loop_reads_each_result_at_its_steps_end(loop):
     [
         ({}, [4, 8]),
         ({"backend": "disabled"}, ()),
-        ({"unpadded": True}, ()),
+        ({"unpadded": True}, [4, 8]),
     ],
 )
 def test_the_runner_keeps_the_graphs_a_decode_pads_to(
@@ -1124,4 +1565,4 @@ def test_the_runner_keeps_the_graphs_a_decode_pads_to(
     monkeypatch.setattr(runner, "get_batch_sizes_to_capture", lambda r: ([4, 8], []))
     r = runner.Runner()
     r.init_cuda_graphs()
-    assert r.graphs == graphs
+    assert (r.graphs, r.pads) == (graphs, "unpadded" not in setup)

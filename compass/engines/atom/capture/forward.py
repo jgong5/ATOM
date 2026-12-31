@@ -379,17 +379,17 @@ def _engine(text: str):
     return isinstance(engine, dict) and (head, engine, text[end:])
 
 
-def missed(store, key) -> str:
+def missed(store, key, card=None) -> str:
     """For an `op_graph` `key` `store` holds no entry at, each field in which
     a graph it holds at the key's shape and otherwise the key's structure
     differs, as text: the ATOM source or torch it was traced under, or each
-    file of one keyed by its files that reads otherwise here (`changed`), then
+    file or property of one keyed by its files that reads otherwise (`changed`), then
     each engine field (`step_grid.differ`); "" when it holds none."""
     from compass.cost.artifacts import Key
     from compass.cost.artifacts.store import ENTRY_FILE
     from compass.engines.atom.run import traced_source
     from compass.engines.atom.run.step_grid import differ
-    from compass.pricing.op.capture import FILES, changed
+    from compass.pricing.op.capture import DEVICE, FILES, changed
 
     head, here, tail = _engine(key.values["structure"])
     named = []
@@ -407,11 +407,13 @@ def missed(store, key) -> str:
                     and not (files and name == "source_root")
                 ]
                 moved = files and changed(
-                    store, Key.of(key.kind, **there), traced_source()
+                    store, Key.of(key.kind, **there), traced_source(), card
                 )
-                if moved:
-                    more = f" and {len(moved) - 5} more" * (len(moved) > 5)
-                    fields.append(f"files {', '.join(moved[:5])}{more}")
+                for what, own in (("files", False), ("device properties", True)):
+                    held = [m for m in moved or () if m.startswith(DEVICE + "/") is own]
+                    if held:
+                        more = f" and {len(held) - 5} more" * (len(held) > 5)
+                        fields.append(f"{what} {', '.join(held[:5])}{more}")
                 if engine := differ(at[1], here, "the graph"):
                     fields.append(f"engine config: {', '.join(engine)}")
                 named.append(", ".join(fields))

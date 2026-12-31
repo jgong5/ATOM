@@ -768,9 +768,82 @@ class NicPS:
         return [(self.flows[s][2], e) for s, e in sorted(ends.items())]
 
 
+#: ``COMPASS_SPANS_CHECK=1`` (opt-in, for untimed check runs; unset or 0, nothing changes): each
+#: `spans_average` is also computed by the walk it replaces (`_spans_average_walk`) and must have the
+#: same bits, or the run raises "COMPASS_SPANS_CHECK: ..."; the calls checked are logged ("compass:
+#: spans check, ...") at 1, 10, 100, every 100000 and at exit. Read once, at import.
+SPANS_CHECK = "COMPASS_SPANS_CHECK"
+_SPANS_CHECK = switch_on(SPANS_CHECK)
+#: `SPANS_CHECK`'s count: the calls checked equal.
+_SPANS_COUNT = [0]
+
+
+def _spans_told(when: str = "at exit") -> None:
+    import logging
+    import os
+
+    logging.getLogger(__name__).info(
+        "compass: spans check, pid %d, %s: %d calls checked equal",
+        os.getpid(),
+        when,
+        _SPANS_COUNT[0],
+    )
+
+
+if _SPANS_CHECK:
+    import atexit
+
+    atexit.register(_spans_told)
+
+
 def spans_average(done: Wire, live, a: float, b: float) -> float:
     """The time-averaged count over ``[a, b]`` of the spans in `done` and of the
-    ``(start, end)`` in `live` (each cut at `b`)."""
+    ``(start, end)`` in `live` (each cut at `b`).
+
+    The sum is `_spans_average_walk`'s, term by term in its order: a span of
+    `done` that starts (ends) before `a` adds (gives back) ``b - max(s, a)``,
+    which is ``b - a`` for each, so that one float is added (given back) as
+    many times; one starting (ending) in ``[a, b)`` adds (gives back) ``b - s``
+    as before. No slice of the spans before `a` and no ``max`` for them."""
+    if b <= a:
+        return 0.0
+    starts, ends = done._s, done._e
+    v = b - a
+    area = 0.0
+    hi = bisect.bisect_left(starts, b)
+    lo = bisect.bisect_left(starts, a, 0, hi)
+    for _ in itertools.repeat(None, lo):
+        area += v
+    for s in starts[lo:hi]:
+        area += b - s
+    hi = bisect.bisect_left(ends, b)
+    lo = bisect.bisect_left(ends, a, 0, hi)
+    for _ in itertools.repeat(None, lo):
+        area -= v
+    for e in ends[lo:hi]:
+        area -= b - e
+    for s, e in live:
+        area += max(0.0, min(e, b) - max(s, a))
+    out = area / (b - a)
+    if _SPANS_CHECK:
+        import struct
+
+        walked = _spans_average_walk(done, live, a, b)
+        if struct.pack("<d", walked) != struct.pack("<d", out):
+            raise RuntimeError(
+                f"{SPANS_CHECK}: spans_average over [{a!r}, {b!r}], {len(starts)} spans"
+                f" and {len(live)} live, gave {out.hex()}, the walk {walked.hex()}"
+            )
+        _SPANS_COUNT[0] += 1
+        n = _SPANS_COUNT[0]
+        if n in (1, 10, 100) or n % 100000 == 0:
+            _spans_told(f"at {n}")
+    return out
+
+
+def _spans_average_walk(done: Wire, live, a: float, b: float) -> float:
+    """`spans_average` as it was, walking every span of `done` before `b`
+    (`SPANS_CHECK`)."""
     if b <= a:
         return 0.0
     area = 0.0
@@ -893,8 +966,9 @@ class GetNicLaw:
 
 @dataclass(frozen=True, slots=True)
 class Projection:
-    """`first_done` on a stage's `CALL_NIC_PS` fluid: its answer `at`, and how
-    long the stage may keep it. The stage's own passes since (`settle_ps` to its
+    """`first_done` on a stage's `CALL_NIC_PS` fluid: its answer `at` (``inf`` for
+    a note's projection, `project_ps`), and how long the stage may keep it. The
+    stage's own passes since (`settle_ps` to its
     clock) decide the calls the projection decided, in its order, so a
     projection after them gives `at` again (`holds`) while nothing it read
     reads otherwise: no write request started, no Store window joined and
@@ -926,7 +1000,7 @@ class Projection:
 
 
 def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: NicPS, spans: Wire, cap: int,
-              first: tuple | None = None) -> Projection | None:
+              first: tuple | None = None) -> Projection:
     """`CALL_NIC_PS`: decide every call asked by `until` (before it, with
     `before`) of one stage's `SerialServe` jobs on the stage's fluid `nic`, in
     time order: a call asked is ready at its post (`SerialServe.call_start`: its
@@ -951,8 +1025,8 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
     With `first` (`first_done`, ``until`` inf) it stops once nothing left
     can end before the earliest transfer (with `writes`, write) end past `after`
     it has decided, and returns it (``inf`` for none) as a `Projection`, with what
-    deciding it read that the stage's later passes could read otherwise; None
-    otherwise."""
+    deciding it read that the stage's later passes could read otherwise; without,
+    the pass's own `Projection`, its `at` ``inf`` (a note's, `project_ps`)."""
     ps, lock = nic.law, nic.contention
     hold = ps.call_ps_issue_hold_s
     # For a `Projection`: the latest ask whose serial wait was read, whether a first slot's helper-host head was
@@ -1128,8 +1202,7 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
             f[3].writes[f[4]][0] = end
         for (_, j), p in nic.pend.items():  # asked, not yet posted: the next ask is its ready time / post
             p[3].writes[j][0] = p[1]
-        return None
-    return Projection(best, -math.inf if heads else min(found, crossed), read, first[1])
+    return Projection(best, -math.inf if heads else min(found, crossed), read, first is not None and first[1])
 
 
 def first_done(jobs, after: float, law: CallLaw, gap: bool, spans: Wire, cap: int,
@@ -1159,15 +1232,17 @@ def first_done(jobs, after: float, law: CallLaw, gap: bool, spans: Wire, cap: in
     return settle_serial(clones, math.inf, False, law, gap, spans.copy(), cap, first=(after, writes))
 
 
-def project_ps(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: int, ps: NicPS) -> list:
+def project_ps(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: int, ps: NicPS,
+               seen: list | None = None) -> list:
     """`GET_NIC` (`connector.pd_note`): the calls of one stage's `SerialServe`
     `jobs` on its fluid `ps`, were nothing new to come, each ``(post, end)``: those
     on the wire now and those their writes go on to post by `until`, ended as
     `settle_ps` ends them, then those still on the wire at `until`, with their ends
     were nothing new to come -- on copies of the jobs (as `first_done` makes them),
-    `ps` and `spans`, which are left as they were. (A note that told only the calls
-    on the wire, a write's one call in flight, left the head's view of the stage at
-    none one call after it; #3720.)"""
+    `ps` and `spans`, which are left as they were; its `Projection` appended to
+    `seen` where given. (A note that told only the calls on the wire, a write's one
+    call in flight, left the head's view of the stage at none one call after it;
+    #3720.)"""
     clones = []
     for job in jobs:
         c = copy.copy(job)
@@ -1179,7 +1254,9 @@ def project_ps(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: in
         clones.append(c)
     nic = ps.clone({id(job): c for job, c in zip(jobs, clones)})
     nic.done, nic.done_new = Wire(), []
-    settle_ps(clones, until, False, law, gap, nic, spans.copy(), cap)
+    proj = settle_ps(clones, until, False, law, gap, nic, spans.copy(), cap)
+    if seen is not None:
+        seen.append(proj)
     return list(nic.done_new) + nic.live()
 
 

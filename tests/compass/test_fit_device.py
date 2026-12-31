@@ -182,10 +182,10 @@ def test_assume_from_states_the_sources_ratios_on_its_datasheet_every_field_assu
     )
     sheet = datasheet("mi355x").values
     assert b0["key"] == PLATFORM | {"device": "MI455X B0 gfx1250"}
-    assert (
-        b0["device.compute.derate.bf16"]
-        == source[BF16] / sheet["device.compute.bf16_flops"]
-    )
+    for fmt in "fp32", "bf16":
+        rate = source[f"device.compute.attainable_flops.{fmt}"]
+        peak = sheet[f"device.compute.{fmt}_flops"]
+        assert b0[f"device.compute.derate.{fmt}"] == rate / peak
     assert (
         b0["interconnect.intra_node.derate"]
         == source[LINK] / sheet["interconnect.intra_node.link_bandwidth_bytes_per_s"]

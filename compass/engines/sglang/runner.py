@@ -18,6 +18,13 @@ its result is ready when the clock reaches its end; until then the clock is the
 scheduler's. Without that schedule the clock is at the step's end when its
 launch returns.
 
+A run that prices by a fitted step law and host law charges the scheduler's own time
+too: a pass's ``E`` before its launch, the launch's ``W_launch``, and ``W_post`` once
+the step's result is read. A step then starts on an idle device ``W_graph`` into its
+launch, where the law states it, and ends no earlier than its launch returns. A pass
+that launches nothing takes the ``E`` of an ``idle`` one, but on a server with nothing
+to do, which waits on its clock.
+
 A step's tokens are all one id that has text, each of logprob 0.0: a client takes a
 reply with no text for a failed one. The output SGLang detokenizes is not the
 model's, and only its length, which the scheduler and the client set, is simulated.
@@ -41,6 +48,7 @@ from sglang.srt.model_executor.model_runner_components.layer_setup import (
     ModelLayerInfo,
 )
 from sglang.srt.model_executor.model_runner_components.load_model_utils import (
+    load_kv_cache_scales,
     reserve_rope_cache_for_long_sequences,
     resolve_sliding_window_size,
 )
@@ -51,7 +59,9 @@ from sglang.srt.model_loader.loader import _get_quantization_config, _initialize
 from sglang.srt.model_loader.utils import set_default_torch_dtype
 from sglang.srt.runtime_context import (
     attention_backends,
+    get_disagg,
     get_exec,
+    get_model,
     get_parallel,
     get_schedule,
 )
@@ -65,8 +75,9 @@ from compass.cost.memory.readings import ModelTerms, device_readings
 from compass.cost.registry import build_backend
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
-from compass.engines.sglang import project, walk
+from compass.engines.sglang import laws, project, walk
 from compass.engines.sglang.memory import free_bytes, rank_readings
+from compass.pricing.step import serve_laws
 
 logger = logging.getLogger("compass")
 
@@ -88,14 +99,19 @@ def _least(nbytes: int, distributed: bool, cpu_group) -> float:
 @dataclass
 class _End:
     """A step's end at `t` on `rt`, in place of the device event that SGLang waits
-    for before it reads the step's result."""
+    for before it reads the step's result. The first read takes the pass's `idle`
+    seconds before it, where the pass launched nothing, and its `post` after it."""
 
     rt: clock.LPRuntime
     t: float
+    post: float = 0.0
+    idle: float = 0.0
 
     def synchronize(self) -> None:
-        if self.t > self.rt.now:
-            self.rt.advance_to(self.t)
+        end = max(self.rt.now + self.idle, self.t) + self.post
+        self.post = self.idle = 0.0
+        if end > self.rt.now:
+            self.rt.advance_to(end)
 
 
 class Priced(GenerationBatchResult):
@@ -114,7 +130,9 @@ class Priced(GenerationBatchResult):
 class Worker(tp_worker.TpModelWorker):
     """A scheduler's worker, priced and charged on its DP rank's LP clock."""
 
+    host = None  # its runner's
     last = -math.inf  # the end of the last step launched
+    unread = None  # its `_End`
     token = 0  # the id of every sampled token
 
     def __init__(self, *args, **kwargs):
@@ -128,6 +146,17 @@ class Worker(tp_worker.TpModelWorker):
     def _init_model_runner(self):
         with mock.patch.object(model_runner, "ModelRunner", Runner):
             super()._init_model_runner()
+        self.host = self.model_runner.host
+
+    def idle_s(self) -> float:
+        """The host's seconds in a pass that launches nothing."""
+        return serve_laws.seconds(self.host, "idle", 0, 0)["E"] if self.host else 0.0
+
+    def hold(self) -> None:
+        """Charge a pass that neither launches nor reads, for it holds a prefill."""
+        if self.host:
+            rt = self.model_runner.rt
+            rt.advance_to(rt.now + self.idle_s())
 
     def get_pad_input_ids_func(self):
         return None  # no multimodal input is padded: the meta model has no data
@@ -164,13 +193,40 @@ class Worker(tp_worker.TpModelWorker):
             can_run_cuda_graph=False,
         )
         if rt is not None:
-            seconds = runner.backend.price(
-                project.batch_view(batch, runner.graphs)
-            ).seconds
-            self.last = max(rt.now, self.last) + seconds
-            result.end = _End(rt, self.last)
+            view = project.batch_view(batch, runner.graphs, runner.pads)
+            # A step of no compiled size is eager.
+            backend = runner.compiled.get(view.graph_rows, runner.backend)
+            cost = backend.price(view)
+            host = dict.fromkeys(serve_laws.SEGMENTS, 0.0)
+            if self.host:
+                kind = laws.step_kind(view.requests, view.graph_rows)
+                tokens = sum(r.query_tokens for r in view.requests)
+                host = serve_laws.seconds(self.host, kind, tokens, len(view.requests))
+                told = {
+                    t.provenance.source for t in cost.terms if t.provenance.extrapolated
+                }
+                if told:
+                    logger.info(
+                        "compass step extrapolated: %s", ", ".join(sorted(told))
+                    )
+            launched = rt.now + host["E"]
+            returned, self.last = serve_laws.charge(
+                launched,
+                host["W_launch"],
+                cost.seconds,
+                self.last,
+                host.get(serve_laws.GRAPH, 0.0),
+            )
+            if returned > rt.now:
+                rt.advance_to(returned)
+            result.end = _End(rt, self.last, host["W_post"])
             if not self.enable_overlap:
                 result.end.synchronize()
+                return result
+            # The pass that reads the step before launched this one.
+            if self.unread:
+                self.unread.idle = 0.0
+            self.unread, result.end.idle = result.end, self.idle_s()
         return result
 
 
@@ -202,6 +258,16 @@ class _NoKV(KVCache):
 
     get_key_buffer = get_value_buffer = get_kv_buffer = set_kv_buffer = _none
 
+    def get_cpu_copy(self, *args, **kwargs):
+        raise RuntimeError(
+            "SGLang retracted a running request, as the decode server's KV pool is "
+            "full, and --disaggregation-decode-retraction-backup cpu_tensor, the "
+            "default on AMD, copies its KV to the host. A simulated run has no KV to "
+            "copy, so it ends here: give the decode server a larger KV pool "
+            "(--max-total-tokens, --mem-fraction-static) or fewer requests at once "
+            "(--max-running-requests)"
+        )
+
     def get_kv_size_bytes(self):
         return 0, 0
 
@@ -219,6 +285,7 @@ class _NoKV(KVCache):
 class Runner(model_runner.ModelRunner):
     """SGLang's model runner with the model on the meta device and no pool memory."""
 
+    host = None  # the run file's host laws, where it prices by laws
     canary_manager = None
     prefill_aware_swa = False
 
@@ -235,6 +302,8 @@ class Runner(model_runner.ModelRunner):
                 f"{__name__}.Runner simulates a run: set {runfile.ENV} and start "
                 "the server with compass's general plugin installed"
             )
+        if serve_laws.STEP_LAW in self.run:
+            self.host = self.run["host"]["laws"]
         self.machine = MachineSpec.from_mapping(self.run["machine"])
         self.init_memory_saver_adapter()
         self.sampler = None
@@ -254,14 +323,25 @@ class Runner(model_runner.ModelRunner):
             self.kv_cache_dtype,
             self.use_mla_backend,
             (prefill, decode),
-            "gfx95" in self.machine.value("device.arch"),
+            *(a in self.machine.value("device.arch") for a in ("gfx95", "gfx1250")),
+            get_exec().kernel.enable_lean_attention,
+            get_exec().kernel.fp8_gemm_runner_backend,
+            get_exec().kernel.enable_fused_qk_norm_rope,
         )
+        # A P/D decode server prefills nothing.
+        aiter = prefill == "aiter" and get_disagg().disaggregation_mode != "decode"
         for m in modules:
             row = sum(m.dims[2:4])
             if m.kind == "latent_attention" and "aiter" in m.backends and row != 576:
                 raise ValueError(
                     "attention backend aiter: its latent attention kernel takes only "
                     f"576-element rows, and this model's are {row}"
+                )
+            # Sarvam's: aiter raises on its rows, or runs a kernel of other widths on them.
+            if aiter and m.kind == "latent_attention" and len(m.dims) == 4:
+                raise ValueError(
+                    f"{type(self.model).__name__}: attention backend aiter has no "
+                    "kernel for its prefills; set --prefill-attention-backend triton"
                 )
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
@@ -270,17 +350,15 @@ class Runner(model_runner.ModelRunner):
                 + ", ".join(unmatched)
                 + "; the SGLang runner refuses the run"
             )
-        self.backend = build_backend(
-            self.run,
-            Deployment(
-                machine=self.machine,
-                modules=modules,
-                hidden=self.model_config.hidden_size,
-                eager=not get_exec().graph.enable_torch_compile,
-            ),
-        )
+        self.modules, self.backend = modules, self._backend(modules)
         self.decode_cuda_graph_runner = None
         self.attn_backend = None
+
+    def _backend(self, modules):
+        # `fuses` stays off, compiled or not: the walk counts what a compiled step fuses.
+        hidden = self.model_config.hidden_size
+        d = Deployment(machine=self.machine, modules=modules, hidden=hidden)
+        return build_backend(self.run, d)
 
     def load_model(self):
         config = self.model_config
@@ -293,10 +371,15 @@ class Runner(model_runner.ModelRunner):
         # On an AMD GPU SGLang keeps the rotary table FP32; with no GPU to see, this
         # switch does, so the meta build holds the buffers the rank does.
         rope = envs.SGLANG_ROPE_CACHE_FP32.override(True)
-        with rope, set_default_torch_dtype(config.dtype), torch.device("meta"):
+        # Under `--rl-on-policy-target` it moves the frequencies there from the CPU.
+        cuda = mock.patch.object(torch.Tensor, "cuda", lambda t: t.to("meta"))
+        with rope, cuda, set_default_torch_dtype(config.dtype), torch.device("meta"):
             self.model = _initialize_model(config, LoadConfig(), quant)
             # As SGLang's own load ends: the table grown past the context.
             reserve_rope_cache_for_long_sequences(self.model, config)
+        # `--quantization-param-path`'s, which an fp8 KV write is priced with.
+        kv = get_model().kv_cache_dtype
+        load_kv_cache_scales(model=self.model, kv_cache_dtype=kv, device="meta")
         self.loader = None
         self.sliding_window_size = resolve_sliding_window_size(self.model, config)
         self.dtype = config.dtype
@@ -378,11 +461,11 @@ class Runner(model_runner.ModelRunner):
         self.eager_runner = self.prefill_cuda_graph_runner = None
         self.graph_memory_usage, self.graph_time_usage = {}, {}
         graph = get_exec().graph
-        # An unpadded graph is its batch's own size, so a step states none.
-        if (
-            graph.cuda_graph_config.decode.backend == "disabled"
-            or graph.disable_cuda_graph_padding
-        ):
-            self.graphs = ()
+        self.pads = not graph.disable_cuda_graph_padding
+        if graph.cuda_graph_config.decode.backend == "disabled":
+            self.graphs, self.compiled = (), {}
             return
-        self.graphs, _ = get_batch_sizes_to_capture(self)
+        self.graphs, sizes = get_batch_sizes_to_capture(self)
+        self.compiled = {
+            n: self._backend(walk.compiled(self.modules, n)) for n in sizes
+        }

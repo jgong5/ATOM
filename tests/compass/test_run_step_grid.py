@@ -67,9 +67,10 @@ from compass.cost.provenance import Refusal
 from compass.cost.resolver import CostRefused
 from compass.cost.spec import MachineSpec
 from compass.engines.atom import run as compass_run
-from compass.engines.atom.run import step_grid
-from compass.pricing import StepGridBackend
+from compass.engines.atom.run import modules, step_grid
+from compass.pricing import BatchView, RequestShape, StepGridBackend
 from compass.pricing.roofline.step_roofline import (
+    Module,
     StepFallbackBackend,
     StepRooflineBackend,
 )
@@ -284,6 +285,25 @@ def test_the_step_roofline_prices_below_the_step_grid_and_the_summary_counts_bot
     assert priced["fallback_steps"] == priced["declared_steps"] == priced["steps"] - 1
     assert schedule["extrapolated_steps"] == priced["extrapolated_steps"] == 1
     assert schedule["refusals"]["count"] == 0
+
+
+def test_the_step_roofline_below_the_step_grid_charges_the_launches_a_module_counts(
+    monkeypatch, tmp_path
+):
+    counted = Module("clamp", "launch", (), kernels=2)
+    monkeypatch.setattr(modules, "walk", lambda tree, drafter: [counted])
+    r = deployment(tmp_path)
+    machine = MachineSpec.from_mapping(ROOFLINE)
+    publish_readings(tmp_path / "store", r.config, document=ROOFLINE)
+    publish(tmp_path, r, conditions=step_grid.conditions(r.config, machine))
+    run_file(tmp_path, monkeypatch, machine=ROOFLINE)
+
+    compass_run.runner(r, META_8B)
+
+    # One row: under the grid's lowest rung.
+    floor = ROOFLINE["device"]["kernel_floor_s"]
+    priced = r.compass_backend.price(BatchView((RequestShape(1, 512, True),)))
+    assert priced.seconds == pytest.approx(2 * floor)
 
 
 def test_a_step_roofline_still_prices_below_step_grid(monkeypatch, tmp_path):

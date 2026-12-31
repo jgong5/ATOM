@@ -175,7 +175,7 @@ class MemoryReadings:
                 f"{source} holds {sorted(fields)}, not one rank's readings",
                 f"a member states exactly {', '.join(ENTRY_FIELDS)}, and "
                 f"{ASSUMED} or {PAGE_BOUND} where they are; take the entry again "
-                "with compass measure memory",
+                "with a measuring start of this engine",
             )
         assumed = member.get(ASSUMED)
         if ASSUMED in fields and not (isinstance(assumed, str) and assumed.strip()):
@@ -211,7 +211,7 @@ class MemoryReadings:
         if self.assumed:
             method = Method.DECLARED
             note = (
-                f"{self.assumed}; a compass measure memory start on this "
+                f"{self.assumed}; a measuring start of this engine on this "
                 "platform replaces it"
             )
         return Term(
@@ -350,11 +350,9 @@ def device_readings(
             f"the clean box is negative and there is no free memory to "
             f"report:\n{total.table()}\n{peak_torch.table()}\n"
             f"{non_torch.table()}",
-            "this configuration does not start on this card. Even "
-            "--gpu-memory-utilization 1.0 is insufficient -- the non-KV terms "
-            f"alone are {needed:.2f} of total -- so the lever ATOM names on "
-            "its own version of this failure (ModelRunner.get_num_blocks) will "
-            "not reach it; reduce the width, the model or the warmup shape, "
+            "this configuration does not start on this card, whatever share of "
+            f"it the server may use: the non-KV terms alone are {needed:.2f} of "
+            "total. Raise the TP width, reduce the model or the warmup shape, "
             "or name a larger card. A clamped zero here would be a free "
             "reading nobody could read as a refusal",
         )

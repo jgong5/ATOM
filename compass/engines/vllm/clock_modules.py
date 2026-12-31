@@ -22,7 +22,6 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
             "vllm.compilation.backends",
             "vllm.compilation.monitor",
             "vllm.connections",
-            "vllm.distributed.device_communicators.shm_broadcast",
             "vllm.distributed.ec_transfer.ec_connector.cpu.data.moriio",
             "vllm.distributed.ec_transfer.ec_connector.cpu.ec_shared_region",
             "vllm.distributed.ec_transfer.ec_connector.cpu.scheduler",
@@ -128,7 +127,6 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
             "vllm.v1.engine.llm_engine",
             "vllm.v1.executor.abstract",
             "vllm.v1.executor.cuda_checkpoint_executor",
-            "vllm.v1.executor.multiproc_executor",
             "vllm.v1.executor.ray_utils",
             "vllm.v1.fault_tolerance.engine_core_sentinel",
             "vllm.v1.hisparse.runtime",
@@ -203,13 +201,13 @@ ALLOW_FILES: dict[str, str] = dict.fromkeys(
 _LOG = "times a debug log line; no simulated time reads it"
 _STAMP = "a calendar stamp in a name, which a run clock would repeat across runs"
 _FLYDSL = "times a FlyDSL kernel build, which a simulated run never compiles"
-_ALIAS = (
-    "reads the run's clock: an alias of the hooked `time`'s clock, taken on each "
-    "call, which the scan cannot tell from one taken once"
-)
 _SHUTDOWN = (
-    "the wall-time grace a shutdown gives a child process to exit, which "
-    "comes after the run's +inf grant, where the run's clock times no wait"
+    "the wall-time grace a shutdown gives a child process to exit, which comes before "
+    "the run starts or after its +inf grant, where the run's clock times no wait"
+)
+_RPC = (
+    "times a wait on a TP worker in wall time: the worker holds no clock, and the engine "
+    "LP's stands still while its engine core waits"
 )
 _TIERING = (
     "a tiered KV offload's job, which only vLLM's OffloadingConnector makes; a "
@@ -230,8 +228,13 @@ _KEPT_REAL = (
     ("vllm/config/vllm.py", "__post_init__", "time.time_ns", _STAMP, 1),
     ("vllm/entrypoints/openai/parser/harmony_utils.py", "get_system_message",
      "datetime.datetime.now", "the date a gpt-oss system prompt states: prompt text", 1),
+    *(("vllm/distributed/device_communicators/shm_broadcast.py", scope,
+       "time.monotonic", _RPC, count)
+      for scope, count in (("__init__", 2), ("record_read", 1), ("wait", 1),
+                           ("acquire_write", 2), ("timeout_ms", 1), ("should_warn", 1))),
     ("vllm/distributed/device_communicators/shm_broadcast.py", "spin_until_readable",
-     "time.monotonic", _ALIAS, 1),
+     "time.monotonic",
+     "an engine core calls it for a step whose output has a `poll`; `plugin._Whole` has none", 1),
     ("vllm/v1/attention/ops/flydsl_turboquant_decode.py", "_get_kernel", "time.perf_counter",
      _FLYDSL, 2),
     ("vllm/v1/attention/ops/flydsl_ultraquant_decode.py", "_get_kernel", "time.perf_counter",
@@ -242,6 +245,10 @@ _KEPT_REAL = (
     ("vllm/v1/kv_offload/tiering/base.py", "TransferJob", "time.monotonic", _TIERING, 1),
     ("vllm/v1/kv_offload/tiering/p2p/manager.py", "_UnboundStoreBatch", "time.monotonic",
      _TIERING, 1),
+    ("vllm/v1/executor/multiproc_executor.py", "collective_rpc", "time.monotonic", _RPC, 1),
+    ("vllm/v1/executor/multiproc_executor.py", "get_response", "time.monotonic", _RPC, 1),
+    ("vllm/v1/executor/multiproc_executor.py", "wait_for_termination", "time.time",
+     _SHUTDOWN, 2),
     ("vllm/v1/utils.py", "shutdown", "time.monotonic", _SHUTDOWN, 2),
     ("vllm/v1/utils.py", "_shutdown_subprocesses", "time.monotonic", _SHUTDOWN, 2),
 )
