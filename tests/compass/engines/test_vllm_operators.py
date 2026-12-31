@@ -111,7 +111,8 @@ def test_a_launch_no_take_times_is_refused_with_its_key_and_the_cause(card, caps
         serve_record.timed({"b": stopped}, 1)
 
 
-def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_path):
+@pytest.mark.parametrize("tp", [1, 2])
+def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_path, tp):
     import functools
     import json
     from collections import defaultdict
@@ -120,7 +121,7 @@ def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_pa
     from torch.overrides import TorchFunctionMode
 
     late, product_s = 0.2e-3, 1e-6
-    card, behind = NS(now=0.0, idle=True), []
+    card, behind, widths = NS(now=0.0, idle=True), [], set()
 
     def launch(seconds):
         """A kernel on the card, which starts `late` where the card is idle."""
@@ -128,6 +129,7 @@ def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_pa
         card.idle = False
 
     def product(x, weight, seconds=product_s):
+        widths.add(tuple(weight.shape))
         launch(seconds * len(x))
 
     class Event:
@@ -177,12 +179,28 @@ def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_pa
     config |= {"hidden_size": 64, "intermediate_size": 96, "vocab_size": 100}
     (tmp_path / "config.json").write_text(json.dumps(config))
     out = tmp_path / "operators.json"
-    flags = ["--gpu", "1", "--host", "n", "--image", "sha256:a", "--rows", "2"]
+    flags = [
+        "--gpu",
+        "1",
+        "--host",
+        "n",
+        "--image",
+        "sha256:a",
+        "--rows",
+        "2",
+        "--tp",
+        str(tp),
+    ]
     with NoCard():
         operators.main([*flags, "--model", str(tmp_path), "--out", str(out)])
 
     told = json.loads(out.read_text())
     assert {*told} == {"key", "node", "passes", "seconds", "operators"}
+    assert told["key"]["tensor_parallel_size"] == tp
+    # A rank's share of 32 heads of 128, 8 key-value heads, 96 inner and 100 outputs.
+    heads, kv, inner = 4096 // tp, 1024 // tp, 96 // tp
+    layer = {(heads + 2 * kv, 64), (64, heads), (2 * inner, 64), (64, inner)}
+    assert widths == layer | {(100 // tp, 64)}
     assert told["passes"] == {"products": 9, "step_products": 5}
     assert {*told["operators"]} == {"layers", "products_s", "step_products_s"}
     # The kernels that only read are ahead of every timed launch.

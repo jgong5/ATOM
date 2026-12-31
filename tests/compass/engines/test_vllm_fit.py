@@ -7,6 +7,7 @@ holds for."""
 
 import json
 import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -370,7 +371,7 @@ def test_records_no_one_law_holds_for_are_refused(serve, file, change, message):
 @pytest.mark.parametrize(
     "moved, message",
     [
-        ({"key": {"attention_backend": ["FLASH_ATTN"]}}, "differ in attention_backend"),
+        ({"key": {"tensor_parallel_size": 2}}, "differ in tensor_parallel_size"),
         ({"cards": [{"bus": "1"}]}, "differ in cards"),
     ],
 )
@@ -379,6 +380,27 @@ def test_operators_timed_at_another_start_are_refused(serve, moved, message):
     argv = [str(record), "--out", str(record / "laws"), *_operators(record, **moved)]
     with pytest.raises(ValueError, match=message):
         fit.main(argv)
+
+
+def test_one_of_a_records_cards_times_the_products_of_each_rank(serve):
+    record = serve(4)
+    _, path = _operators(record)
+    told = serve_record.read(record)
+    told["node"]["cards"] = [*told["node"]["cards"], {"bus": "1", "core_mhz": 1400.0}]
+    form, _ = serve_fit._form(Path(path), {"a": told}, {})
+    assert form["operators"] == OPERATORS
+
+
+def test_each_dp_rank_of_a_serve_is_a_load_the_slots_k_is_held_out_on(serve, capsys):
+    record = serve(880, lone=True)
+    for file in ("engine-dp0.jsonl", "worker-dp0-0.jsonl"):
+        told = (record / file).read_text()
+        told = told.replace('"data_parallel_size": 1', '"data_parallel_size": 2')
+        for dp in ("dp0", "dp1"):
+            (record / file.replace("dp0", dp)).write_text(told)
+    law, *_ = _fit(record, capsys)
+    assert "held_out_p90" in law["slots"]["decode"]
+    assert law["host_fit"]["decode"]["E"]["samples"] == 2 * 880 / 4
 
 
 def test_serves_of_one_card_state_each_ones_clock():

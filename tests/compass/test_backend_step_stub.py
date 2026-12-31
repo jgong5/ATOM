@@ -172,7 +172,7 @@ class TestPerRequestSums:
         `checkpoint_offsets`, where in it the forward saves a request's state, and
         `replayssm`, the records a decode reads back and the states it stores, and
         `samples`, whether any row draws at a temperature or asks for logprobs, and
-        `draws`, the first alone, and `filtered`, how many draw behind a filter;
+        `draws`, how many draw, and `filtered`, how many of them behind a filter;
         `decode_tokens`, the rows ATOM pads a decode to, and
         `draft_blocks`, the blocks its group drafts at the fewest.
         """
