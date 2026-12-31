@@ -406,7 +406,7 @@ class Module:
     does so on, or of a block drafter's pass, the narrowest first (`mono_plan`), None where
     none does, "" where they do not import, a norm's own kind where it launches alone on
     rows the kernel before it reduced, `steps` the decodes' (requests, tokens a
-    request), one more with False where not beside a rank that prefills, () for any whose
+    request), and (rows,) alone for one beside a rank that prefills, () for any whose
     requests run alike, `ANY` for any; `parts` the modules a kernel runs;
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
     `apart` what ATOM launches beside that kernel in place of its own launch, one with `mono`
@@ -1392,11 +1392,11 @@ def _index_scores(rows, ratio, heads, dim, fmt, cap=None) -> Work:
 
 def _held_rows(rows, share: int) -> list[list[RequestShape]]:
     """`rows` as a token-parallel step's ranks hold them, `share` query rows each, in
-    order, a request on as many as the longest: one that straddles two ranks reads its
-    keys on both."""
-    ranks, most = {}, max(r.query_tokens for r in rows)
-    for n, r in enumerate(rows):
-        start, end = n * most, n * most + r.query_tokens
+    order, one request's after another's: one that straddles two ranks reads its keys on
+    both."""
+    ranks, end = {}, 0
+    for r in rows:
+        start, end = end, end + r.query_tokens
         for rank in range(start // share, (end - 1) // share + 1):
             last = min(end, (rank + 1) * share)
             own = last - max(start, rank * share)
@@ -1457,7 +1457,7 @@ def _sparse_attention(m: Module, view: BatchView, tokens: int, share=1) -> Work:
     work += _sparse_products(rows, heads, dim, m.act, m.fmt, 0, ratio, top or None)
     if ratio and index_heads:
         ran = (view.graph_rows or len(rows)) * max(r.query_tokens for r in rows)
-        ran = max(ran, tokens)  # an eager step's pad rows
+        ran = view.decode_tokens or max(ran, tokens)  # an eager step's pad rows
         # Priced without its pads, a step may replay a graph Mono has no kernel for.
         at = edges and edges[min(ran, len(edges)) - 1]
         scorer, scored = (ratio, index_heads, index_dim, m.index, cap), rows

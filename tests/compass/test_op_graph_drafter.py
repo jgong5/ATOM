@@ -565,6 +565,8 @@ def verify_view(width, rung):
         sync=None,
         running_bs=rung,
         running_tokens=2 * rung,
+        running_tokens_are_unified=True,
+        is_prefill=False,
         prefill_token_graph=False,
         use_cudagraph=True,
     )
