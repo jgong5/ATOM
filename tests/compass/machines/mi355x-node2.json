@@ -147,7 +147,7 @@
       "ptl",
       "peaks"
     ],
-    "notes": "one DeepSeek-V4-Pro -tp 8 --enable-dp-attention --enable-tbo start at 409bedc98 | MI355X datasheet | no probe fills these | no card has a ptl directory | probe_device.py: GEMM, read, write, copy, graph and link samples | fp32 rates: the datasheet's 157.3 TFLOPS of matrix FP32; no fp32 probe ran on this node, so its derate is assumed from another MI355X's, the device probe's best fp32 GEMM on card 0 of node mi355-gpu-43 (PTL disabled, 2026-12-31) over that peak"
+    "notes": "one DeepSeek-V4-Pro -tp 8 --enable-dp-attention --enable-tbo start at 409bedc98 | MI355X datasheet | no probe fills these | no card has a ptl directory | probe_device.py: GEMM, read, write, copy, graph and link samples | fp32 rates: the datasheet's 157.3 TFLOPS of matrix FP32; no fp32 probe ran on this node, so its derate is assumed from another MI355X's, the device probe's best fp32 GEMM on card 0 of an MI355X node (PTL disabled, 2026-12-31) over that peak"
   },
   "device": {
     "vendor": "amd",

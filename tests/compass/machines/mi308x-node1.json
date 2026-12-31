@@ -223,7 +223,7 @@
       "pp",
       "peaks"
     ],
-    "notes": "one Qwen3.8-27B TP1 start at 0f045543d | no probe fills these | ptl_enable | pp_carriers.py on two GPUs at b34b1efc9 | probe_device.py: GEMM, read, write, copy, graph and link samples | fp32 rates: MI300X's 163.4 TFLOPS of matrix FP32 scaled by 80 of its 304 compute units, as the other peaks are; no fp32 probe ran on this node, so its derate is assumed from an MI355X's, the device probe's best fp32 GEMM on card 0 of node mi355-gpu-43 (PTL disabled, 2026-12-31) over that card's datasheet 157.3 TFLOPS"
+    "notes": "one Qwen3.8-27B TP1 start at 0f045543d | no probe fills these | ptl_enable | pp_carriers.py on two GPUs at b34b1efc9 | probe_device.py: GEMM, read, write, copy, graph and link samples | fp32 rates: MI300X's 163.4 TFLOPS of matrix FP32 scaled by 80 of its 304 compute units, as the other peaks are; no fp32 probe ran on this node, so its derate is assumed from an MI355X's, the device probe's best fp32 GEMM on card 0 of an MI355X node (PTL disabled, 2026-12-31) over that card's datasheet 157.3 TFLOPS"
   },
   "device": {
     "vendor": "amd",
