@@ -20,7 +20,9 @@ module's own per-rank parameter shapes and attributes:
   width and the logits a row its exchange holds. After it, the pick of the ids where
   one TP rank holds the vocabulary (`Sampler`, or `topk_select` on a verify's rows),
   and with a drafter the launch that accepts a verify's drafts (`_verify_ids_kernel`,
-  or `RejectionSampler`'s).
+  or `RejectionSampler`'s), after the two a sampled one by the probability ratio needs
+  before it (`_ratio_sample`): the statistics of the rows its drafts are held to, then
+  the draw from one row a request, its bonus or its first refused.
 - `RMSNorm`, `GemmaRMSNorm`, `RMSNormGated`, `LayerNorm`: one pass over the
   weight's width; one built with `fused_allreduce` joins its all-reduce
   inside the norm, and so do the norms MiniMax-M3's decoder reduces the
@@ -429,7 +431,12 @@ import torch
 
 from compass.cost.work import ACT, CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
 from compass.engines import _is, handed
-from compass.engines.atom.run.mono_plan import _draft_kv_fp8, k3_kernels, mono_layers
+from compass.engines.atom.run.mono_plan import (
+    _draft_kv_fp8,
+    k3_kernels,
+    mono_layers,
+    ratio_rule,
+)
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -464,7 +471,9 @@ DENSE_MHA = tuple(
 #: lower bound.
 SPARSE_MHA = OPS + "attention_mha.SparseMHAPagedAttentionImpl"
 SPARSE_CACHES = {"bf16": "bf16", "fp8": "fp8", "fp4": "fp4", "nvfp4": "fp4"}
-FP8_MOE = OPS + "moe.Fp8MoEMethod"
+FP8_MOE = tuple(
+    OPS + "moe." + n for n in ("Fp8MoEMethod", "CompressedTensorsFp8MoEMethod")
+)
 NORMS = tuple(
     OPS + "layernorm." + n
     for n in ("RMSNorm", "GemmaRMSNorm", "RMSNormGated", "LayerNorm")
@@ -746,6 +755,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     _feed(tree, found)
     if v41:
         found += _replay_launches(tree, drafted)
+    from atom.config import get_current_atom_config
     from atom.distributed.pcp_utils import pcp_is_enabled
 
     if pcp_is_enabled():
@@ -757,11 +767,15 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     # At more ranks the head's own launch can pick the ids (`atom.mono.lm_head`).
     alone = (True, False, False, False)
     head = next((m for m in found if m.kind == "lm_head"), None)
+    ratio = getattr(drafted, "supports_lossless_draft", False)
+    ratio = ratio and ratio_rule(get_current_atom_config())
     if head and head.ranks == 1:
-        dims = head.dims[:1]
+        dims = head.dims[:1] + (1,) * ratio
         found.append(Module("sampler", "sampler", dims, head=True, runs=alone))
     if drafted is None:
         return mono_layers(tree, drafted, found)
+    for kind in ("ratio_stats", "ratio_draw") if head and ratio else ():
+        found.append(Module(kind, kind, (head.dims[0] * head.ranks,), runs=alone))
     found.append(Module("accept", "accept", runs=alone))
     if not _is(drafted, *SERIAL, EAGLE3):
         start, width = len(found), _block_width(drafted)
@@ -782,8 +796,6 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             # A P/D producer writes the draft's KV and never drafts a block.
             found[start:] = [m for m in found[start:] if m.draft <= 0]
         return mono_layers(tree, drafted, found)
-    from atom.config import get_current_atom_config
-
     config = get_current_atom_config()
     passes = config.speculative_config.num_speculative_tokens
     target = list(found)
@@ -2819,7 +2831,7 @@ def _moe(module, name, parent):
     Its Triton experts under expert parallelism, and its fused SiLU ones
     without, run fp8 or, under `ATOM_USE_TRITON_MOE_A4W4`, fp4 ones; its other
     Triton experts run `act_quant`'s. aiter's run fp8 ones when the method
-    asks for them or is the FP8 method, and otherwise `act_quant`'s, or the
+    asks for them or is an FP8 method, and otherwise `act_quant`'s, or the
     weights' format when it has a quant type: the kernel quantizes them to it.
     The unquantized method's experts read its weights' format.
     A method that picks its experts by phase (`ATOM_USE_TRITON_MOE_DECODE`) is
@@ -2861,7 +2873,7 @@ def _moe(module, name, parent):
     elif tp:
         a4w4 = envs.ATOM_USE_TRITON_MOE_A4W4 or act == "fp4"
         act = ("fp4" if a4w4 else "fp8") if module.use_fused_silu_gugu else act
-    elif getattr(method, "fp8_activations", False) or _is(method, FP8_MOE):
+    elif getattr(method, "fp8_activations", False) or _is(method, *FP8_MOE):
         act = "fp8"
     elif getattr(getattr(method, "quant_type", None), "value", 0):
         act = act and fmt

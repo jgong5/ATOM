@@ -39,7 +39,7 @@ DECODE = [(3, 90, True)] * 3
 def settled(
     monkeypatch, rows, peers=(), eager=False, step=True, output=True, drafts=2, q=None
 ):
-    """Rank 0's view of a step of `rows`, each ``(query, context, decode)``,
+    """The last rank's view of a step of `rows`, each ``(query, context, decode)``,
     under an MTP`drafts` drafter beside DP `peers`, each ``(seqs, tokens,
     prefilling)``: its mode `ForwardMode.decide`'s on `LADDER`, or on ATOM's
     eager one, `[0]`; `step` that the drafter declares a draft graph, `output`
@@ -62,12 +62,12 @@ def settled(
     )
 
     def sync(running_tokens_per_dp_rank, **_):
-        counts = [sum(queries), *(t for _, t, _ in peers)]
+        counts = [*(t for _, t, _ in peers), sum(queries)]
         running_tokens_per_dp_rank[:] = counts
         return SimpleNamespace(
             max_bs_across_dp=max([len(rows), *(b for b, _, _ in peers)]),
             any_rank_has_prefill=bool(prefill) or any(p for *_, p in peers),
-            prefill_across_dp=(bool(prefill), *(p for *_, p in peers)),
+            prefill_across_dp=(*(p for *_, p in peers), bool(prefill)),
             any_rank_needs_eager=False,
             max_final_requests_across_dp=0,
             max_seqlen_q_across_dp=q,
@@ -90,9 +90,9 @@ def settled(
         max_seqlen_q=3,
         running_tokens_per_dp_rank=np.zeros(1 + len(peers), dtype=np.int32),
     )
-    r = runner(None, dp_size=1 + len(peers))
+    r = runner(None, dp_size=1 + len(peers), dp_rank=len(peers))
     step = object() if step else None
-    r.drafter = SimpleNamespace(is_block_drafter=False, step=step, mtp_k=drafts)
+    r.drafter = SimpleNamespace(is_block_drafter=bool(q), step=step, mtp_k=drafts)
     return projection.batch_view(batch, mode, r)
 
 

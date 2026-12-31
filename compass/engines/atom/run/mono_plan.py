@@ -55,6 +55,23 @@ K3_PREP += ("self_attn.q_a_layernorm", "self_attn.kv_a_layernorm", "self_attn.q_
 HI = "the hi monokernels serve it"
 
 
+def ratio_rule(config) -> bool:
+    """Whether `config`'s DSpark drafter, of a draft that can sample, arms the sampled
+    block and the probability-ratio verify `ATOM_SPEC_LOSSLESS_SAMPLING` asks for, as
+    `DSparkLossless.arm` decides."""
+    from atom.kv_transfer.disaggregation import kv_config_has_producer
+    from atom.utils import envs
+
+    return envs.ATOM_SPEC_LOSSLESS_SAMPLING and not (
+        config.pipeline_parallel_size > 1
+        or config.prefill_context_parallel_size > 1
+        or config.sequence_parallel_size > 1
+        or kv_config_has_producer(config.kv_transfer_config)
+        or config.enable_rapidserve
+        and not config.disagg_is_decode
+    )
+
+
 def refusal(config, arch: str, **widths) -> str | None:
     """Why mono does not serve `config`'s deployment on a device of `arch`, or
     None: ATOM's `install_mono_decode` refusals, in its order, which import
@@ -72,7 +89,6 @@ def refusal(config, arch: str, **widths) -> str | None:
     from atom.models.deepseek_v41.mono import config as mono_config
     from atom.models.deepseek_v41.mono import hi_gate
     from atom.mono.runtime import deployment
-    from atom.utils import envs
 
     folded = _Folded(config)
     with (
@@ -89,7 +105,7 @@ def refusal(config, arch: str, **widths) -> str | None:
             if _dspark(config):
                 model = SimpleNamespace(block_backbone=None)
                 # `DSparkLossless.arm`: a sampler, or none unless asked for.
-                lossless = envs.ATOM_SPEC_LOSSLESS_SAMPLING or None
+                lossless = ratio_rule(config) or None
                 drafter = SimpleNamespace(model=model, lossless=lossless)
             host = SimpleNamespace(uva=True, overlap=True)
             builder = SimpleNamespace(engram=SimpleNamespace(host=host))
@@ -801,7 +817,6 @@ def _v41_draft(config, deploy, drafted, kernels):
     from atom.models.deepseek_v41.mono import runner, weights
     from atom.models.deepseek_v41.mono.kernels.dims import Dims
     from atom.mono.runtime.consensus import MonoUnsupported
-    from atom.utils import envs
 
     plan, most = _draft(config, deploy)
     held = copy.copy(drafted.config)
@@ -815,7 +830,7 @@ def _v41_draft(config, deploy, drafted, kernels):
     except MonoUnsupported:
         return None
     greedy = drafted.mtp[-1].markov_head.fused_sample
-    greedy = greedy and not envs.ATOM_SPEC_LOSSLESS_SAMPLING
+    greedy = greedy and not ratio_rule(config)
     for rows in range(plan.block_rows, most * plan.block_rows + 1, plan.block_rows):
         for n in range(len(plan.layers)):
             for part, kernel in _v41_layer(plan, rows, n, n, mark="mtp.").items():

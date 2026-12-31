@@ -343,7 +343,10 @@ class Module:
     window, bytes an entry on a prefill and on a decode), `copy` (as `launch`, of a slice
     of each token's row: one token's is contiguous, a view), `replay_launch` (as
     `launch`, on an unsplit prefill), `accept` (a verify's drafts, from the ids its head
-    picked), `sampler` (vocabulary, of each real row the LM head runs on), `pick_rows` (as
+    picked), `ratio_stats` and `ratio_draw` (vocabulary, on a verify that draws; what a
+    top-k or top-p filter launches stays uncharged, as the view cannot tell it),
+    `sampler` (vocabulary, of each real row the LM head runs on, then 1 where a verify
+    that draws has those two in its place), `pick_rows` (as
     `hc_mix`, only where its `most` leaves rows out or repeats some), `pcp_gather` (bytes
     a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
@@ -593,10 +596,16 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
         return None if fused else Work({}, 2 * rows * d[0])
     split = view.micro_batch_tokens is not None
+    rows, requests = sum_tokens(view.decode), len(view.decode)
     if m.kind == "accept":
         # A row: the head's id and the index of the draft's read, the id kept written.
-        rows = sum_tokens(view.decode)
-        return Work({}, 16 * rows) if rows > len(view.decode) else None
+        return Work({}, 16 * rows) if rows > requests else None
+    ratio = rows > requests and view.draws
+    if m.kind in ("ratio_stats", "ratio_draw"):
+        rows = requests if m.kind == "ratio_draw" else rows - requests
+        return Work({}, rows * d[0] * act) if ratio else None
+    if m.kind == "sampler" and ratio and len(d) > 1:
+        return None  # `ratio_draw` picks the bonus id
     if m.kind == "sampler":
         rows = min(sampled, len(view.prefill) + sum_tokens(view.decode))
         return Work({}, rows * (d[0] * act + 4))
