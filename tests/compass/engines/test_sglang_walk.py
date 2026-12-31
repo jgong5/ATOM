@@ -1646,7 +1646,7 @@ def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
         assert _work(aiter, view, 10, 0).bytes == moved
         work = _work(triton, view, 10, 0)
         assert work.bytes == moved
-        assert work.launches == 8 + (4 * chunks or 2)
+        assert work.launches == 7 + (4 * chunks or 2)
 
 
 @pytest.mark.parametrize(
@@ -1680,15 +1680,14 @@ def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
         walk.walk(layer, torch.float8_e4m3fn, True, (b, b), True)
         for b in ("triton", "aiter")
     )
-    # Past the first, the attention launches eight kernels a layer, or seven with nothing
-    # cached, where Triton joins K in one, and four a chunk,
-    # or two where one launch attends the prefix and the new tokens; the projection
-    # launches `own` for the new tokens' input and `up` a chunk. aiter's quantizes the
-    # context it reads back whatever the scale.
+    # Past the first, the attention launches seven kernels a layer, K's join one of them,
+    # and over a prefix four a chunk, or two where one launch attends the prefix and the
+    # new tokens; the projection launches `own` for the new tokens' input and `up` a
+    # chunk. aiter's quantizes the context it reads back whatever the scale.
     for batch, tokens, past, past_aiter in (
-        (view, 271, [8 + 4 * 256, own + up * 256], [11, up - 1]),
-        (most, 128, [10, own + up], [11, up - 1]),
-        (small, 128, [10, own + up], [11, up - 1]),
+        (view, 271, [7 + 4 * 256, own + up * 256], [11, up - 1]),
+        (most, 128, [9, own + up], [11, up - 1]),
+        (small, 128, [9, own + up], [11, up - 1]),
         (fresh, 128, [7, own], [8, own]),
     ):
         assert [_work(m, batch, tokens, 0).launches for m in triton] == past
@@ -1703,10 +1702,10 @@ def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
             bare = _work(dataclasses.replace(m, quantized=()), batch, tokens, 0)
             assert _work(m, batch, tokens, 0).bytes - bare.bytes == 512 * rows
     roofline = StepRooflineBackend(MACHINE, triton)
-    floors = [(1 + 8 + 4 * 256) * floor, (1 + own + up * 256) * floor]
+    floors = [(1 + 7 + 4 * 256) * floor, (1 + own + up * 256) * floor]
     assert list(_terms(roofline, view).values()) == pytest.approx(floors)
     # The short prefills' floors exceed the time of the bytes their attention moves.
-    for batch, kernels in ((small, 11), (fresh, 8)):
+    for batch, kernels in ((small, 10), (fresh, 8)):
         attended = next(iter(_terms(roofline, batch).values()))
         assert attended == pytest.approx(kernels * floor)
 
@@ -1905,7 +1904,7 @@ def test_an_mi308xs_captured_decode_multiplies_the_latent_queries_in_fp8(
 @pytest.mark.parametrize(
     ("heads", "cache", "backends", "device", "sarvam", "launches", "projected"),
     [
-        (12, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 7, 10), (0, 1)),
+        (12, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 7, 9), (0, 1)),
         (16, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 4, 4), (0, 1)),
         (12, "bf16", ("triton", "triton"), "gfx95", False, (4, 3, 2, 3), (0, 1)),
         (12, "fp8", ("triton", "triton"), "gfx95", True, (5, 4, 4, 4), (1, 1)),
