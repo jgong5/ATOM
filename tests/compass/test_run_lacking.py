@@ -486,13 +486,16 @@ def test_the_steps_asked_of_the_roofline_are_those_the_arguments_schedule(
     assert [r for v in views for r in v.requests] == asked
 
 
-def test_a_moe_and_a_block_drafter_s_over_data_parallel_ranks_print_nothing(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "method, runs", [("dspark", {"draft": 5}), ("mtp", {"passes": 1})]
+)
+def test_a_moe_and_its_drafter_s_over_data_parallel_ranks_print_nothing(
+    tmp_path, monkeypatch, method, runs
 ):
     moe = Module("experts", "moe", EP_OFF, "fp4", ranks=2)
-    drafted = dataclasses.replace(moe, name="draft.experts", draft=5)
+    drafted = dataclasses.replace(moe, name="draft.experts", **runs)
     monkeypatch.setattr(node, "_child", lambda fn, *args: [moe, drafted])
-    args = ["--model", str(tmp_path), "-dp", "2", "--method", "dspark"]
+    args = ["--model", str(tmp_path), "-dp", "2", "--method", method]
 
     assert lacking._unclassified(args, MachineSpec.from_mapping(B0)) == []
 
