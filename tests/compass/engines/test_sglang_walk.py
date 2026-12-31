@@ -346,11 +346,11 @@ def test_an_mrope_of_one_position_rotates_an_operator_a_kernel(three, kernels):
         return [m.kernels for m in modules if m.kind == "rotary"]
 
     assert ran(walked) == [kernels]
-    for rows in (1, 8):  # Q's and K's
-        assert ran(walk.compiled(walked, rows)) == [2]
+    for rows in (1, 8):  # one reads its table, and Q's and K's
+        assert ran(walk.compiled(walked, rows)) == [3]
     layer.self_attn.attn.tp_k_head_num = HEADS  # as wide as Q, so both in one
     walked = walk.walk(layer, torch.bfloat16)
-    assert ran(walk.compiled(walked, 8)) == [1]
+    assert ran(walk.compiled(walked, 8)) == [2]
 
 
 def _around(attention, **attrs) -> nn.Module:
@@ -381,6 +381,7 @@ Q, K = HEADS * HEAD_DIM, KV_HEADS * HEAD_DIM
 @pytest.mark.parametrize(
     "attention",
     [
+        "afmoe.AfmoeAttention",
         "exaone4.Exaone4Attention",
         "sdar.SDARAttention",
         "moss_vl.MossVLSelfAttention",
@@ -395,8 +396,9 @@ def test_a_norm_a_head_copies_a_joined_projections_rows_first(attention):
     assert _launched(walked, "copy", "launch", rows=8) == [4 * Q, 4 * K]
     # One token's slice is contiguous: a view.
     assert _launched(walked, "copy", "launch", rows=1) == []
-    # A compiled decode's norms are PyTorch's, which Inductor fuses the copies into.
-    assert _launched(walk.compiled(walked, 8), "copy", "launch", rows=8) == []
+    # Inductor fuses a helper's copies into its norms, not those of a `forward`.
+    own = [4 * Q, 4 * K] if "MossVL" in attention else []
+    assert _launched(walk.compiled(walked, 8), "copy", "launch", rows=8) == own
     layer.self_attn.attn.tp_k_head_num = 1  # and one head's is as wide as the slice
     assert _launched(walk.walk(layer, torch.bfloat16), "copy") == [4 * Q]
     del layer.self_attn.qkv_proj  # nor is a projection of Q's own a slice
@@ -417,6 +419,16 @@ def test_a_layer_that_rotates_nothing_still_copies_what_it_norms():
     walked = walk.walk(layer, torch.bfloat16)
     assert _launched(walked, "launch") == []
     assert [m.fmt for m in walked if m.kind == "attention"] == ["bf16"]
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_an_afmoe_rotates_in_its_local_attention_alone(local):
+    layer = _around("afmoe.AfmoeAttention", is_local_attention=local)
+    walked = walk.walk(layer, torch.bfloat16)
+    assert _kernels(walked, "rotary") == [1] * local
+    assert _kernels(walk.compiled(walked, 8), "rotary") == [2] * local
+    assert _launched(walked, "copy", rows=2) == [4 * Q, 4 * K]
+    assert _launched(walked, "copy", rows=1) == []
 
 
 def test_a_qwen3s_kernel_that_norms_and_rotates_copies_no_rows():
@@ -442,13 +454,13 @@ def test_a_minicpm_casts_q_and_k_to_fp32_to_rotate_them_and_back():
     )
     assert _launched(walked, "rotary") == [2 * n for n in own]
     compiled = walk.compiled(walked, 8)
-    assert _launched(compiled, "launch", rows=8) == []
-    assert _launched(compiled, "rotary", rows=8) == own  # it reads and writes bf16
+    assert _launched(compiled, "launch", rows=8) == casts
+    assert _launched(compiled, "rotary", rows=8) == [2 * n for n in own]
     layer = _around("minicpm.MiniCPMAttention")
     layer.self_attn.attn.tp_k_head_num = HEADS
     wide = walk.compiled(walk.walk(layer, torch.bfloat16), 8)
-    # Q and K run as one where K is as wide, but not in fp32.
-    assert _kernels(compiled, "rotary") == _kernels(wide, "rotary") == [2]
+    # Q and K run as one where K is as wide, in fp32 too.
+    assert (_kernels(compiled, "rotary"), _kernels(wide, "rotary")) == ([2], [1])
 
 
 @pytest.mark.parametrize("beta", [0.1, 0.0, None])
@@ -458,7 +470,8 @@ def test_a_ministral3_scales_q_by_its_positions(beta):
     # Seven operators over a value a token, then Q's product; none that change nothing.
     want = [0] * 7 + [4 * Q] if beta else []
     assert _launched(walked, "launch") == _launched(walked, "launch", rows=1) == want
-    assert _launched(walk.compiled(walked, 8), "launch", rows=8) == []
+    # The first five are a helper's, one kernel with its cast.
+    assert _launched(walk.compiled(walked, 8), "launch", rows=8) == want[5:]
 
 
 def test_a_minicpm3_copies_into_and_out_of_its_latent_attention():
@@ -472,12 +485,13 @@ def test_a_minicpm3_copies_into_and_out_of_its_latent_attention():
     assert _launched(walked, *kinds) == [latent, rope, 0, 0, out]
     assert _launched(walked, *kinds, rows=8) == [latent, rope, 0, 0, out]
     assert _launched(walked, *kinds, rows=1) == [rope, 0, 0]
-    # A norm reads the latent's copy, and a linear the output's.
-    assert _launched(walk.compiled(walked, 8), *kinds, rows=8) == [out]
-    assert _launched(walk.compiled(walked, 1), *kinds, rows=1) == []
-    layer.self_attn.rotary_emb._force_native = True
-    walked = walk.walk(layer, torch.bfloat16, mla=True)
-    assert _launched(walk.compiled(walked, 8), *kinds, rows=8) == [out]
+    # Its `forward` writes them, so a compiled decode launches them too.
+    for native in False, True:
+        layer.self_attn.rotary_emb._force_native = native
+        walked = walk.walk(layer, torch.bfloat16, mla=True)
+        ran = _launched(walk.compiled(walked, 8), *kinds, rows=8)
+        assert ran == [latent, rope, 0, 0, out]
+        assert _launched(walk.compiled(walked, 1), *kinds, rows=1) == [rope, 0, 0]
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
@@ -501,8 +515,10 @@ def test_an_olmo2_norms_q_and_k_an_operator_a_kernel(ranks):
         assert kernels == [own, own, 1, 1]
 
 
-@pytest.mark.parametrize("rope, rotation", [(Rotary, 7), (MRope, 19)])
-def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(rope, rotation):
+@pytest.mark.parametrize("rope, rotation, own", [(Rotary, 7, 4), (MRope, 19, 5)])
+def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(
+    rope, rotation, own
+):
     tree = _qwen3_8b()
     native = {"rotary_dim": HEAD_DIM, "mrope_section": [24, 20, 20]}
     for layer in tree.model.layers:
@@ -523,7 +539,7 @@ def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(rope, rotat
     norms = 2 * (8 + 8) + 7 + 3 * 10 + 10
     assert launches(walked) == [norms, 2 * rotation, 2 * 2, 2]
     fused = {(m.kind, m.kernels) for m in walk.compiled(walked, 8) if m.kernels > 1}
-    assert fused == {("rotary", 4)}
+    assert fused == {("rotary", own)}
     # Q's norm reads bf16 and writes fp32; a layer's norm and the embedding are in fp32.
     layer = [6 * Q, 6 * K, 8 * HIDDEN, 8 * HIDDEN]
     want = [8 * HIDDEN, *layer, *layer, 8 * HIDDEN]
@@ -653,11 +669,10 @@ def test_an_output_gate_is_priced_the_launches_the_source_runs(model, gate, rank
         Work({}, 512 * wide * 4),
         Work({}, 512 * wide * 6),
     ]
-    fused = [m for m in walk.compiled(walked, 32) if m in launched]
-    assert fused == launched[1:]
+    assert [m for m in walk.compiled(walked, 32) if m in launched] == launched
 
 
-@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("staged, ranks", [(False, 1), (True, 1), (True, 2)])
 @pytest.mark.parametrize(
     "named, value, scales",
     [
@@ -670,18 +685,23 @@ def test_an_output_gate_is_priced_the_launches_the_source_runs(model, gate, rank
         ("hidden_size", HIDDEN, 0),
     ],
 )
-def test_a_model_scales_its_embedding_where_its_config_says_so_unless_compiled(
-    named, value, scales, ranks
+def test_a_model_scales_its_embedding_where_its_config_says_so(
+    named, value, scales, staged, ranks
 ):
     tree = _qwen3_8b()
     tree.model.embed_tokens.tp_size = ranks
+    if staged:
+        tree.model.layers[-1].stage = _stage()
     bare = walk.walk(tree, torch.bfloat16)
     tree.model.config = NS(**{named: value})
     walked = walk.walk(tree, torch.bfloat16)
     # It reads and writes a bf16 element.
     assert _launched(walked, "launch", rows=32) == [HIDDEN * 4] * scales
     assert [m for m in walked if m.kind != "launch"] == bare
-    assert walk.compiled(walked, 32) == walk.compiled(bare, 32)
+    # The model's `forward` writes it, but up to the first stage that is one graph, where
+    # Inductor fuses it into the lookup. A sum over the ranks stands between.
+    ran = _launched(walk.compiled(walked, 32), "launch", rows=32)
+    assert ran == [HIDDEN * 4] * (scales and not (staged and ranks == 1))
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
@@ -728,10 +748,14 @@ def test_a_minicpm_divides_every_row_of_its_last_norm_compiled_or_not():
     assert _past_norm(tree, 5, 5, graph=8) == [(1, 8 * 4 * HIDDEN)]  # the pads' too
 
 
+@pytest.mark.parametrize("ranks", [1, 2])
 @pytest.mark.parametrize("fp32", [False, True])
 @pytest.mark.parametrize("scale", [None, 0.25, 1.0])
-def test_a_logit_scale_is_a_launch_unless_inductor_writes_the_product(scale, fp32):
+def test_a_logit_scale_is_a_launch_unless_inductor_writes_the_product(
+    scale, fp32, ranks
+):
     tree = _qwen3_8b()
+    tree.lm_head.tp_size = ranks
     tree.lm_head.weight = nn.Parameter(tree.lm_head.weight[: VOCAB // 2])
     attrs = {"logit_scale": scale, "use_fp32_lm_head": fp32}
     tree.logits_processor.__dict__.update(attrs)
@@ -739,7 +763,8 @@ def test_a_logit_scale_is_a_launch_unless_inductor_writes_the_product(scale, fp3
     row, runs = (1 + fp32) * 4 * VOCAB // 2, scale is not None
     assert _past_norm(tree, 512, 1) == [(1, row)] * runs
     assert _past_norm(tree, 512, 0) == []
-    assert _past_norm(tree, 5, 5, graph=8) == [(1, 8 * row)] * (runs and fp32)
+    copy = [(1, 0)] * (ranks - 1)  # the gather's, behind it
+    assert _past_norm(tree, 5, 5, graph=8) == [(1, 8 * row)] * (runs and fp32) + copy
     assert _past_norm(tree, 1, 1, graph=1) == []
 
 
@@ -789,32 +814,42 @@ class _Facts:
         return h * 0.5
 
 
-def _stage(norm=None, **declared) -> NS:
-    return NS(norm=norm, declaration=NS(terminal=False, **declared))
+def _stage(norm=None, kind="FFN", **declared) -> NS:
+    facts = {"read": NS(is_plain_norm=False), "update": NS(is_plain_add=False)}
+    facts |= {"kind": NS(name=kind), "previous": None, "terminal": False, **declared}
+    return NS(norm=norm, declaration=NS(**facts))
 
 
-POST = _stage(
-    update=_cls(L + "layer_boundary.residual.post_norm.PostNormAdd", object)()
-)
+def _post(norm=None) -> NS:
+    add = _cls(L + "layer_boundary.residual.post_norm.PostNormAdd", object)()
+    add.norm, add.is_plain_add = norm, False
+    return _stage(update=add)
+
+
 APART = _cls(L + "layer_boundary.residual.add_norm.UnfusedNormReadout", object)()
-GRANITE = _stage(read=APART, output_transform=NS(apply=_Facts().scale))
+APART.is_plain_norm = False
+SCALED = {"read": APART, "output_transform": NS(apply=_Facts().scale)}
+GRANITE = [_stage(kind="ATTENTION", **SCALED), _stage(**SCALED, terminal=True)]
 NORMED = _stage(output_transform=NS(apply=_with(RMSNorm, HIDDEN)))  # GLM-4's
 
 
 @pytest.mark.parametrize(
-    ("forward", "stages", "moved"),
+    ("forward", "stages", "moved", "compiled"),
     [
-        pytest.param(_sandwich, [], (6, 6), id="sums"),
-        pytest.param(_scaled, [], (4, 4, 6, 6), id="scaled-sums"),
-        pytest.param(_multiplied, [], (4, 4), id="scalings"),
-        pytest.param(_halved, [], (), id="branch"),
-        pytest.param(_halved, [POST] * 2, (6, 6), id="stages"),  # EXAONE 4's
-        pytest.param(_whole, [GRANITE] * 2, (4, 4, 6, 6), id="granite-4.0"),
-        pytest.param(_whole, [NORMED] * 2, (), id="norms"),
+        pytest.param(_sandwich, [], (6, 6), (6, 6), id="sums"),
+        pytest.param(_scaled, [], (4, 4, 6, 6), (4, 4, 6, 6), id="scaled-sums"),
+        pytest.param(_multiplied, [], (4, 4), (4, 4), id="scalings"),
+        pytest.param(_halved, [], (), (), id="branch"),
+        # EXAONE 4's, each in one kernel with its norm.
+        pytest.param(_halved, [_post()] * 2, (6, 6), (), id="stages"),
+        # The attention's scaling and sum run in the next stage's graph, ahead of a norm.
+        # The last of the MLP's do not.
+        pytest.param(_whole, GRANITE, (4, 4, 6, 6), (4, 6), id="granite-4.0"),
+        pytest.param(_whole, [NORMED] * 2, (), (), id="norms"),
     ],
 )
 def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
-    forward, stages, moved
+    forward, stages, moved, compiled
 ):
     tree = _qwen3_8b(layers=2)
     layer = tree.model.layers[1]
@@ -826,36 +861,52 @@ def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
         setattr(layer, f"stage{i}", stage)
     walked = walk.walk(tree, torch.bfloat16)
     view = project.batch_view(_extend([_req("a")], [0], [512]))
-    # Inductor fuses them all into the norms.
-    for modules, each in (walked, moved), (walk.compiled(walked, 32), ()):
+    for modules, each in (walked, moved), (walk.compiled(walked, 32), compiled):
         own = [m for m in modules if m.kind == "launch"]
         # Bytes an element: a sum reads two bf16 and writes one, a scaling reads one.
         assert [_work(m, view, 512, 0) for m in own] == [
             Work({}, 512 * HIDDEN * n) for n in each
         ]
         assert {m.layer for m in own} <= {1}
-    walked = [dataclasses.replace(m, residual=0) for m in walked if m.kind != "launch"]
-    assert walked == bare
+    walked = [m for m in walked if m.kind != "launch"]
+    assert [dataclasses.replace(m, residual=0, other=None) for m in walked] == bare
+
+
+def test_a_compiled_minicpm3_launches_what_its_forwards_write():
+    tree = _qwen3_8b(layers=3)
+    tree.model.config = NS(scale_emb=12)
+    for layer in tree.model.layers:
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": _scaled})
+        attrs = {"num_local_heads": 40, "v_head_dim": 64}
+        layer.self_attn = _around("minicpm3.MiniCPM3AttentionMLA", **attrs).self_attn
+        layer.self_attn.attn.__dict__.update(head_dim=288, v_head_dim=256)
+    compiled = walk.compiled(walk.walk(tree, torch.bfloat16, mla=True), 8)
+    # The embedding's scale and, a layer, five copies, two scalings and two sums.
+    assert len(_launched(compiled, "launch", "copy", rows=8)) == 1 + 3 * 9
 
 
 @pytest.mark.parametrize(
-    "stage, names, want",
+    "names, want",
     [
-        # It reads the residual and writes the sum, but the last, which nothing reads.
-        (GRANITE, "input post_attention", [2, 2, 2, 1, 0]),
-        # EXAONE 4's write the sum in place of what they norm. The last sum's kernel runs
-        # the final norm.
-        (POST, "post_attention post_feedforward", [1] * 4),
+        # Granite 4.0's read the residual and write the sum, once there is one. The last
+        # addition is a launch of its own.
+        ("input post_attention", [0, 2, 2, 2, 0]),
+        # EXAONE 4's write the sum in place of what they norm. The final norm is alone.
+        ("post_attention post_feedforward", [1, 1, 1, 1, 0]),
     ],
 )
-def test_a_compiled_norm_moves_what_the_addition_in_its_kernel_does(stage, names, want):
-    tree = _qwen3_8b(layers=2)
+def test_a_compiled_norm_moves_what_the_addition_in_its_graph_does(names, want):
+    tree, before = _qwen3_8b(layers=2), None
     for layer in tree.model.layers:
         layer.__class__ = type("Layer", (nn.Module,), {"forward": _whole})
         del layer.input_layernorm, layer.post_attention_layernorm
         for name in names.split():
-            setattr(layer, f"{name}_layernorm", _with(RMSNorm, HIDDEN))
-        layer.attn_stage, layer.mlp_stage = stage, stage
+            norm = _with(RMSNorm, HIDDEN)
+            setattr(layer, f"{name}_layernorm", norm)
+            read = _stage(norm, read=APART, previous=before)
+            stage = read if "input" in names else _post(norm)
+            setattr(layer, f"{name}_stage", stage)
+            before = stage.declaration
     walked = walk.walk(tree, torch.bfloat16)
     view = project.batch_view(_decode(*[512] * 32))
 
@@ -902,6 +953,14 @@ def test_a_norm_handed_the_residual_reads_it_and_writes_the_sum(at_exit):
     assert {m.name: m.residual for m in compiled if m.residual} == want
 
 
+def test_a_models_own_call_of_its_last_norm_writes_the_sum_compiled_or_not():
+    tree = _qwen3_8b()  # as Granite's, whose layers declare no stages
+    tree.model.__class__ = type("Model", (nn.Module,), {"forward": _ends})
+    walked = walk.walk(tree, torch.bfloat16)
+    for modules in walked, walk.compiled(walked, 32):
+        assert [m.residual for m in modules if m.name == "model.norm"] == [2]
+
+
 def _glimmer(self, h):
     h = h + self.post_attn_layernorm(self.self_attn(self.input_layernorm(h)))
     return h + self.post_ffn_layernorm(self.mlp(self.post_attention_layernorm(h)))
@@ -922,43 +981,6 @@ def _glm4(self, h):
     return self.ffn_boundary.finish(self.mlp(h))
 
 
-@pytest.mark.parametrize(
-    "forward, names, sums",
-    [
-        # Ahead of the attention and behind it, then of the MLP.
-        (_glimmer, "input post_attn post_attention post_ffn", [2, 2, 2, 1, 0]),
-        (_afmoe, "input post_attention pre_mlp post_mlp", [2, 2, 2, 1, 0]),
-        (_glm4, "input post_self_attn post_attention post_mlp", [0, 2, 2, 2, 1]),
-    ],
-)
-def test_a_blocks_output_norm_runs_in_the_kernel_of_the_next_norm(forward, names, sums):
-    tree, before, ahead = _qwen3_8b(layers=2), None, []
-    names = [f"{n}_layernorm" for n in names.split()]
-    for i, layer in enumerate(tree.model.layers):
-        layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
-        del layer.input_layernorm, layer.post_attention_layernorm
-        for name in names:
-            setattr(layer, name, _with(RMSNorm, HIDDEN))
-        ahead += [f"model.layers.{i}.{n}" for n in names[::2]]
-        for at, stage in enumerate(["attn", "ffn"] if forward is _glm4 else []):
-            norm, output = (getattr(layer, n) for n in names[2 * at :][:2])
-            facts = {"output_transform": NS(apply=output), "previous": before}
-            plain = {"read": NS(is_plain_norm=True), "update": NS(is_plain_add=True)}
-            setattr(layer, f"{stage}_boundary", _stage(norm, **facts, **plain))
-            before = getattr(layer, f"{stage}_boundary").declaration
-    if before:
-        before.terminal = True
-        tree.model.__class__ = type("Model", (nn.Module,), {"forward": _ends})
-    walked = walk.walk(tree, torch.bfloat16)
-    eager, norms = (
-        [m for m in modules if m.kind == "norm" and ".self_attn." not in m.name]
-        for modules in (walked, walk.compiled(walked, 32))
-    )
-    assert len(eager) == 9
-    assert [m.name for m in norms] == [*ahead, "model.norm"]
-    assert [m.residual for m in norms] == sums
-
-
 def _norms_first(self, ids):  # Muse Glimmer's model
     h = self.embed_norm(self.embed_tokens(ids))
     for i, layer in enumerate(self.layers):
@@ -966,18 +988,47 @@ def _norms_first(self, ids):  # Muse Glimmer's model
     return self.norm(h)
 
 
-def test_a_compiled_step_norms_its_embedding_in_the_first_layers_first_norm():
-    tree = _qwen3_8b()
+@pytest.mark.parametrize(
+    "forward, names, sums",
+    [
+        # Ahead of the attention and behind it, then of the MLP: each a kernel.
+        (_glimmer, "input post_attn post_attention post_ffn", [0] * 10),
+        (_afmoe, "input post_attention pre_mlp post_mlp", [0] * 10),
+        # The attention's output norm runs in the next stage's graph, ahead of its norm.
+        (_glm4, "input post_attention post_mlp post_self_attn", [0, 2, 0, 2, 2, 0, 1]),
+    ],
+)
+def test_a_blocks_output_norm_shares_a_kernel_in_a_stage_alone(forward, names, sums):
+    tree, before = _qwen3_8b(layers=2), None
+    names = [f"{n}_layernorm" for n in names.split()]
     for layer in tree.model.layers:
-        layer.__class__ = type("Layer", (nn.Module,), {"forward": _afmoe})
-        layer.pre_mlp_layernorm = _with(RMSNorm, HIDDEN)
-        layer.post_mlp_layernorm = _with(RMSNorm, HIDDEN)
-    tree.model.__class__ = type("Model", (nn.Module,), {"forward": _norms_first})
-    bare = walk.walk(tree, torch.bfloat16)
-    tree.model.embed_norm = _with(RMSNorm, HIDDEN)
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
+        del layer.input_layernorm, layer.post_attention_layernorm
+        for name in names:
+            setattr(layer, name, _with(RMSNorm, HIDDEN))
+        if forward is not _glm4:
+            continue
+        first, second, last, after = (getattr(layer, n) for n in names)
+        for at, norm, output in ("attn", first, after), ("ffn", second, last):
+            facts = {"output_transform": NS(apply=output), "previous": before}
+            plain = {"read": NS(is_plain_norm=True), "update": NS(is_plain_add=True)}
+            kind = "ATTENTION" if at == "attn" else "FFN"
+            stage = _stage(norm, kind, **facts, **plain)
+            setattr(layer, f"{at}_boundary", stage)
+            before = stage.declaration
+    if before:
+        before.terminal, ran = True, _ends
+    else:
+        tree.model.embed_norm, ran = _with(RMSNorm, HIDDEN), _norms_first
+    tree.model.__class__ = type("Model", (nn.Module,), {"forward": ran})
     walked = walk.walk(tree, torch.bfloat16)
-    assert len(walked) == len(bare) + 1
-    assert walk.compiled(walked, 32) == walk.compiled(bare, 32)
+    eager, norms = (
+        [m for m in modules if m.kind == "norm" and ".self_attn." not in m.name]
+        for modules in (walked, walk.compiled(walked, 32))
+    )
+    alone = [m for m in eager if not before or "post_self" not in m.name]
+    assert [m.name for m in norms] == [m.name for m in alone]
+    assert [m.residual for m in norms] == sums
 
 
 Gemma = _cls(L + "layernorm.GemmaRMSNorm")
@@ -1428,14 +1479,25 @@ def test_an_unpadded_latent_decode_runs_lean_in_its_own_graph_or_by_the_flag():
         assert ("fp32" in work.flops_by_format) == standard
 
 
-def test_a_gfx1250s_fp32_products_are_refused_by_name():
-    """AMD states a peak of 315 TFLOPS in fp32 for MI455X (amd.com, the product page
-    of Instinct MI455X), but no probe has read the share of it a kernel reaches."""
-    path = Path(__file__).parents[1] / "machines" / "mi455-b0.json"
-    machine = MachineSpec.from_mapping(json.loads(path.read_text()))
-    m = Module("", "latent_attention", (128, 1, 512, 64), "fp8", upcast=True)
+@pytest.mark.parametrize(
+    ("kind", "dims"),
+    [("latent_attention", (128, 1, 512, 64)), ("attention", (32, 8, 128))],
+)
+def test_a_gfx1250s_prefill_takes_its_fp32_products_time(kind, dims):
+    """On `mi455-b0` alone: no probe has read fp32 on the A0 samples."""
+    machines = Path(__file__).parents[1] / "machines"
+    a0, b0 = (
+        MachineSpec.from_mapping(json.loads((machines / name).read_text()))
+        for name in ("mi455-a0.json", "mi455-b0.json")
+    )
+    m = Module("", kind, dims, "fp8", upcast=True)
+    view = project.batch_view(_extend([_req("a")], [0], [8192]))
+    work = _work(m, view, 0, 0)
+    rate = 315e12 * b0.value("device.compute.derate.fp32")
+    seconds = work.flops_by_format["fp32"] / rate
+    assert seconds < price(work, b0) < 1.2 * seconds
     with pytest.raises(SpecRefusal, match="device.compute.fp32_flops"):
-        price(_work(m, project.batch_view(_decode(8192)), 0, 0), machine)
+        price(work, a0)
 
 
 #: The widths DeepSeek-V3's attention multiplies over up-projected and latent keys.
@@ -1595,7 +1657,7 @@ def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
         assert _work(aiter, view, 10, 0).bytes == moved
         work = _work(triton, view, 10, 0)
         assert work.bytes == moved
-        assert work.launches == 8 + (4 * chunks or 2)
+        assert work.launches == 7 + (4 * chunks or 2)
 
 
 @pytest.mark.parametrize(
@@ -1629,15 +1691,15 @@ def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
         walk.walk(layer, torch.float8_e4m3fn, True, (b, b), True)
         for b in ("triton", "aiter")
     )
-    # Past the first, the attention launches eight kernels a layer and four a chunk,
-    # or two where one launch attends the prefix and the new tokens; the projection
-    # launches `own` for the new tokens' input and `up` a chunk. aiter's quantizes the
-    # context it reads back whatever the scale.
+    # Past the first, the attention launches seven kernels a layer, K's join one of them,
+    # and over a prefix four a chunk, or two where one launch attends the prefix and the
+    # new tokens; the projection launches `own` for the new tokens' input and `up` a
+    # chunk. aiter's quantizes the context it reads back whatever the scale.
     for batch, tokens, past, past_aiter in (
-        (view, 271, [8 + 4 * 256, own + up * 256], [11, up - 1]),
-        (most, 128, [10, own + up], [11, up - 1]),
-        (small, 128, [10, own + up], [11, up - 1]),
-        (fresh, 128, [8, own], [8, own]),
+        (view, 271, [7 + 4 * 256, own + up * 256], [11, up - 1]),
+        (most, 128, [9, own + up], [11, up - 1]),
+        (small, 128, [9, own + up], [11, up - 1]),
+        (fresh, 128, [7, own], [8, own]),
     ):
         assert [_work(m, batch, tokens, 0).launches for m in triton] == past
         assert [_work(m, batch, tokens, 0).launches for m in aiter] == past_aiter
@@ -1651,10 +1713,10 @@ def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
             bare = _work(dataclasses.replace(m, quantized=()), batch, tokens, 0)
             assert _work(m, batch, tokens, 0).bytes - bare.bytes == 512 * rows
     roofline = StepRooflineBackend(MACHINE, triton)
-    floors = [(1 + 8 + 4 * 256) * floor, (1 + own + up * 256) * floor]
+    floors = [(1 + 7 + 4 * 256) * floor, (1 + own + up * 256) * floor]
     assert list(_terms(roofline, view).values()) == pytest.approx(floors)
     # The short prefills' floors exceed the time of the bytes their attention moves.
-    for batch, kernels in ((small, 11), (fresh, 9)):
+    for batch, kernels in ((small, 10), (fresh, 8)):
         attended = next(iter(_terms(roofline, batch).values()))
         assert attended == pytest.approx(kernels * floor)
 
@@ -1853,12 +1915,12 @@ def test_an_mi308xs_captured_decode_multiplies_the_latent_queries_in_fp8(
 @pytest.mark.parametrize(
     ("heads", "cache", "backends", "device", "sarvam", "launches", "projected"),
     [
-        (12, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 8, 10), (0, 1)),
-        (16, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 5, 4), (0, 1)),
-        (12, "bf16", ("triton", "triton"), "gfx95", False, (4, 3, 3, 3), (0, 1)),
+        (12, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 7, 9), (0, 1)),
+        (16, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 4, 4), (0, 1)),
+        (12, "bf16", ("triton", "triton"), "gfx95", False, (4, 3, 2, 3), (0, 1)),
         (12, "fp8", ("triton", "triton"), "gfx95", True, (5, 4, 4, 4), (1, 1)),
         (12, "fp8", ("unified", "triton"), "gfx95", False, (5, 5, 4, 4), (1, 1)),
-        (12, "fp8", ("triton", "triton"), "gfx1250", False, (1, 0, 5, 4), (0, 1)),
+        (12, "fp8", ("triton", "triton"), "gfx1250", False, (1, 0, 4, 4), (0, 1)),
         (12, "fp8", ("triton", "triton"), "gfx1250", True, (5, 4, 4, 4), (1, 1)),
         (12, "fp8", ("aiter", "aiter"), "gfx95", False, (1, 1, 8, 11), (0, 0)),
         (12, "bf16", ("aiter", "aiter"), "gfx95", False, (1, 1, 6, 7), (0, 0)),

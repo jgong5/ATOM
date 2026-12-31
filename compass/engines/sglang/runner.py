@@ -20,7 +20,8 @@ launch returns.
 
 A run that prices by a fitted step law and host law charges the scheduler's own time
 too: a pass's ``E`` before its launch, the launch's ``W_launch``, and ``W_post`` once
-the step's result is read. A step then ends no earlier than its launch returns. A pass
+the step's result is read. A step then starts on an idle device ``W_graph`` into its
+launch, where the law states it, and ends no earlier than its launch returns. A pass
 that launches nothing takes the ``E`` of an ``idle`` one, but on a server with nothing
 to do, which waits on its clock.
 
@@ -210,7 +211,11 @@ class Worker(tp_worker.TpModelWorker):
                     )
             launched = rt.now + host["E"]
             returned, self.last = serve_laws.charge(
-                launched, host["W_launch"], cost.seconds, self.last
+                launched,
+                host["W_launch"],
+                cost.seconds,
+                self.last,
+                host.get(serve_laws.GRAPH, 0.0),
             )
             if returned > rt.now:
                 rt.advance_to(returned)

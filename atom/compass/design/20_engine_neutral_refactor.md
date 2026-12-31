@@ -1508,10 +1508,12 @@ registry and without a profiler. They write each batch as `project.batch_view` r
   vLLM's are, in fours, so that no label comes from the launch straight after the wait for a
   held step. Its long kernel is queued right after `init_forward_metadata`: before the step it
   would hold a prompt's launch, which waits there (below). A step that replays a graph is not
-  held: it launches in about 1 ms, and a hold moves its reading by at most 0.06.
+  held: it launches in 1.2 to 1.5 ms, and a hold moves its reading by at most 0.06.
 - **Host time.** `E` runs from the pass's start, intake included, to the forward's entry;
   `W_launch` from there to the wait for a result, or the pass's end, less blocking HIP calls; `W_post` from the result's
-  arrival to the pass's end, at the kind of the step it reads. An idle pass is timed to its read, or whole.
+  arrival to the pass's end, at the kind of the step it reads. `W_graph` runs from the forward's entry
+  to the step's first kernel, its graph or an eager step's first after the attention metadata, and is
+  kept where the card has run out of work by the launch's end. An idle pass is timed to its read, or whole.
   `E` keeps the passes that admit requests, which ATOM's law leaves out: here that work is
   most of an idle server's 2.7 ms.
 
@@ -1550,12 +1552,18 @@ schedule puts it, and only the launch and the clock's advances are the law's:
 ```
 launch = now + E
 return = launch + W_launch
-end    = max(max(launch, end of the step before) + D, return)
+end    = max(max(launch + W_graph, end of the step before) + D, return)
 read   = max(return, end of the step read), then W_post
 ```
 
 `event_loop_overlap` reads the step before, and `event_loop_normal` the one just launched.
 Each wait is one `max`, so it counts once: host time behind a running step delays nothing.
+`W_graph` is topic 18's: the part of `W_launch` before the graph's launch, fitted per kind on
+steps that start on an idle card. Here an eager step has it too, up to its first kernel after
+`init_forward_metadata`, since `D` starts there; ATOM's multi labels run from the entry. A law
+without it starts each step at its launch.
+A control that held the launch 1, 2 and 4 ms before the graph moved the end of a step on an idle
+card by 0.97 to 4.02 ms under either schedule, and of one behind a running step by at most 0.05.
 
 | Case | Priced or refused |
 |---|---|
@@ -1575,8 +1583,7 @@ intake of a request (the `host` entry's `http_intake`), and these, until each is
 |---|---|
 | A prompt's launch waits for the step before, in SGLang's `masked_fill_` ([#6144](https://github.com/jgong5/ATOM/issues/6144)): an inefficiency, which Compass does not price | The earlier result is early, by a median of 11 to 12 ms after a decode and 39 to 40 after a prompt step. A prompt step shorter than its launch also ends early, by the difference or by what the step before had left, the smaller: at one token about 29 ms behind a long prompt step and 11 to 12 behind a decode, at 200 none. Each such step adds its own, so over a queue the loss adds up and delays every running decode |
 | Page order ([#6228](https://github.com/jgong5/ATOM/issues/6228)) | Cheap once two or more streams have filled the pool. On the pages of simulated serves of 2 to 8 streams it adds up to 6% to a prompt's attention. It adds 4 to 10% to a decode's over 4 or 8 rows (about 3% of the step), and up to 28% to a one-row decode's (at most 7% of the step). No price has a term for it: the cost follows how many separate regions of the pool nearby tokens lie on, which no statistic of a batch states |
-| A graph decode that starts on an idle card ([#6428](https://github.com/jgong5/ATOM/issues/6428)) | It ends about 1 ms later than its launch and `D`: some 7% of them under the overlap schedule, all without it |
-| An idle server's prompt step | Cheap by 1.6 to 2.7 ms from 200 tokens: about 1 before the attention metadata ends, the rest not isolated. S5's free steps read it again; no constant is added |
+| An idle server's prompt step | It was cheap by 1.6 to 2.7 ms from 200 tokens. It has the same wait: its first kernel launches 1.1 ms after the entry, which `W_graph` states. That is read, not shown by the control, since these steps scatter by more than its delays. The other 0.5 to 1.6 ms, by subtraction, is not isolated and no constant is added. In two graded serves the median error is +0.16 ms under the overlap schedule and -0.38 without it |
 
 **Shared code.** An engine may not import another (`compass-engines-independent`), so what
 both call moves to `compass/pricing/step`: from vLLM's `laws.py` the kinds, the launch rule,
@@ -2124,7 +2131,7 @@ D134, SGLang's laws: two spikes, both closed. #6142 (PR #6149 at
 products, not its attention, hold the time the roofline lacks. #6143 (PR #6164 at
 43809e7fe5e4c53364f371cd7a084c975a4a0397) found the decode attention's queue and one vector
 for the graph sizes. S1 waits on #6099, and on #6190, which may change the code it moves.
-#6144, #6228, #6428 and #6626 block no task; the section states what each leaves a run
+#6144, #6228 and #6626 block no task; the section states what each leaves a run
 off by.
 
 D134, both engines' step laws: spike #6481 (PR #6493 at

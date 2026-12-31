@@ -45,6 +45,9 @@
       "device.memory.bandwidth_bytes_per_s": {
         "origin": "datasheet"
       },
+      "device.compute.fp32_flops": {
+        "origin": "datasheet"
+      },
       "device.compute.bf16_flops": {
         "origin": "datasheet"
       },
@@ -76,6 +79,9 @@
         "origin": "assumed"
       },
       "device.memory.derate": {
+        "origin": "assumed"
+      },
+      "device.compute.derate.fp32": {
         "origin": "assumed"
       },
       "device.compute.derate.bf16": {
@@ -112,7 +118,7 @@
       "ratios",
       "carried"
     ],
-    "notes": "MI455X product page and brochure (07/26), read 2026-10-09; its 432 GB of HBM4 as GiB, since MI355X's 288 GB reads 288 GiB less 16 MiB at a real start and MI308X's 192 GB reads 192 GiB less 16 MiB | the B0 performance machines, which no card here reads: MI455X named for their stepping, at the arch the A0 samples read | no B0 card ran: mi355x-node2's derates, and its bandwidth curve over its datasheet bandwidth times MI455X's | no B0 card ran: mi355x-node2's values where no datasheet states one: its probed kernel floor and intra-node link latency, its stack, and the inter-node link latency it assumes | product name: AMD's datasheet of 07/26 names it, \"The AMD Instinct MI455X GPU is based on 5th Gen AMD CDNA architecture\", and its product page titles it alike (https://www.amd.com/content/dam/amd/en/documents/products/accelerators/instinct/amd-instinct-mi455x_brochure.pdf, https://www.amd.com/en/products/accelerators/instinct/mi400/mi455x.html, both read 2026-12-28); no B0 driver was read"
+    "notes": "MI455X product page and brochure (07/26), read 2026-10-09; its 432 GB of HBM4 as GiB, since MI355X's 288 GB reads 288 GiB less 16 MiB at a real start and MI308X's 192 GB reads 192 GiB less 16 MiB | the B0 performance machines, which no card here reads: MI455X named for their stepping, at the arch the A0 samples read | no B0 card ran: mi355x-node2's derates, and its bandwidth curve over its datasheet bandwidth times MI455X's | no B0 card ran: mi355x-node2's values where no datasheet states one: its probed kernel floor and intra-node link latency, its stack, and the inter-node link latency it assumes | product name: AMD's datasheet of 07/26 names it, \"The AMD Instinct MI455X GPU is based on 5th Gen AMD CDNA architecture\", and its product page titles it alike (https://www.amd.com/content/dam/amd/en/documents/products/accelerators/instinct/amd-instinct-mi455x_brochure.pdf, https://www.amd.com/en/products/accelerators/instinct/mi400/mi455x.html, both read 2026-12-28); no B0 driver was read | fp32 rates: AMD's MI455X product page states 315 TFLOPS of matrix FP32 (read 2026-12-31); no B0 card ran, so its derate is assumed from an MI355X reading, the device probe's best fp32 GEMM on card 0 of node mi355-gpu-43 (PTL disabled, 2026-12-31) over that card's datasheet 157.3 TFLOPS"
   },
   "device": {
     "vendor": "amd",
@@ -222,10 +228,12 @@
       "derate": 0.8146646205449939
     },
     "compute": {
+      "fp32_flops": 315000000000000.0,
       "bf16_flops": 5033000000000000.0,
       "fp8_flops": 2.0133e+16,
       "fp4_flops": 4.0265e+16,
       "derate": {
+        "fp32": 0.9792090679993891,
         "bf16": 0.6152341721559742,
         "fp8": 0.6414690354160199,
         "fp4": 0.53036309937056

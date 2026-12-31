@@ -35,6 +35,8 @@ def test_a_spec_states_its_layers_values_and_origins(stem):
     sheet, net = LAYERS[stem]
     for layer, paths in ((datasheet(sheet), DATASHEET), (network(net), NETWORK)):
         for path in paths:
+            if path == "device.compute.fp32_flops" and path not in spec.values:
+                continue  # no probe of its node read fp32, so it states no peak
             assert layer.values.get(path) == spec.values.get(path), path
             if path in spec.values:
                 # A layer file states no subject where the nodes' starts differ.

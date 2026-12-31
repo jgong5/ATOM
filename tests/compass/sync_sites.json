@@ -4487,9 +4487,9 @@
    "mechanism_why": "in compass's device probe, a measuring command which is no LP, on idle cards it refuses otherwise; a GPU command serves no simulated run"
   },
   {
-   "id": "compass/tools/drive/device_probe.py::probe::time.sleep(1)::sleep#0",
+   "id": "compass/tools/drive/device_probe.py::gemms::time.sleep(1)::sleep#0",
    "file": "compass/tools/drive/device_probe.py",
-   "symbol": "probe",
+   "symbol": "gemms",
    "call": "time.sleep",
    "expr": "time.sleep(1)",
    "shape": "sleep",

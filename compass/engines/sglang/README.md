@@ -109,7 +109,7 @@ measure with the environment the run stands for, and SGLang's own variables as i
 Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
 `compass/engines/vllm/README.md` describes. Its `tp1_mi455-b0.json` is for a run file on the machine of
 `tests/compass/machines/mi455-b0.json`, where no engine has started: MI308X's readings, `assumed`,
-for `--attention-backend triton`, whose prefills are refused there for want of an fp32 rate.
+for `--attention-backend triton`, whose prefills multiply in fp32 there.
 
 ## The simulated serve
 
@@ -164,8 +164,8 @@ plain or M-RoPE rotary embedding is a launch. A Qwen3 then fuses none of the abo
 what its norms write in fp32 and, if tied, casts its head's weight in a launch, unless its logits are fp32. Gemma's own norm stays one kernel,
 as do those aiter runs for DeepSeek: its two latents', and one that also quantizes, for blocks under `weight_scale`.
 Linears in other blocks quantize their own input. A decode compiled by `--enable-torch-compile` runs its norms, activations and
-rotary embeddings in PyTorch with or without the option: a norm or an activation in one launch, and a plain or
-M-RoPE rotary embedding in two, one where K is as wide as Q unless a MiniCPM rotates it in fp32, or a Qwen3's under the option in four.
+rotary embeddings in PyTorch with or without the option: a norm or an activation in one launch, and a plain
+rotary embedding in two, one where K is as wide as Q, or a Qwen3's under the option in four. An M-RoPE reads its table in one more.
 A Qwen3's kernel that writes K and V stays one. The walk reads the option
 from the rotary embedding, so that a model without one, or with LongRoPE's, keeps its price.
 On Triton an fp8 one costs two more, with KV scales four or, on a prefill, six; one if compiled.
@@ -173,8 +173,8 @@ DeepSeek's two latent norms are one launch, with the bytes of both, but two on a
 multiplies up-projected keys: any on aiter, and on Triton one with nothing cached or in dense fp8.
 A model scales its embedding, by a factor of 1 too, if its config holds an `embedding_multiplier` (Granite) or
 a `scale_emb` (MiniCPM), or a true `mup_enabled` (AFMoE) or `use_mup` (TeleFLM). That is a launch of its bytes,
-unless compiled.
-AFMoE's, MiniCPM's and Muse Glimmer's output gates cost their product, and unless compiled their sigmoid.
+but at one TP rank a compiled Granite 4.0 or TeleFLM, whose layers declare stages, scales in the lookup's.
+AFMoE's, MiniCPM's and Muse Glimmer's output gates cost their product and their sigmoid.
 Past one TP rank the LM head's all-gather ends in a copy, which costs a launch floor in every mode, and is a view
 where one row is sampled.
 A MiniCPM's division of its last norm's output, over all the step's rows, is a launch of its bytes, compiled or not.
@@ -183,28 +183,29 @@ So are, over the sampled rows of the logits:
 - A `logit_scale` on the model's logits processor that is not None, a 1 included, as Granite, Granite 4.0 and a TeleFLM
   with `use_mup` set. A compiled decode multiplies in the head's product, unless that writes fp32 logits of two
   rows or more. That is a lower bound: a launch of its own would add 4.6 us to 32 decodes of granite-4.0-350m
-  at 512 tokens, at TP1 on one MI308X (0.54%).
+  at 512 tokens, at TP1 on one MI308X (0.51%).
 - A soft cap, as Muse Glimmer's. It casts the logits to fp32 too, and past one TP rank takes the place of the copy.
 
 An addition a decoder layer runs outside its modules is a launch, as the two of OLMo2, Granite and
 Granite 4.0 are, and so is a scaling, as the two of Granite and Granite 4.0. A compiled decode launches
-none of them: an addition runs in a norm's kernel, which then moves the residual and, but for the last, the sum
-that the next one reads. Where a layer norms what it adds, as EXAONE-4.0 does, it moves the residual alone, and
-the last addition's kernel runs the final norm. A layer of a norm on both sides of a block, as Muse Glimmer's,
-runs a block's output norm, the addition and the next norm in one kernel, and the first one an embedding's norm too.
-So is what these attentions launch around their rotary embedding, by the table `AROUND` of `walk.py`:
+what a model, a layer or an attention writes in its own `forward` as an eager one does, and shares kernels only
+inside a module, a layer's stage or a helper: seen on a card for Triton's attention, and read in the source for
+aiter's. So a stage's norm runs the addition ahead of it. Granite 4.0 then launches its last addition and its
+feed-forward scalings alone, EXAONE-4.0 adds in the norm ahead, and GLM-4 norms an attention's output in the next norm's kernel.
+These attentions launch more around their rotary embedding, by the table `AROUND` of `walk.py`:
 
-- EXAONE-4.0, SDAR, MOSS-VL, Muse Glimmer, also in its layers without a rotary embedding, and a Qwen3
+- EXAONE-4.0, SDAR, MOSS-VL, AFMoE and Muse Glimmer, also in layers that rotate nothing, and a Qwen3
   step that no kernel fuses copy Q and K ahead of their norms, where a step has more than one token.
-  A compiled decode fuses the copies into the norms. A Muse Glimmer whose `use_qk_norm` is false makes none.
+  A compiled decode fuses all but MOSS-VL's into the norms. A Muse Glimmer whose `use_qk_norm` is false makes none.
 - OLMo2 norms Q and K in eight launches each, and copies both first, where a step has more than one
   token: at one TP rank inside the norm, so for a launch and no bytes. Past one rank each is copied for
   the all-gather, and the gathered whole again inside the norm. A compiled decode runs one launch a norm,
   with the copy inside it. The copy ahead of the gather stays a launch.
 - MiniCPM casts Q and K to fp32, rotates them in it, and casts them back.
-- Ministral-3 scales Q by its positions, in eight launches. A `llama_4_scaling_beta` of 0.0, as
+- Ministral-3 scales Q by its positions, in eight launches, three if compiled. A `llama_4_scaling_beta` of 0.0, as
   Devstral-2-123B's, runs them for nothing: SGLang could skip them, so they are not priced (below).
-- MiniCPM3 copies its latents in and out. Past one token, a compiled decode keeps the last of the five copies.
+- MiniCPM3 copies its latents in and out, priced at five launches, or three for one token. SGLang runs
+  two more, compiled or not (below).
 
 An M-RoPE of one position a token, a text model's, rotates in 21 launches, unless compiled.
 What a `forward` of any other class launches between its modules is not priced.
@@ -228,7 +229,17 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
 - It casts a bf16 head's logits to fp32 in a launch of their own (#6872), where at one TP rank its samplers take
   bf16 ones, and past one the all-gather's copy could cast them. Not priced: at TP1 on one MI308X,
   32 decodes of Qwen3-8B at 512 tokens would take 8.1 us more (0.18%), and of granite-4.0-350m, compiled,
-  6.0 us more (0.71%).
+  6.0 us more (0.66%).
+- It copies the logits gathered from an fp32 head into its decode graph's buffer (#6872), which the gather could
+  write. Not priced: at TP2 on MI308X, 32 decodes of Qwen3-8B at 512 tokens would take 10.2 us more (0.37%).
+- It writes MiniCPM3's joins of Q and of K in two launches each, where one `torch.cat` would do. Not
+  priced: 32 compiled decodes of MiniCPM3-4B at 512 tokens, at TP1 on one MI308X, would take 217.6 us
+  more (4.2%). Its eager steps leave out the same two launches a layer.
+- On Triton it writes the up-projected K of a DeepSeek prefill in two launches, where one `torch.cat` would
+  do. Not priced: on one MI308X, a prefill of 512 tokens by DeepSeek-V3, cut to 4 dense layers of 12 heads,
+  would take 7.0 us more (0.17%).
+- On Triton and aiter such a prefill, of a checkpoint with a `rope_scaling`, copies Q's rotated half back into Q, where
+  the cast that ends the rotary embedding could write it. Not priced: that prefill would take 7.0 us more (0.17%).
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
@@ -309,7 +320,7 @@ carry SGLang's msgpack frames, whatever `SGLANG_USE_PICKLE_IPC` says.
 ## Step law and host law
 
     step_linear: {..., sglang_key: {...}, node: {host: ..., cards: [...]}}
-    host: {key: {...}, node: {...}, laws: {graph_decode: {E: [...], W_launch: [...], W_post: [...]},
+    host: {key: {...}, node: {...}, laws: {graph_decode: {E: [...], W_launch: [...], W_post: [...], W_graph: [...]},
            eager_decode: {...}, prefill: {...}, idle: {E: [...]}},
            http_intake: {fixed_s: 0.0010, per_byte_s: 1.0e-8, idle_s: 0.0014, bytes: [1900, 28000]}}
     sglang_image: sha256:...
@@ -343,10 +354,13 @@ A law fitted before these columns is refused: fit it again. A step priced outsid
 its requests: `E` of a pass before its launch, intake included, `W_launch` over the launch,
 and `W_post` from a result's arrival. SGLang's own loop runs, so a result is read where the
 schedule puts it: the step before's under the overlap schedule, the step's own without it.
+`W_graph` is the part of `W_launch` before the step's first kernel: its graph, or an eager step's
+first after its attention metadata. A step launched on an idle card starts there. A law without
+it, as one fitted on an older recording, starts such a step at its launch.
 
     launch = now + E
     return = launch + W_launch
-    end    = max(max(launch, end of the step before) + D, return)
+    end    = max(max(launch + W_graph, end of the step before) + D, return)
     read   = max(return, end of the step read), then W_post
 
 A pass that launches nothing takes one `E` of `idle`: one that only reads, before the read,
@@ -386,18 +400,20 @@ SGLang renders the template once as it starts, so no request pays the 19 ms of i
 `sglang_image` is the digest of the image the simulated serve runs in. The server compares
 it, and the rest of the start, with each law's key (`laws.key`, `laws.host_key`), and
 refuses the run naming each field that differs. The host law's key states the schedule, so
-each schedule needs its own recording. The host CPU is the host law's own and refuses
-nothing. Refused too: laws at a TP or DP width over 1 or on a server of a prefill-decode
-pair, one law without the other, `step_roofline: true` beside them, laws with no
-`sglang_image`, and laws of two nodes or of none.
+each schedule needs its own recording. Without overlap a graph's step starts on an idle
+card and gives no `D`: name that recording first and one of the same server with overlap
+after it. `fit` takes `D` from both, and the host law and `http_intake` from the first's
+schedule. The host CPU is the host law's own and refuses nothing. Refused too: laws at a
+TP or DP width over 1 or on a server of a prefill-decode pair, one law without the
+other, `step_roofline: true` beside them, laws with no `sglang_image`, and laws of two
+nodes or of none.
 
 By these laws a run is still off by the following, of Qwen3-8B on one MI308X:
 
 | Cause | A run is off by |
 |---|---|
 | A prompt's launch waits for the step before (#6144, above) | The earlier result is early by 11 to 12 ms after a decode and 39 to 40 after a prompt. A short prompt behind a cached prefix ends early too, by the same wait: also where its launch sets its end |
-| A decode graph that starts on an idle card ends later than its launch and `D` ([#6428](https://github.com/jgong5/ATOM/issues/6428)) | About 1 ms early: some 7% of the graph decodes under the overlap schedule, every one without it |
-| An idle server's prompt step | 1.6 to 2.7 ms early |
+| An idle server's prompt step, beyond the 1.1 ms its `W_graph` states | 0.5 to 1.6 ms early, cause not isolated |
 | Scattered KV pages ([#6228](https://github.com/jgong5/ATOM/issues/6228)) | Cheap: 46 ms of a 10,137-token prompt's 1,276 |
 | The step law's columns say how uneven a batch is, not which kernel ran, [read on three serves of decodes and one of prompts](https://github.com/jgong5/ATOM/issues/6481) | Decode steps 3.1% at p90, prompt steps 41.4% at p90 held out, the slowest tenth of them 7.5% and those whose requests all have one new token 48.6% |
 | Another card of the same model ([#6171](https://github.com/jgong5/ATOM/issues/6171)) | Decode attention timed alone differed by 3 to 5% between two cards |
