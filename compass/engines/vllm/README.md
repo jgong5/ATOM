@@ -196,7 +196,7 @@ the development routes it adds), `--headless` and `--data-parallel-multi-port-ex
 a local DP size below the DP size, several API servers, a MoE model's DP (its ranks step in
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
 offload is priced), the send floor, and a `host` entry it would not charge: a
-list of them, a key other than `key`, `tokenizer` and, with `laws`, `node`, an `encode_batch` or `segment`
+list of them, a key other than `key`, `tokenizer`, `http_intake` and, with `laws`, `node`, an `encode_batch` or `segment`
 term, a `decode_stream` that states anything but `fixed_s`, or a kind whose price is not
 finite and at least 0.
 
@@ -382,6 +382,21 @@ kind a stated `tokenizer` term lacks, of `encode`, `decode`, `decode_stream` and
 Not charged: the few tokens of the prompt's end a new request's detokenizer decodes
 once, and the token ids `LogprobsProcessor` decodes for a request that asks for
 `logprobs`.
+
+## Request intake
+
+    host: {..., http_intake: {fixed_s: 1.0e-3, per_byte_s: 2.0e-8, idle_s: 2.0e-3, bytes: [900, 970000]}}
+
+`http_intake` is the API server's seconds to take in a completion or chat request, from the call of
+its app to its send to the engine core: `idle_s` and `per_byte_s` a byte of its body, or `fixed_s` in
+place of `idle_s` behind another request. The server has one event loop, so it takes requests in one
+after another, and of those sent at once the shortest first. A `host` entry without the term charges
+nothing for it, and a run warns of that. A body outside `bytes` is charged by the same line, with a
+warning.
+
+`vllm_laws.sh tokenizer` times it on vLLM's own API server and states it. It is the CPU time of the
+server's event loop for completions of token IDs. It leaves out the renderer's pool jobs, whose
+encodes the `tokenizer` term prices. A text or a chat body of as many bytes takes about as long.
 
 ## Memory readings
 

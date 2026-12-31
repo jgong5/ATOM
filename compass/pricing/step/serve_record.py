@@ -16,6 +16,7 @@ import random
 import re
 import statistics
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
@@ -29,6 +30,7 @@ from compass.core.recording import write_whole
 from compass.cost import measure, node
 from compass.cost.artifacts import Kind, keyed_platform
 from compass.cost.artifacts.keys import differ
+from compass.cost.records import INTAKE_RECORD
 from compass.cost.shape import RequestShape
 from compass.pricing.step.step_linear import Operators
 
@@ -50,6 +52,49 @@ PRODUCT_PASSES, DECODE_PASSES = 9, 5
 #: How often in a row a launch is taken before it is refused. Of the runs that ended,
 #: none took one more than 272 times.
 TAKES = 1000
+
+
+def _clocks() -> tuple[int, int]:
+    """The host's clock and this thread's CPU clock, in ns."""
+    return time.monotonic_ns(), time.thread_time_ns()
+
+
+class Intake:
+    """An API server's work on each request it takes in, stamped into the
+    `INTAKE_RECORD` of the directory `out` gives, as `step_linear_fit.fit_intake` reads
+    it: `app` wraps its ASGI app, and its hook of a request's handler calls `body`."""
+
+    file = None  # until its first request, and nothing is stamped
+
+    def _stamp(self, kind: str, since: tuple, until: tuple, size: int = 0) -> None:
+        if self.file is None:
+            return
+        (start, cpu), (end, end_cpu) = since, until
+        thread = threading.get_ident()
+        line = f"{end} {thread} {kind} {start} {size} {end_cpu} {cpu}\n"
+        os.write(self.file, line.encode())  # whole, from any thread
+
+    def app(self, orig, app, scope, receive, send):
+        called, read, sizes = _clocks(), [], []
+
+        async def received():
+            if not read:
+                read.append(_clocks())
+            message = await receive()
+            sizes.append(len(message.get("body", b"")))
+            return message
+
+        scope["compass_intake"] = called, read, sizes
+        return orig(app, scope, received, send)
+
+    def body(self, scope, now: tuple) -> None:
+        """The request of `scope` is read and parsed, at `now` of `_clocks`."""
+        called, read, sizes = scope["compass_intake"]
+        if self.file is None:
+            path = self.out() / INTAKE_RECORD
+            self.file = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o644)
+        self._stamp("app", called, called)
+        self._stamp("body", read[0], now, sum(sizes))
 
 
 def _event():

@@ -276,9 +276,9 @@ def api_server(monkeypatch, tmp_path):
     now = {"loop": 0, "pool": 0, "host": 10**9}
     on = ["loop"]
     clocks = NS(monotonic_ns=lambda: now["host"], thread_time_ns=lambda: now[on[0]])
-    monkeypatch.setattr(record, "time", clocks)
+    monkeypatch.setattr(serve_record, "time", clocks)
     thread = NS(get_ident=lambda: int(on[0] == "pool"))
-    monkeypatch.setattr(record, "threading", thread)
+    monkeypatch.setattr(serve_record, "threading", thread)
     monkeypatch.setenv(plugin.RECORD_ENV, json.dumps({"out": str(tmp_path)}))
     hooks = {path.rpartition(".")[2]: h for path, h in record.Intake().hooks().items()}
     app, handle, chat, send, encode, output = map(

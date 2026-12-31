@@ -8,6 +8,7 @@ the worker refuses and logs."""
 import copy
 import json
 import logging
+import os
 import re
 import sys
 from concurrent.futures import Future
@@ -16,6 +17,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import MagicMock
 
 import pytest
+from test_vllm_abort import answers, write_run
 from test_vllm_memory import MODEL, runner  # noqa: F401  (a fixture)
 from test_vllm_plugin_ranks import _Rt
 from test_vllm_record import HOST, STEP, WIDTHS, start  # noqa: F401  (a fixture)
@@ -29,6 +31,10 @@ from compass.engines.vllm import kv, laws, plugin, project
 from compass.pricing import StepLinearBackend, StepLinearLaw
 from compass.pricing.step import serve_laws
 from compass.pricing.step.step_linear import BY_TOKENS, ENGINE_COLUMNS, hull_axes
+
+SCRIPTS = Path(__file__).resolve().parents[3] / "scripts/compass/acceptance"
+#: An API server's intake: 10 ms and more for a body of 10,000 bytes.
+INTAKE = {"fixed_s": 1e-3, "per_byte_s": 1e-6, "idle_s": 3e-3, "bytes": [10, 90000]}
 
 
 def _vector(key, order=(), **coefficients):
@@ -198,8 +204,7 @@ def test_a_step_reads_kv_at_its_launch(monkeypatch, caplog, ordered, charged):
 
 
 def test_the_split_reads_both_sides_steps_in_the_order_run(monkeypatch, tmp_path):
-    scripts = Path(__file__).resolve().parents[3] / "scripts/compass/acceptance"
-    monkeypatch.syspath_prepend(scripts)
+    monkeypatch.syspath_prepend(SCRIPTS)
     from vllm_laws import cut, real, simulated
 
     def read(side, lines):
@@ -253,6 +258,44 @@ def test_the_server_refuses_a_host_entry_beside_the_laws():
     with pytest.raises(ValueError, match="other") as refused:
         plugin._frontend({"engine": "vllm", "host": host})
     assert not re.search("laws|node", str(refused.value))
+    host = {"key": {}, "http_intake": INTAKE | {"idle_s": -1}}
+    with pytest.raises(ValueError, match="http_intake is .*: state exactly fixed_s"):
+        plugin._frontend({"engine": "vllm", "host": host})
+
+
+def test_a_host_entry_that_states_no_intake_charges_none_and_says_so(caplog):
+    assert serve_laws.intake_terms({"host": {"key": {}}}).intake is None
+    assert "states no http_intake: the API server is charged 0 s" in caplog.text
+
+
+def test_of_two_requests_sent_at_once_the_short_one_reaches_the_engine_first(tmp_path):
+    pytest.importorskip("vllm")
+    write_run("vllm", tmp_path)
+    path = tmp_path / "run.json"
+    run = json.loads(path.read_text()) | {"host": {"http_intake": INTAKE}}
+    path.write_text(json.dumps(run))
+    body = {"model": os.environ["COMPASS_TEST_QWEN3_8B"], "max_tokens": 1}
+    body |= {"ignore_eos": True, "stream": True}
+    sent = [(0, "/v1/completions", body | {"prompt": [9] * n}) for n in (1500, 100)]
+    flags = ["--worker-cls", "compass.engines.vllm.runner.Worker"]
+    flags += ["--max-model-len", "2048"]
+    long, short = answers("vllm", tmp_path, sent, flags)
+    assert short[1] < long[1]
+
+
+def test_vllms_own_api_server_gives_the_term_a_run_may_state(monkeypatch):
+    pytest.importorskip("vllm")
+    monkeypatch.syspath_prepend(SCRIPTS)
+    from vllm_laws import intake_term
+
+    lengths = [100, 20000, 60000] * 4
+    term, told = intake_term(os.environ["COMPASS_TEST_QWEN3_8B"], lengths, [8, 8])
+    assert term, told
+    # Of another form than a run file takes, it is refused.
+    serve_laws.tokenizer_alone({"host": json.loads(json.dumps({"http_intake": term}))})
+    low, high = term["bytes"]
+    assert low < 1000 and 60000 * 5 < high
+    assert term["fixed_s"] > 0 and term["per_byte_s"] > 0
 
 
 @pytest.mark.parametrize(
