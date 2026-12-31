@@ -1139,8 +1139,8 @@ ATOM's prefill law has the one coefficient of Σ N_Q·cached too, so it would mi
 
 **Decodes that replay no graph.** *Added (2026-12-31, #6888).* One vector priced graph decodes of over
 34 rows 1.5 ms, 2 to 4%, long on #6428's two graded serves. The 63 eager decodes of its recording, of
-516 to 594 rows, doubled the `rows` coefficient, 5.5 to 12.9 µs, which is 1.1 ms at those graphs'
-rows. The graded serves' wide decodes share pages as the recorded ones do. ATOM keeps
+516 to 594 rows, doubled the `rows` coefficient, 5.5 to 12.9 µs, which is 1.7 and 1.4 ms at those
+graphs' rows. The graded serves' wide decodes share pages as the recorded ones do. ATOM keeps
 an eager decode out of its rungs' vectors, by the `eager` key, and this takes the same key. The two
 vectors share one `k`. Held out by span on #6903's recordings, at p90:
 
@@ -1582,8 +1582,13 @@ requests, and a decode mixed into it is a request of one token.
 **What records a step.** Hooks on a real serve of the pinned image, through SGLang's own hook
 registry and without a profiler. They write each batch as `project.batch_view` reads it, and:
 
-- **Device time.** Events on `forward_stream` around the step. An eager step is held as
-  vLLM's are, in fours, so that no label comes from the launch straight after the wait for a
+- **Device time.** Events on `forward_stream` around the step. *Revised (2026-12-31, #6933):* a
+  decode's holds the stream's time since the step before too, as ATOM's label does
+  ([#843](https://github.com/jgong5/ATOM/issues/843#issuecomment-6116328961)): the wait for the schedule's
+  stream and the gather of the last tokens. It is the median of the decodes of its kind, graph or
+  eager, that waited for that step, less the recorder's part, timed on two pairs of its events with
+  nothing between. A decode on an idle card is charged it too, though its launch hides
+  it. An eager step is held as vLLM's are, in fours, so that no label comes from the launch straight after the wait for a
   held step. Its long kernel is queued right after `init_forward_metadata`: before the step it
   would hold a prompt's launch, which waits there (below). A step that replays a graph is not
   held: it launches in 1.2 to 1.5 ms, and a hold moves its reading by at most 0.06.
@@ -1663,6 +1668,7 @@ intake of a request (the `host` entry's `http_intake`), and these, until each is
 | Page order ([#6228](https://github.com/jgong5/ATOM/issues/6228)) | Cheap once two or more streams have filled the pool. On the pages of simulated serves of 2 to 8 streams it adds up to 6% to a prompt's attention. It adds 4 to 10% to a decode's over 4 or 8 rows (about 3% of the step), and up to 28% to a one-row decode's (at most 7% of the step). No price has a term for it: the cost follows how many separate regions of the pool nearby tokens lie on, which no statistic of a batch states |
 | An idle server's prompt step | It was cheap by 1.6 to 2.7 ms from 200 tokens. It has the same wait: its first kernel launches 1.1 ms after the entry, which `W_graph` states. That is read, not shown by the control, since these steps scatter by more than its delays. The other 0.5 to 1.6 ms, by subtraction, is not isolated and no constant is added. In two graded serves the median error is +0.16 ms under the overlap schedule and -0.38 without it |
 | A prompt step of 5 to 16 tokens on an idle card ([#6890](https://github.com/jgong5/ATOM/issues/6890)): an inefficiency, which Compass does not price | Read with Qwen3-8B on one MI308X. It ends early, by a median of 2.6 ms under the overlap schedule and 2.1 without it. aiter rounds these sizes up to 8 or 16 rows, the only two at which it has a tuned kernel for this model's qkv product on this card. At each of the 36 calls its Python checks and converts its arguments again, which a plan kept for each shape would mostly spare ([#6929](https://github.com/jgong5/ATOM/issues/6929)). In [a trace](https://github.com/jgong5/ATOM/issues/6890#issuecomment-8251305215) such a call takes 53 to 57 us longer than one that goes to `F.linear`, about 2 ms a step: most of the error, not all of it. The kernel itself gains about 1 us. No column of the token count states it: which sizes have a tuned kernel is aiter's table, not a property of the batch |
+| A prompt step of one token on an idle card ([#6928](https://github.com/jgong5/ATOM/issues/6928)): the longer ones have an inefficiency, which Compass does not price | It ends 2.2 ms late under the overlap schedule and 3.1 without it, by the median. `_reshape_for_qk_norm` reshapes slices of the qkv product. At one token that is a view. From two on it copies, twice a layer, 72 launches a step, which ATOM's one kernel for the norms and the rotary does not take |
 
 **Shared code.** An engine may not import another (`compass-engines-independent`), so what
 both call moves to `compass/pricing/step`: from vLLM's `laws.py` the kinds, the launch rule,

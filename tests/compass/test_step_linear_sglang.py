@@ -167,7 +167,7 @@ def test_an_at_once_stated_without_a_k_is_kept(runs, k):
 def test_the_at_once_is_picked_on_loads_the_solve_did_not_see():
     samples = []
     for run in 13, 14:  # each step's seconds off by 5%, by which 512 fits its own best
-        rng = np.random.default_rng(100 + run)
+        rng = np.random.RandomState(416 + run)  # NumPy keeps its stream
         for s in [s for s in _run(run) if s.view.prefill][:120]:
             seconds = s.device_s * float(rng.lognormal(0, 0.05))
             samples.append(dataclasses.replace(s, device_s=seconds))

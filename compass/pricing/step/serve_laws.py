@@ -72,8 +72,9 @@ def without_laws(run: Mapping) -> dict:
 
 def priced_by_laws(run: Mapping, who: str, image: str) -> bool:
     """Whether the run file `run` prices its steps by the two laws. Raises where it
-    states one of them alone, another price, the step roofline beside them, or no
-    digest under `image`, for the adapter's worker `who`."""
+    states one of them alone, another price, the step roofline beside them, no digest
+    under `image`, or a step law with no vector for the graphs its server replays, for
+    the adapter's worker `who`."""
     priced = priced_key(run)
     if priced not in (None, STEP_LAW):
         raise ValueError(
@@ -94,6 +95,13 @@ def priced_by_laws(run: Mapping, who: str, image: str) -> bool:
         raise ValueError(
             f"the run file states no {image}, the digest of this container's "
             "image, which its laws' keys are compared with"
+        )
+    key = run["host"].get("key") or {} if priced else {}
+    graphs = key.get("decode_graph_backend", "disabled") != "disabled"
+    if graphs and "graph" not in run[STEP_LAW].get("decode", {}):
+        raise ValueError(
+            f"{STEP_LAW}.decode has no graph vector, and host.key is of a server that "
+            "replays graphs: fit both laws again with the engine's fit command"
         )
     return priced is not None
 

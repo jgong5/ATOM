@@ -240,6 +240,8 @@ def _step(
     timed = worker["kind"] == "held" or engine.get("graph_rows")
     if timed and not (exposed or step["evicted_s"]):
         step["device_s"] = worker["elapsed_s"]
+    if "gap_s" in worker:
+        step["gap_s"] = worker["gap_s"]
     if worker["kind"] == "free" and engine["now"] >= free_at:
         launched = worker["launched"]
         step["E"] = launched - engine["now"]
@@ -268,7 +270,12 @@ def read(out) -> dict:
     parts, and ``W_graph`` where its first kernel was timed on an idle card. An engine
     that replays graphs gives each step its ``graph_rows``, None where it is eager: a
     replayed one has ``device_s`` whatever its kind. A pass that launched nothing is of
-    the kind "idle", has no request, and its time is ``E``."""
+    the kind "idle", has no request, and its time is ``E``.
+
+    Where the recorder timed its own part, a step that waited for the one before it has
+    ``gap_s``, the device's time between the two, and the ``device_s`` of a decode holds
+    the median of its kind's, graph or eager, less that part. A prompt step's does not.
+    """
     out = Path(out)
     ended = json.loads((out / "node.json").read_text())
     heads, steps, processes = [], [], {}
@@ -303,6 +310,19 @@ def read(out) -> dict:
                 raise ValueError(f"the DP ranks' {law} keys differ in {moved}")
     if len(heads) != first["keys"][Kind.HOST_LAWS.value]["data_parallel_size"]:
         raise ValueError(f"{out} holds {len(heads)} DP ranks' files, not every one's")
+    for graph in (True, False) if "recorder_s" in first else ():
+        ran = [
+            s
+            for s in steps
+            if bool(s.get("graph_rows")) == graph
+            and s["requests"]
+            and all(r.decode for r in s["requests"])
+        ]
+        if gaps := [s["gap_s"] for s in ran if "gap_s" in s]:
+            gap = statistics.median(gaps) - first["recorder_s"]
+            for step in ran:
+                if "device_s" in step:
+                    step["device_s"] += gap
     settings = first["settings"] | {"hold_s": first["hold_s"], "serve": ended["serve"]}
     at = {"host": ended["host"], "cards": ended["cards"], "processes": processes}
     ran = [s[t] for s in steps for t in ("now", "arrived")]

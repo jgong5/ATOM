@@ -68,10 +68,12 @@ def test_the_host_laws_key_moves_with_what_the_host_does(
 
 
 class Event:
-    def __init__(self, device):
-        self.device = device
+    def __init__(self, device, takes=0):
+        self.device, self.takes = device, takes
 
     def record(self):
+        if self.device.free > self.device.now:
+            self.device.free += self.takes
         self.at = max(self.device.now, self.device.free)
 
     def query(self):
@@ -100,7 +102,8 @@ def serve(monkeypatch, tmp_path):
     2 ms and what follows it 1, a launch 5 ms, 2 of them blocked, or 1 of a graph,
     0.25 of it before the replay, 0.1 of it blocked, and 0.25 in it, after 1 of the
     metadata, the copy's 1, and what follows the read 3. An event of the recorder's
-    takes 0.2."""
+    takes 0.2, and on a busy device `event_ms`. SGLang's own work on it ahead of a
+    decode's start takes `between`, by whether it replays a graph."""
     evicted = tmp_path / "kfd/proc/7/stats_1/evicted_ms"
     evicted.parent.mkdir(parents=True)
     evicted.write_text("0\n")
@@ -110,9 +113,9 @@ def serve(monkeypatch, tmp_path):
 
     def event(enable_timing):
         tick(0.2)
-        return Event(device)
+        return Event(device, device.event_s)
 
-    device.event = event
+    device.event, device.event_s = event, 0
     streams = NS(current_stream=lambda: 0, stream=contextlib.nullcontext)
     monkeypatch.setattr(serve_record, "torch", device.torch())
     monkeypatch.setattr(record, "torch", NS(cuda=streams))
@@ -128,7 +131,8 @@ def serve(monkeypatch, tmp_path):
     def tick(ms):
         device.now += ms / 1e3
 
-    def run(batches, overlap=True, hold=True, **moved):
+    def run(batches, overlap=True, hold=True, event_ms=0, between=(0, 0), **moved):
+        device.event_s = event_ms / 1e3
         view = NS(resolved_view=lambda args: resolved(overlap=overlap, **moved))
         monkeypatch.setitem(sys.modules, srt + "arg_groups.overrides", view)
         monkeypatch.setenv(plugin.RECORD_ENV, json.dumps(told | {"hold": hold}))
@@ -147,6 +151,7 @@ def serve(monkeypatch, tmp_path):
             device.blocked += 0 if batch.graph else 0.002
 
         def launch_and_copy(scheduler, batch):
+            device.run(between[batch.graph] / 1e3)
             forward(launch, None, batch)
             tick(1)
             done = None
@@ -228,6 +233,20 @@ def test_a_recorded_serve_reads_back_pass_by_pass(serve, overlap):
         f"{7 - timed} dropped, exposed or stopped by KFD, 0 launches"
     )
     assert lines[3] == "idle: 2 steps, 2 with host seconds, 0 with device seconds"
+
+
+def test_a_decodes_device_seconds_hold_the_gap_before_it_less_the_recorders_part(serve):
+    eager, graph, prompt = step(*[7] * 5), step(9, 9, 9), step(prompt=6)
+    load = [prompt, graph, graph, *[eager] * 5, prompt, graph, graph, None]
+    steps = serve(load, event_ms=0.005, between=(0.05, 0.02))["steps"]
+    # A prompt step has its own events' time alone, as before.
+    timed = {0: 20.005, 1: 20.02, 2: 20.02, 4: 20.05, 8: 20.005, 9: 20.02, 10: 20.02}
+    assert ms(steps, "device_s") == timed
+    # The steps that waited, but for the two that a long kernel held back.
+    gaps = dict.fromkeys((3, 5, 6, 7), 0.055) | dict.fromkeys((1, 2, 9, 10), 0.025)
+    assert ms(steps, "gap_s") == gaps
+    # So a queued step's result is `device_s` and the recorder's 0.01 ms after the last's.
+    assert 1e3 * (steps[2]["arrived"] - steps[1]["arrived"]) == pytest.approx(20.03)
 
 
 def test_a_serve_with_stamps_alone_holds_no_step(serve):

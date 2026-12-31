@@ -376,6 +376,7 @@ def test_operators_without_a_layers_products_name_the_command_that_times_them():
         ("step_linear", None, ALONE, "one of step_linear and host.laws without"),
         ("host", None, ALONE, "one of step_linear and host.laws without"),
         ("step_roofline", True, ALONE, "states step_roofline beside step_linear"),
+        ("step_linear decode", {"eager": {}}, ALONE, "no graph vector.*: fit both"),
         ("host node host", "m", ALONE, "both laws state the one node"),
         ("host laws idle", HOST["prefill"], ALONE, "host.laws.idle is"),
         ("host laws prefill", HOST["idle"], ALONE, "host.laws.prefill is"),
@@ -409,6 +410,7 @@ def test_a_start_the_laws_are_not_of_is_refused_by_name(
 ):
     keys = _keys()
     linear = {"sglang_key": keys[Kind.STEP_LINEAR_LAW.value], "node": NODE}
+    linear["decode"] = {"graph": {}}
     told = {"key": keys[Kind.HOST_LAWS.value], "node": NODE, "laws": HOST}
     run = json.loads(json.dumps({"step_linear": linear, "host": told}))
     *path, last = at.split(" ")
