@@ -1537,6 +1537,9 @@ joined as time outside steps.
 
 V5 fits Qwen3-8B at TP1, and #6031 at TP2, at DP2 x TP1 and for each side of a TP1
 prefill-decode pair: these differ in key, so each has its own recordings and its own two laws.
+Only TP2 meets the bar on 16 unequal streams, one real serve a layout. TTFT p90, TPOT p90 and
+requests/s: TP2 -6.4%, +3.2%, +2.6%; DP2 +80.9%, -49.9%, -6.4%, by one draw of its load (#6963,
+#6970); the pair +13.0%, +19.2%, -12.1% (#6962).
 
 ### SGLang's step law and host law
 

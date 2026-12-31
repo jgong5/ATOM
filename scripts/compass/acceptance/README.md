@@ -315,7 +315,8 @@ named alone reads the earlier ones' there:
   (`compass/engines/vllm/README.md`), warms it as `mvp_compare.sh` does, and sends the load
   at the head of `vllm_laws.py`: sessions of two turns at each concurrency, single
   completions, batches of long and short contexts, and prompts under 512 tokens beside 8 to
-  15 requests that decode. It does so once for each seed of `SEEDS` (`6588 7588`);
+  15 requests that decode. It does so once for each seed of `SEEDS` (`6588 7588`), and with
+  `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=3600`: two long steps in a row can pass a real serve's 300 s;
 - `operators` times a layer's matrix products at each row count, and a decode step's, alone
   on the card, in 65 minutes;
 - `fit` fits both laws once on all the recordings into `OUT/laws`, and prints their held-out
@@ -391,13 +392,13 @@ the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 a
 - Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn, seen in one serve
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 
-**On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout. The issue beside
-a layout is of its misses; two real DP2 serves differ by more than the bar too. The conversation, then the unequal streams:
+**On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout; DP2's other is void.
+One draw decides DP2's row: the order of the first sends alone moves its simulated TTFT p90 from 1.3 to 4.4 s.
 
-| Layout | TTFT p90 | TPOT p90 | Requests/s |
+| The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
 | TP2 | -0.9%, -6.4% | +0.8%, +3.2% | -1.3%, +2.6% |
-| DP2 ([#6963](https://github.com/jgong5/ATOM/issues/6963)) | -0.3%, **+80.9%** | -2.6%, **-49.9%** | +0.6%, -6.4% |
+| DP2 ([#6963](https://github.com/jgong5/ATOM/issues/6963), [#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.3%, **+80.9%** | -2.6%, **-49.9%** | +0.6%, -6.4% |
 | prefill-decode ([#6962](https://github.com/jgong5/ATOM/issues/6962)) | +0.2%, **+13.0%** | +6.6%, **+19.2%** | -3.5%, **-12.1%** |
 
 ## `sglang_laws.sh [record|fit|tokenizer|compare|stamped|split]...`
