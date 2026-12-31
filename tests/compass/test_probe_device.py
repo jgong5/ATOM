@@ -132,28 +132,23 @@ def _unreadable(monkeypatch, *files):
 
 
 @pytest.mark.parametrize("file", ["properties", "gpu_id"])
-def test_a_card_is_read_beside_one_whose_kfd_node_may_not_be(
-    tmp_path, monkeypatch, file
+@pytest.mark.parametrize("hidden", ["card1", "card9"])
+def test_a_card_whose_kfd_node_may_not_be_read_is_refused_and_the_other_is_read(
+    tmp_path, monkeypatch, hidden, file
 ):
-    _card(tmp_path, "card1", "0000:0a:00.0", 3 * 10**8, None, [("4242", 2**20)])
-    _card(tmp_path, "card9", "0000:80:00.0", 3 * 10**8)
+    # Made in one order and hidden in turn, so one case hides the node listed first.
+    bdfs = {"card1": "0000:0a:00.0", "card9": "0000:80:00.0"}
+    for name, bdf in bdfs.items():
+        _card(tmp_path, name, bdf, 3 * 10**8, None, [("4242", 2**20)])
     kfd = tmp_path / "kfd"
-    _unreadable(monkeypatch, kfd / "topology" / "nodes" / "card9" / file)
-    (read,) = device_probe.cards(["0000:0a:00.0"], tmp_path, kfd, me="77")
+    _unreadable(monkeypatch, kfd / "topology" / "nodes" / hidden / file)
+    outside = bdfs.pop(hidden)
+    (inside,) = bdfs.values()
+    (read,) = device_probe.cards([inside], tmp_path, kfd, me="77")
     assert (read["vram_used"], read["processes"]) == (3 * 10**8, ["4242"])
-
-
-def test_an_asked_card_whose_kfd_node_may_not_be_read_is_refused_by_name(
-    tmp_path, monkeypatch
-):
-    _card(tmp_path, "card1", "0000:0a:00.0", 3 * 10**8)
-    _card(tmp_path, "card9", "0000:80:00.0", 3 * 10**8)
-    kfd = tmp_path / "kfd"
-    node = kfd / "topology" / "nodes" / "card9"
-    _unreadable(monkeypatch, node / "properties", node / "gpu_id")
-    # No process is listed, so nothing looks the card's `gpu_id` up.
-    with pytest.raises(SpecRefusal, match="card 0000:80:00.0 has no KFD") as refused:
-        device_probe.cards(["0000:0a:00.0", "0000:80:00.0"], tmp_path, kfd, me="77")
+    # No other process is listed, so nothing looks the card's `gpu_id` up.
+    with pytest.raises(SpecRefusal, match=f"card {outside} has no KFD") as refused:
+        device_probe.cards([inside, outside], tmp_path, kfd, me="4242")
     assert refused.value.rule is Rule.MEASURED
 
 
