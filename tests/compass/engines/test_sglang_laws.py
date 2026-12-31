@@ -430,8 +430,8 @@ def test_records_of_both_schedules_give_the_host_law_of_the_first_ones(
     fitted, start, capsys, first
 ):
     run = fitted(bursts=[1] * 24 + [8, 32], overlaps=[first, not first])
-    eager = run["step_linear"]["decode"]["eager"]["fit"]
-    assert eager["samples"] == 100  # both records'
+    decode = run["step_linear"]["decode"].values()
+    assert sum(v["fit"]["samples"] for v in decode) == 100  # both records'
     assert run["step_linear"]["prefill"]["coefficients"] == pytest.approx(FITTED)
     for name, segments in HOST.items():
         known = {s: PACE[first] * np.dot(c, (1, 9, 9)) for s, c in segments.items()}
