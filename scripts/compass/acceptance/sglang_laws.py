@@ -58,9 +58,8 @@ CHUNK = 16384
 #: The recording's completions, one after another and then as bursts, each sent once the
 #: one before has ended: the prompt tokens of each, whose bodies `http_intake` is fitted on.
 LONE, BURSTS = (250, 500, 1000, 2000, 4000) * 15, [8] * 16 + [32] * 10
-#: The recording's last prompts, each alone: LAST behind each of DEEP cached prompts of the
-#: longest BEHIND, cut at DEEP_CUTS places. BEHIND and ALONE: the cached and new tokens.
-#: The recorder times every other one, as the two decodes after it are replayed graphs.
+#: The recording's last prompts, each alone: LAST behind each of DEEP texts cut at DEEP_CUTS
+#: places. BEHIND and ALONE: the cached and new tokens. The recorder times every other one.
 DEEP, DEEP_CUTS, LAST, BEHIND, ALONE = 3, 6, 80, (25000, 120000), (256, 3072)
 #: The tokens `tokenizer` times: of prompts, eight of each length, which SGLang encodes
 #: whole under SPLIT and in pieces from there, cut where a message ends: the first is

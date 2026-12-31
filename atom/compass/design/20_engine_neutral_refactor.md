@@ -995,13 +995,16 @@ SGLang's prompt steps take plain sums and no `k`.
 *Revised (2026-12-31, #6626):* vLLM's prompt vectors hold the longest cached context, and `k` is
 picked over the steps two values weigh apart too. Decodes gain no column.
 
+*Revised (2026-12-31, #6903):* SGLang's prompt vector holds what its longest cached context exceeds
+the step's other work by (`longest_excess`).
+
 Each row below is one vector, for every row count and graph size. N_Q is a row's query
 tokens, N_KV its context with them, cached is N_KV − N_Q, and n is the step's rows.
 
 | Vector | Columns | Order of the rows |
 |---|---|---|
 | SGLang, decode | `step`, `rows` n, `context` Σ N_KV, `graph_padding` n·max N_KV − Σ N_KV, `slot(k)` of N_KV, `products` at n rows | Scheduled, padding last |
-| SGLang, a prompt in the step | `step`, `tokens` Σ N_Q, `rows` n, Σ N_Q², Σ N_Q·cached and Σ cached (`history`), `products` at Σ N_Q rows | None: a sum has no order |
+| SGLang, a prompt in the step | `step`, `tokens` Σ N_Q, `rows` n, Σ N_Q², Σ N_Q·cached and Σ cached (`history`), max cached − Σ N_Q·cached / `at_once`, at least 0 (`longest_excess`), `products` at Σ N_Q rows | None: a sum has no order |
 | vLLM, decode | As SGLang's | Scheduled |
 | vLLM, prompts only | As SGLang's with a prompt, `slot(k)` in place of its last three sums, and max cached (`longest_cached`) | By N_Q, ties as scheduled |
 | vLLM, a prompt and a one-token row | The same, and `ones_context`, Σ cached of the one-token rows, which weigh 0 in the slots and in max cached | By N_Q, ties as scheduled |
@@ -1081,10 +1084,36 @@ and by load, on #6588's recordings:
   reads 3.2 and 1.7 points worse, and no cause is known for it. The longest cached context alone
   gains on each: 81.6% to 63.7% on #5988's, 46.7% to 35.9% on #6315's and 55.9% to 18.8% on #6092's.
 - On SGLang the column took the held-out p90 of all prompt steps from 44.9% to 15.6%, but priced
-  short prompts alone behind a long cached text worse, so
-  [#6903](https://github.com/jgong5/ATOM/issues/6903) records more of those and decides it.
+  short prompts alone behind a long cached text worse, so it takes the next one.
 - A mixed step's hull has seven free columns, past the six an exact hull takes, so it is
   the looser one over pairs.
+
+**The longest context less the work.** *Added (2026-12-31, #6903).* Every work group of SGLang's
+attention reads one row's whole cached context for its share of the query tokens. A few query tokens
+leave the card partly idle, so the step lasts one pass over the longest context, and more pay for their
+N_Q·cached. A step costs the larger of the two. At 32,000 cached a layer takes 2.3 to 2.7 ms at
+2 to 128 new tokens; at 8,000 cached and 128 new, 0.6 ms with 1 row and 3.7 with 20. max cached alone
+charges both. `longest_excess` is what the pass costs beyond the work, with `at_once` for the query
+tokens that fill the card. The candidates and the rule were
+[fixed before any fit](https://github.com/jgong5/ATOM/issues/6903#issuecomment-8247405966): a form
+enters when the held-out p90 over all prompt steps falls by over one point and that of one prompt of 256 to
+3,072 new tokens behind 25,000 to 120,000 cached does not rise. On two recordings of 121 and 122 such
+steps, held out by span and by load:
+
+| Form | All prompt steps | One such prompt | Slowest tenth | Every row one new token |
+|---|---|---|---|---|
+| As before | 39.4%, 40.0% | 15.5%, 15.5% | 3.0%, 3.0% | 62.8%, 62.5% |
+| max cached | 16.1%, 15.6% | 21.0%, 20.5% | 7.1%, 6.7% | 20.2%, 19.9% |
+| Steps of one-token rows by the decode vector, as ATOM's | 28.9%, 30.0% | 14.4%, 15.7% | 4.1%, 4.3% | 43.0%, 43.1% |
+| Both of these | 27.9%, 28.2% | 21.8%, 20.7% | 7.2%, 6.8% | 43.0%, 43.1% |
+| **`longest_excess`** | **13.4%, 13.1%** | **11.9%, 11.9%** | 8.3%, 8.4% | 21.7%, 21.2% |
+
+- `fit` picks `at_once` as it does `k`, from the recorded steps alone, as the power of two from 16 to
+  16,384 of the least held-out p90: 512 here (13.1%, against 14.5% at 1,024), and 1,024 on one of
+  these with #6203's two (14.8%, against 15.1%). It is a property of the card and the model, and no
+  code names it. With under two loads of 100 steps it is 0, and the column with it.
+- The slowest tenth reads worse, 8.3% against 3.0%: those steps weigh like any other in the fit. The serves
+  below stay within 3%.
 
 **One fit.** Each vector is solved once, all its columns together, by the engine's `fit`.
 `products` has a coefficient of 1, and a law reads nothing else from the operators file: a
@@ -1102,7 +1131,7 @@ at 19, for no recording holds such a step
 
 **Recordings.** Rows, longest context, mean context and a long row's place vary apart, and
 prompts of unequal length share a step; else the columns take each other's cost. SGLang has
-two such loads, #6203's, and vLLM two, #6588's. #6315's is left out: that start of the server ran its
+two such loads, #6203's, and two more that end with 240 such single prompts, #6903's, and vLLM two, #6588's. #6315's is left out: that start of the server ran its
 one-request decodes 0.8 to 1.0 ms slower than either (#6768). vLLM's two hold too few steps of
 two or more long unequal prompts: 21, 223 s, read 25% off at p90 with any column. A new one needs
 such steps at several row counts, with and without cached text (#6626).
@@ -1117,6 +1146,7 @@ said. vLLM's rows without a date are before [#6626](https://github.com/jgong5/AT
 |---|---|
 | SGLang decodes, four serves | 3.1% at p90, 7.3% with a longest context past 4 times the mean, 5.8% and 9.5% at 32 and 40 graph rows, 18% at most |
 | SGLang prompt steps, held out by span | 41.4% at p90; the slowest tenth 7.5%, the steps whose rows all have one new token 48.6% |
+| *2026-12-31, #6903:* the same, on its two recordings | 13.4% at p90 (39.4% before); the slowest tenth 8.3% (3.0%), one new token a row 21.7% (62.8%), one prompt of 256 to 3,072 new tokens behind 25,000 to 120,000 cached 11.9% (15.5%) |
 | vLLM decodes | 5.1% at p90 on #6092's; 3.1% on #5988's, where 3,521 of 6,570 repeat a fitted shape |
 | vLLM prompt steps | 20.1% at p90 on #6092's, 15.0% on #5988's; the slowest tenth, 20 steps of #5988's, 14.6%. Held out of the fit, 43.5% |
 | vLLM steps with two or three unequal prompts | #5988's: 71.3 s priced 49% low, 11.0 s 29% low. #6092's: 0.07 s, 35% low |
@@ -1135,11 +1165,11 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 | vLLM, #5988's conversation | +0.3% | +0.8% | −1.1% |
 | vLLM, #6588's conversation | +2.4% each | +4.5%, +2.1%, +3.6% | −3.0%, −2.3%, −2.5% |
 | vLLM, 16 unequal streams | +3.2% each | +2.4% each | +3.7%, +3.6%, +3.7% |
-| SGLang, the conversation | +1.4% each | −1.4%, −1.1%, −1.2% | +0.8%, +0.5%, +0.6% |
-| SGLang, 1 stream | −1.1%, −1.3%, −1.5% | −1.0%, −0.8%, −0.8% | +1.0%, +0.9%, +1.0% |
-| SGLang, 8 streams | −1.0%, −1.1%, −1.1% | −1.8%, −1.7%, −1.8% | +1.9%, +1.8%, +1.9% |
-| SGLang, 32 streams | −1.4% each | −1.2% each | +1.4%, +1.4%, +1.5% |
-| SGLang, 16 unequal streams | +1.1%, +0.8%, +0.8% | +1.0% each | +0.2%, +0.2%, +0.3% |
+| SGLang, the conversation | +1.0% each | −1.4%, −1.1%, −1.2% | +1.0%, +0.8%, +0.8% |
+| SGLang, 1 stream | +0.6%, +0.4%, +0.2% | −1.0%, −0.8%, −0.8% | +0.8%, +0.6%, +0.7% |
+| SGLang, 8 streams | +1.5%, +1.4%, +1.4% | −1.1%, −1.0%, −1.1% | +1.1%, +1.0%, +1.2% |
+| SGLang, 32 streams | +2.8%, +2.9%, +2.8% | −0.2%, −0.3%, −0.2% | +0.1% each |
+| SGLang, 16 unequal streams | +1.2%, +1.0%, +1.0% | +1.1% each | 0.0%, 0.0%, +0.1% |
 
 - *Revised (2026-12-31, #6203):* SGLang's rows are three valid serves against one simulated run,
   under laws fitted once on two loads with every step kept, prompts on plain sums. All meet the
@@ -1153,6 +1183,10 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
   p90 was near only because decodes priced low offset prompts priced high: its move to +2.4% is
   accepted. #6315's three serves move from +0.6% to +0.3% on TTFT p90 and stay at +8.4% to +8.7%
   on TPOT p90.
+- *Revised (2026-12-31, #6903):* SGLang's rows are the same serves, the unequal streams on #6588's,
+  under laws fitted again on the same two recordings, with `longest_excess`. No serve chose it. Before,
+  TTFT p90 read +1.4% on the conversation, −1.0% to −0.6% at 1 stream, −1.0% at 8 and −1.4% at 32,
+  whose move to +2.9% is the largest away from the real serve.
 - vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
   sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
   mean, 80% past 4. On vLLM the totals held while the decodes with the longest contexts were priced
@@ -1184,7 +1218,7 @@ since its fixed commit stands only while `compass/pricing/step/` does.
 | [#6293](https://github.com/jgong5/ATOM/issues/6293) | Changed | K4 ends its attention launches. vLLM's decode products stay timed behind the same 288 MB write (`serve_record.py::time_operators`), at a coefficient of 1: after K4 it times those behind a kernel that only reads |
 | [#6171](https://github.com/jgong5/ATOM/issues/6171) | Closed | It explains attention timed alone, which no law reads now. Served steps and products agreed between its two cards |
 | [#6275](https://github.com/jgong5/ATOM/issues/6275), [#6334](https://github.com/jgong5/ATOM/issues/6334), [#6407](https://github.com/jgong5/ATOM/issues/6407) | Closed | Each corrects how the walk places groups |
-| [#6364](https://github.com/jgong5/ATOM/issues/6364) | Closed | Another kernel's own costs. The error on such steps stays, in the table above, for #6903 |
+| [#6364](https://github.com/jgong5/ATOM/issues/6364) | Closed | Another kernel's own costs. The error on such steps is in the table above, and #6903 took most of it |
 | [#6228](https://github.com/jgong5/ATOM/issues/6228) | Changed | Read: no column. Page order is the cache's state and no statistic of the batch, so it stays among what the laws leave out |
 | [#6031](https://github.com/jgong5/ATOM/issues/6031) | Changed | Each layout fits these columns on its own recordings, two of each for a `k` other than 1, and times its products alone. [#6180](https://github.com/jgong5/ATOM/issues/6180) likewise |
 | [#6428](https://github.com/jgong5/ATOM/issues/6428) | Kept | A wait before the first kernel, in no column |
