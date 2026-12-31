@@ -17,8 +17,8 @@ spec's digest cannot move when the caller's document does.
 quantity is a positive real, a derate is a fraction in (0, 1], and a bandwidth
 curve is `[bytes, bytes per second]` points, both rising with the bytes.
 
-Every field is required except the optional provenance fields,
-`fp4_flops` and its derate, the bandwidth curve, the kernel and profiler
+Every field is required except the optional provenance fields, `fp32_flops`,
+`fp4_flops` and their derates, the bandwidth curve, the kernel and profiler
 floors, the pipeline send terms, a link's `link_setup_s` (zero when absent) and
 `nic_bandwidth_bytes_per_s` (no NIC shared when absent) and
 `slot_bandwidth_bytes_per_s` (the slot at the link's rate when absent), the
@@ -168,6 +168,7 @@ FIELDS = (
     # Attainable bytes per second by bytes moved: the fastest of a read-only,
     # a write-only and a copy sweep at each size.
     Field("device.memory.bandwidth_curve", Kind.CURVE, required=False),
+    Field("device.compute.fp32_flops", Kind.QUANTITY, peak=True, required=False),
     Field("device.compute.bf16_flops", Kind.QUANTITY, peak=True),
     Field("device.compute.fp8_flops", Kind.QUANTITY, peak=True),
     Field("device.compute.fp4_flops", Kind.QUANTITY, peak=True, required=False),
