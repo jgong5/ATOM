@@ -572,6 +572,13 @@ def test_a_native_rotary_embedding_is_spared_its_empty_joins_unless_compiled(
             assert _kernels(walk.compiled(walked, rows), "rotary") == [compiled]
 
 
+def test_a_native_rotary_embedding_a_vision_tower_holds_is_counted():
+    tower = nn.Module()
+    rope = _with(Rotary, rotary_dim=64, head_size=128, _force_native=True)
+    tower.rotary_pos_emb = rope
+    assert _kernels(walk.walk(tower, torch.bfloat16), "rotary") == [5]
+
+
 SCALE = torch.ones((), device="meta")
 
 
