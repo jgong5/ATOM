@@ -374,6 +374,30 @@ def test_compressed_tensors_fp8_experts_run_on_fp8_activations():
     assert found == [(moe, "fp8", "fp8")] * 2
 
 
+@pytest.mark.parametrize("tp, up_blocks", [(4, 66), (8, 36)])
+def test_packed_2_bit_experts_run_in_fp8_and_hold_a_ranks_slice(tp, up_blocks):
+    quant = {"quant_method": "iq2r", "iq2r_layout": "glm53-packed-v1"}
+    quant["iq2r_modules"] = ["model.layers.*.mlp.*experts"]
+    quant["base_quantization_config"] = V3["quantization_config"]
+    glm53 = {**V3, "hidden_size": 6144, "quantization_config": quant}
+    walked = mla._build(f"tp{tp}", glm53)
+    assert not [m.name for m in walked if m.kind == "unclassified"]
+    # The codebooks, 4096 bytes each, are whole on each rank. Gate and up: 18 bits
+    # each 8 weights, and a byte each 16 columns, in sixes. Down: 3584 bytes each
+    # 96 of its 6144 outputs by 128 inputs, and a byte each 16 outputs.
+    inter = 2048 // tp
+    gate = 2 * inter * 6144 // 8 * 18 // 8 + 4096 + up_blocks + 3
+    down = 6144 // 96 * inter // 128 * 3584 + 4096 + 6144 // 16 + 3
+    moe = (256, 256, 8, inter, 6144, tp, 1, 0, gate + down, 1)
+    found = [(m.dims, m.fmt, m.act) for m in walked if m.kind == "moe"]
+    assert found == [(moe, "fp8", "fp8")] * 2
+    # aiter's kernels run on no other arch than gfx950.
+    script = mla.BUILD.replace('"gfx950"', '"gfx942"')
+    others = json.loads(mla._printed(script, f"tp{tp}", glm53))
+    experts = "FusedMoE at model.layers.0.mlp.experts"  # each class once
+    assert [m[0] for m in others if m[1] == "unclassified"] == [experts]
+
+
 #: Every norm that moves a residual, and how many bf16 values of it.
 RESIDUALS = """
 import sys
