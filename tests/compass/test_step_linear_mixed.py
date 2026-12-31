@@ -120,7 +120,7 @@ LASTS = [(1, 9, False), (1, 5, False), *UNEVEN[2:]]
         (BY_TOKENS, LASTS, None, 4, "prefill_ones", (17, 6, 90, 78, 18, 5, 12, 34)),
         (BY_TOKENS, UNEVEN[2:], None, 2, "prefill", (15, 4, 90, 78, 18, 5, 30)),
         # Four contexts, 9, 5, 10 and 2, in a graph of six rows: 9 + 10 + 1 a side.
-        (SCHEDULED, [9, 5, 10, 2], 6, 4, "eager", (6, 28, 32, 40, 600)),
+        (SCHEDULED, [9, 5, 10, 2], 6, 4, "graph", (6, 28, 32, 40, 600)),
         (BY_TOKENS, [9, 5, 10, 2], None, 2, "eager", (4, 26, 14, 38, 400)),
     ],
 )

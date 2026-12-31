@@ -18,16 +18,17 @@ counts them:
                      max cached, products], the max `longest_excess` in SGLang's order
     `PREFILL_ONES`:  the same, its one-token rows weighing 0 in the slots and the max,
                      and `ones_context`, their Sum cached, before the products
-    decode, `EAGER`: [1, n, Sum N_KV, n.max N_KV - Sum N_KV, slot(N_KV), products]
+    `GRAPH`, `EAGER`: [1, n, Sum N_KV, n.max N_KV - Sum N_KV, slot(N_KV), products]
 
 n is the step's rows, cached is N_KV - N_Q, and `slot` is `slot(k)` at the vector's
 `"slot"`, over the rows as its `"order"` puts them: `SCHEDULED`, or `BY_TOKENS`, by N_Q
 with ties as scheduled, whose laws alone price a step holding a one-token row beside a
 prompt by `PREFILL_ONES` (`engine_key`). `products` is the seconds of the step's matrix
-products, timed alone, which the law states under `operators` (`Operators`). The decode
-vector serves every graph size and none: a graph's padding rows count at a context of 1,
-after the step's own. One vector prices a step's prompts and decode rows together: a
-prefill price and a decode price added would charge the body's fixed cost twice.
+products, timed alone, which the law states under `operators` (`Operators`). `GRAPH` is
+of the decodes that replay a graph, of any size, whose padding rows count at a context of
+1 after the step's own, and `EAGER` of those that replay none. One vector prices a step's
+prompts and decode rows together: a prefill price and a decode price added would charge
+the body's fixed cost twice.
 
 A prefill vector may add `history`, Sum (N_KV - N_Q): the KV a chunk reads
 on its cached history, which a short chunk on a deep history pays apart from
@@ -329,7 +330,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
      "platform": {"device": ..., "software_stack": ..., "ptl": ..., "torch": ...},
      "prefill": VECTOR,   # with a padding column, its "buckets"
      "decode": {"eager": VECTOR, "1": VECTOR, "2": VECTOR, ...},
-                          # the mixed form: "eager" only
+                          # the mixed form: "graph" and "eager"
      "prefill_ones": VECTOR,  # the mixed form only, optional
      "operators": {...},  # the mixed form only (`Operators`)
      "moe_routing": {"experts": E, "top_k": K},   # with a moe_experts column
@@ -418,12 +419,15 @@ KDA_CHUNK = 32
 #: out. `GIVEN` are seconds the law's `Operators` give, each at a coefficient of 1.
 GIVEN = ("products",)
 PREFILL_ONES = "prefill_ones"
+GRAPH = "graph"
 _PROMPT = ("step", "tokens", "rows", "query_square", "query_cached", "history")
 _PROMPT += ("longest_cached",)
+_DECODE = ("step", "rows", "context", "graph_padding", "slot")
 ENGINE_COLUMNS = {
     "prefill": _PROMPT + GIVEN,
     PREFILL_ONES: (*_PROMPT, "ones_context", *GIVEN),
-    "eager": ("step", "rows", "context", "graph_padding", "slot", *GIVEN),
+    GRAPH: _DECODE + GIVEN,
+    "eager": _DECODE + GIVEN,
 }
 #: The orders a mixed-form prompt vector takes a step's rows in.
 SCHEDULED, BY_TOKENS = "scheduled", "query_tokens"
@@ -532,10 +536,10 @@ def decode_key(rung: int | None, route: str | None = None) -> str:
 
 
 def key_parts(key: str) -> tuple[int | None, str | None]:
-    """The rung (None: eager) and the route, None without one, `key` names
-    (`decode_key`)."""
+    """The rung (None: eager, or `GRAPH`) and the route, None without one, `key`
+    names (`decode_key`)."""
     rung, _, route = key.partition("/")
-    return (None if rung == EAGER else int(rung)), route or None
+    return (None if rung in (EAGER, GRAPH) else int(rung)), route or None
 
 
 def rung_key(law: Mapping, rung: int, part: int = 0) -> str:
@@ -638,6 +642,8 @@ class _Vector:
         self.at_once = spec.get("at_once", 0)
         if ("longest_excess" in features) != ("at_once" in spec):
             raise ValueError(f"the {name} vector has one of longest_excess and at_once")
+        if self.at_once < 0:
+            raise ValueError(f"the {name} vector's at_once is {self.at_once}")
         self.duty_tau = None
         if "cold_peer_rows" in features:
             self.duty_tau = spec.get("duty_tau")
@@ -1118,7 +1124,7 @@ def engine_key(view: BatchView, order: str | None) -> str:
     its prompt vectors': `PREFILL_ONES` by `BY_TOKENS` where a row beside a prompt brings
     one token, a decode row or a prompt's last."""
     if not view.prefill:
-        return EAGER
+        return EAGER if view.graph_rows is None else GRAPH
     ones = order == BY_TOKENS and min(r.query_tokens for r in view.requests) == 1
     return PREFILL_ONES if ones else "prefill"
 
@@ -1133,7 +1139,7 @@ def engine_counts(
     lasts one pass over its longest cached context: `longest_excess` is what that is
     over Sum N_Q.cached / `at_once`, at least 0, and 0 at an `at_once` of 0."""
     key, rows = engine_key(view, order), view.requests
-    if key == EAGER:
+    if not view.prefill:
         contexts = [r.context_tokens for r in rows]
         # SGLang fills a padding row's length with 1.
         contexts = graph_contexts(contexts, view.graph_rows, padding=1)
@@ -1236,7 +1242,7 @@ class StepLinearLaw:
         routes = step_features.provider(ENGINE).routes
         self.decode = {}
         for key, spec in law["decode"].items():
-            rung, route = key_parts(key)
+            rung, route = (key, None) if self.mixed else key_parts(key)
             if (route is None) != (self.mono is None) or route not in (
                 None,
                 *routes,
@@ -1644,9 +1650,8 @@ class StepLinearBackend(CostBackend):
     def _engine_terms(self, law: StepLinearLaw, batch_view: BatchView, what: str):
         """The mixed form's terms for the step."""
         key = engine_key(batch_view, law.order)
-        vectors = {"prefill": law.prefill, PREFILL_ONES: law.ones}
-        vector = vectors[key] if key in vectors else law.decode.get(None)
-        kind = "decode" if key == EAGER else "prefill"
+        vector = {"prefill": law.prefill, PREFILL_ONES: law.ones, **law.decode}.get(key)
+        kind = "prefill" if batch_view.prefill else "decode"
         if vector is None:
             raise self._refuse(batch_view, f"no {what}{kind} vector under {key}")
         try:
