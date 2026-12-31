@@ -19,8 +19,9 @@ import platforms
 import pytest
 from test_advice_check import starts, stubbed  # noqa: F401  (a fixture)
 from test_advice_roofline import walked  # noqa: F401  (a fixture)
+from test_backend_step_roofline_v4 import EP_OFF
 from test_memory_readings import publish_readings
-from test_run_lacking import A0, B0
+from test_run_lacking import A0, B0, OVERLAPPED, TBO, WHOLE
 from test_run_step_grid import DOCUMENT
 
 from compass.cost import node
@@ -30,6 +31,7 @@ from compass.engines.atom import run as compass_run
 from compass.engines.atom.advice import check
 from compass.engines.atom.drive import lacking, reuse, runfile
 from compass.engines.atom.drive import run as drive_run
+from compass.pricing.roofline.step_roofline import Module
 from compass.tools import cli
 from compass.tools.advice import layouts, simulate, space
 
@@ -260,6 +262,27 @@ def test_an_instance_looked_up_on_two_platforms_takes_a_verdict_on_each(tmp_path
         said.append(law["reason"])
 
     assert said == [fp32, check.CLASSIFIED]
+
+
+def test_an_instance_on_each_transport_takes_a_verdict_of_its_own(
+    tmp_path, stubbed, resolving, monkeypatch  # noqa: F811
+):
+    dims = (*EP_OFF[:7], 1, *EP_OFF[8:])
+    low, seen, said = ["--all2all-backend", "low-latency"], {}, []
+
+    def walk(atom_args, arch, stage=0):
+        split = dims if low[1] in atom_args else EP_OFF
+        return [Module("experts", "moe", split, "fp4", ranks=2, layer=0)]
+
+    monkeypatch.setattr("compass.engines.atom.run.modules.walked", walk)
+    vars(stubbed.config).update(vars(WHOLE) | TBO)
+    given = ArtifactStore(tmp_path / "b0"), MachineSpec.from_mapping(B0), None, seen
+    for args in ([], low):
+        one = {"args": ["--model", str(tmp_path), *args], "env": {}}
+        law, _ = check._judged(*given, (None,) * 4, True, "server", one)
+        said.append(law["reason"])
+
+    assert said == [check.CLASSIFIED, OVERLAPPED]
 
 
 def test_under_step_linear_laws_a_layout_lacks_its_law_with_its_side_s_fits(

@@ -129,6 +129,23 @@ def serve_side(run: dict, args) -> None:
     os.environ[SIDE] = own
 
 
+def pick_laws(run: dict) -> None:
+    """Replace each law `run` lists an entry a side of by the one fitted under this
+    process's side, as ATOM picks a stage's; refused where not exactly one was."""
+    for law, key in (("step_linear", "vllm_key"), ("host", "key")):
+        listed = run.get(law)
+        if not isinstance(listed, list):
+            continue
+        roles = [(entry.get(key) or {}).get("kv_role") for entry in listed]
+        own = [e for e, role in zip(listed, roles) if ROLES.get(role, "") == side(run)]
+        if len(own) != 1:
+            raise ValueError(
+                f"{law}: side {side(run)} takes the one entry fitted under its own "
+                f"kv_role, and the run file's were fitted under {roles}"
+            )
+        run[law] = own[0]
+
+
 def install() -> None:
     """Give vLLM `standin` where it asks its registry for `CONNECTOR`."""
     from vllm.distributed.kv_transfer.kv_connector.factory import KVConnectorFactory

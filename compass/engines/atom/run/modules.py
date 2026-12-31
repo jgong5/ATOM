@@ -2833,7 +2833,8 @@ def _moe(module, name, parent):
     Triton experts run `act_quant`'s. aiter's run fp8 ones when the method
     asks for them or is an FP8 method, and otherwise `act_quant`'s, or the
     weights' format when it has a quant type: the kernel quantizes them to it.
-    The unquantized method's experts read its weights' format.
+    The unquantized method's experts read its weights' format. The packed 2-bit
+    method's kernels unpack their weights to fp8 and read fp8 activations.
     A method that picks its experts by phase (`ATOM_USE_TRITON_MOE_DECODE`) is
     unclassified. Under expert parallelism with no all-to-all, on one
     data-parallel rank, aiter's top-k table deals each row's fused shared
@@ -2844,6 +2845,8 @@ def _moe(module, name, parent):
     pass splits. MegaMoE's other layers are `_mega`'s. Under expert
     parallelism with EPLB on it is refused (`EPLB`).
     """
+    from aiter.jit.utils.chip_info import get_gfx
+
     from atom.distributed.pcp_utils import get_pcp_world_size, pcp_is_enabled
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
     from atom.utils import envs
@@ -2868,6 +2871,12 @@ def _moe(module, name, parent):
     if tp or ep:
         # Its Triton prep re-lays the weights as bytes, in a layout of its own.
         fmt, inter = FORMATS.get(method.quant_dtype), method.intermediate_size
+    elif _is(method, OPS + "moe.Iq2rMoEMethod"):
+        if get_gfx() != "gfx950":
+            return None  # aiter's kernels run on no other
+        # Its weights are flat bytes: neither format nor width is in their shape.
+        fmt = act = "fp8"
+        inter = method.intermediate_size
     if ep:
         act = "fp4" if envs.ATOM_USE_TRITON_MOE_A4W4 else "fp8"
     elif tp:
@@ -2893,6 +2902,16 @@ def _moe(module, name, parent):
     dims += (inter, module.hidden_size, ranks, dp, split)
     dims += (held // w13.shape[0],) + ((shared,) if shared else ())
     fused = module._comm_fused_moe is not None
+    # The fewest kernels a layer launches. aiter's FLAT ones, for fp8 in blocks of 128 and
+    # for fp4 off fp8 rows, route, quantize and multiply in one. On one row, fp4 on
+    # fp8 rows and a gfx942's others run gate-up and down alone. The rest sort first.
+    quant = getattr(getattr(method, "quant_type", None), "name", "")
+    if tp or ep:
+        launches = 3
+    elif quant == "per_1x128" or fmt == "fp4" and act != "fp8":
+        launches = 1
+    else:
+        launches = 2 if fmt == "fp4" or get_gfx() == "gfx942" else 3
     if not (config.use_ep and dims[6] > 1):
         # A block that does not reduce its output leaves it to the next
         # norm's fused all-reduce; MiniMax-M3's always does.
@@ -2908,7 +2927,16 @@ def _moe(module, name, parent):
             if not wire[0]:
                 return None
         return Module(
-            name, "moe", dims, fmt, group, fused, act=act, wire=wire, merged=merge > 1
+            name,
+            "moe",
+            dims,
+            fmt,
+            group,
+            fused,
+            act=act,
+            wire=wire,
+            merged=merge > 1,
+            kernels=launches,
         )
     from atom.model_ops.fused_moe.routed_rows import resolve_routed_rows_wire
 
@@ -2922,4 +2950,6 @@ def _moe(module, name, parent):
     wire = (FORMATS.get(sent.dtype), MORI_COMBINE.get(envs.ATOM_MORI_COMBINE_QUANT))
     if not (mori and all(wire)):
         return None
-    return Module(name, "moe", dims, fmt, ranks, fused, act=act, wire=wire)
+    return Module(
+        name, "moe", dims, fmt, ranks, fused, act=act, wire=wire, kernels=launches
+    )

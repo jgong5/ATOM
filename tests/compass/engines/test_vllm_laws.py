@@ -27,7 +27,7 @@ from test_vllm_walk import _new, _so
 from compass.cost.artifacts import machine_platform
 from compass.cost.resolver import CostRefused
 from compass.cost.spec.machine import MachineSpec
-from compass.engines.vllm import laws, plugin, project
+from compass.engines.vllm import kv, laws, plugin, project
 from compass.pricing import StepLinearBackend, StepLinearLaw
 from compass.pricing.step import serve_laws
 from compass.pricing.step.step_linear import BY_TOKENS, ENGINE_COLUMNS, hull_axes
@@ -88,11 +88,12 @@ class _Core:
         self.moves, self.charged = [], []
 
         def execute_model(so, non_block=False):
-            steps.append(backend.price(project.batch_view(so, lens, {})).seconds)
+            price = backend.price(project.batch_view(so, lens, {}))
+            steps.append(NS(seconds=price.seconds, batch=project.scheduled(so)))
 
         def sample_tokens(grammar_output, non_block=False):
             answer = Future()
-            answer.set_result(NS(seconds=steps.pop(0)))
+            answer.set_result(steps.pop(0))
             return answer
 
         self.rt, charge = _Rt(), laws.charge
@@ -112,7 +113,10 @@ class _Core:
 
 
 @pytest.mark.parametrize("inline", [False, True])
-def test_a_step_takes_the_device_and_host_seconds_of_its_laws(monkeypatch, inline):
+def test_a_step_takes_the_device_and_host_seconds_of_its_laws(
+    monkeypatch, caplog, inline
+):
+    caplog.set_level(logging.INFO, "compass")
     core = _Core(monkeypatch, inline)
     first = core.step(PREFILL)
     second = core.step(MIXED)
@@ -132,6 +136,14 @@ def test_a_step_takes_the_device_and_host_seconds_of_its_laws(monkeypatch, inlin
     ]
     held = [0.65, 1.203] if inline else []
     assert core.moves == pytest.approx([*held, 2.22, 2.28, 3.83, 3.90, 4.73, 4.77])
+    # The engine core tells each step's requests and its seconds on the device.
+    told = [json.loads(m.partition("batch: ")[2]) for m in caplog.messages]
+    assert [t["requests"] for t in told] == [
+        [["a", 100, 0]],
+        [["a", 1, 100], ["b", 50, 0]],
+        [["a", 1, 101], ["b", 1, 50]],
+    ]
+    assert [t["elapsed_s"] for t in told] == pytest.approx([2.0, 1.61, 0.8])
 
 
 LOOP = {"W_loop": [0.3, 0.0, 0.05]}
@@ -171,7 +183,8 @@ def test_an_output_waits_for_the_launch_that_holds_the_engine_core(monkeypatch):
         (True, (3.22, 3.22)),
     ],
 )
-def test_a_step_reads_kv_at_its_launch(monkeypatch, ordered, charged):
+def test_a_step_reads_kv_at_its_launch(monkeypatch, caplog, ordered, charged):
+    caplog.set_level(logging.INFO, "compass")
     monkeypatch.setattr(plugin.kv, "reported", lambda output, sent: output)
     reads = NS(read=lambda reads, at: at + reads.seconds, sent=list)
     core = _Core(monkeypatch, False, reads)
@@ -181,38 +194,55 @@ def test_a_step_reads_kv_at_its_launch(monkeypatch, ordered, charged):
     first.result()
     second.result()
     assert core.charged[1] == pytest.approx(charged)
+    # The first ends at 2.22 s; vLLM's log times the reads behind it with their step.
+    told = json.loads(caplog.messages[1].partition("batch: ")[2])
+    assert told["elapsed_s"] == pytest.approx(charged[1] - 2.22)
 
 
-def test_the_split_reads_a_step_an_arrival_cuts_in_two_as_a_whole_one(
-    monkeypatch, tmp_path
-):
+def test_the_split_reads_both_sides_steps_in_the_order_run(monkeypatch, tmp_path):
     scripts = Path(__file__).resolve().parents[3] / "scripts/compass/acceptance"
     monkeypatch.syspath_prepend(scripts)
-    from vllm_laws import cut, simulated
+    from vllm_laws import cut, real, simulated
 
-    (tmp_path / "step_linear.json").write_text(json.dumps(DEVICE))
-    (tmp_path / "host.json").write_text(json.dumps({"laws": SEGMENTS}))
-    batches = ('[["a", 100, 0]]', '[["a", 1, 100]]')
-    log = "".join(f"compass step batch: {batch}\n" for batch in batches)
-    (tmp_path / "server.log").write_text(log)
-    # The request arrives at 1 s. Each step's launch ends, then its device seconds
-    # where they last longer, and its output is handed over.
-    arrives, launch, *rest = (0, 1), (1, 1.65), (1.65, 3.22), (3.22, 3.28), (3.28, 4)
+    def read(side, lines):
+        (tmp_path / "server.log").write_text("".join(f"{line}\n" for line in lines))
+        return side(tmp_path)
 
-    def read(*launch):
-        rows = [(*move, "TAR") for move in (arrives, *rest, (4, 4.03))]
-        rows[1:1] = launch
-        table = "".join(f"engine {now} {to} {event}\n" for now, to, event in rows)
-        (tmp_path / "step_table.txt").write_text(table)
-        return simulated(tmp_path, tmp_path)
+    def step(pid, seconds, *requests):
+        told = json.dumps({"requests": requests, "elapsed_s": seconds})
+        return f"(EngineCore pid={pid}) INFO compass step batch: {told}"
 
-    whole = read((*launch, "TAR"))
-    approx = pytest.approx
-    assert whole == [(1, 100, 0, approx(2.0)), (0, 0, 1, approx(0.7))]
-    assert read((1, 1.3, "ARRIVAL"), (1.3, 1.65, "TAR")) == whole
+    # A prefill server runs a prompt, and the decode server its last token again.
+    steps = step(1, 2.0, ["a", 100, 0]), step(2, 0.3, ["a", 1, 99])
+    whole = read(simulated, (*steps, step(2, 0.7, ["a", 1, 100])))
+    assert whole == [(1, 100, 0, 2.0), (1, 1, 0, 0.3), (0, 0, 1, 0.7)]
     assert cut(whole, [1]) == [whole]
     with pytest.raises(SystemExit, match="do not fit"):
-        cut(whole + whole[1:], [1])  # one decode more than the load asks for
+        cut(whole + whole[2:], [1])  # one decode more than the load asks for
+
+    def line(rank, i, prompts, tokens, rows, ms, pid=1):
+        return (
+            f"(APIServer pid={pid}) INFO Engine {rank:03}: Iteration({i}): {prompts} context "
+            f"requests, {tokens} context tokens, {rows} generation requests, {rows} "
+            f"generation tokens, iteration elapsed time: {ms} ms, GPU"
+        )
+
+    # Rank 1 runs once rank 0 has ended, whose last two steps the log tells behind it, with
+    # the request each rank runs after the loads.
+    first = line(0, 0, 1, 7, 0, 1), line(0, 1, 1, 16384, 0, 2), line(1, 0, 1, 8, 0, 5)
+    late = line(1, 1, 0, 0, 1, 6), line(0, 2, 1, 7, 0, 3), line(0, 3, 0, 0, 2, 4)
+    ran = read(real, (*first, *late, line(0, 4, 1, 4, 0, 9), line(1, 2, 1, 4, 0, 9)))
+    assert [ms for *_, ms in ran] == [1e-3, 2e-3, 3e-3, 4e-3, 5e-3, 6e-3]
+    assert ran[-2:] == [(1, 8, 0, 5e-3), (0, 0, 1, 6e-3)]
+    with pytest.raises(SystemExit, match="lacks a step"):
+        read(real, first[1:])
+
+    # A pair's prefill server tells a request's last two steps once the next has come.
+    asked = line(0, 0, 1, 1, 0, 3, 2), line(0, 1, 0, 0, 1, 4, 2)
+    late = line(0, 0, 1, 16384, 0, 1), line(0, 1, 1, 7, 0, 2)
+    ends = line(0, 2, 1, 1, 0, 6, 2), line(0, 3, 0, 0, 1, 7, 2), line(0, 2, 1, 9, 0, 5)
+    ran = read(real, (*asked, *late, *ends, line(0, 4, 1, 1, 0, 9, 2)))
+    assert [round(1e3 * s) for *_, s in ran] == [1, 2, 3, 4, 5, 6, 7]
 
 
 def test_a_step_kind_the_host_laws_do_not_price_ends_the_run():
@@ -247,6 +277,9 @@ def test_the_worker_refuses_laws_it_would_not_charge(
     both["step_roofline"] = None
     with pytest.raises(ValueError, match=message):
         init_device(run=both | run)
+    # A pair's worker takes its side's laws, and this one is of no side.
+    with pytest.raises(ValueError, match="^step_linear: side None"):
+        init_device(run=both | {"step_linear": [both["step_linear"]]})
     # The laws' keys state the variables a roofline run is refused for.
     assert init_device(run=both, env={"VLLM_BATCH_INVARIANT": "1"}) == ["gloo"]
 
@@ -263,6 +296,7 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
     for the host CPU, changed by `change`."""
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
     monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: MODEL)
+    monkeypatch.setattr(runner, "has_compiled_submodule", lambda model: False)
     attention = NS(name="", kind="attention", dims=(1, 1, 128))  # `MODEL` itself
     monkeypatch.setattr(MODEL, "kv_cache_dtype", "auto", raising=False)
     monkeypatch.setattr(runner.walk, "walk", lambda *_: [attention])
@@ -275,7 +309,6 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
         worker.model_config = worker.vllm_config.model_config
         worker.model_config.__dict__["hf_text_config"] = NS(hidden_size=8)
         cc = worker.vllm_config.compilation_config
-        cc.__dict__["backend"] = "inductor"
         cc.__dict__["resolve_cudagraph_mode_and_sizes"] = lambda *_, **__: None
         worker.machine = MachineSpec.from_mapping(MACHINE)
         engine = worker.vllm_config, machine_platform(worker.machine), WIDTHS["one"]
@@ -300,6 +333,32 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
         return worker
 
     return load
+
+
+def test_each_side_is_charged_by_its_own_laws_and_refuses_the_others(
+    load, started, monkeypatch
+):
+    def listed(run):
+        """Laws of this side, which `load` makes, behind the other side's."""
+        for law, name in (("step_linear", "vllm_key"), ("host", "key")):
+            theirs = copy.deepcopy(run[law])
+            theirs[name]["kv_role"] = other
+            run[law] = [theirs, run[law]]
+        run["router_s"] = 0.0
+        kv.pick_laws(run)
+
+    def alone(run):
+        run["step_linear"]["vllm_key"]["kv_role"] = other
+
+    for role, side in kv.ROLES.items():
+        other = next(r for r in kv.ROLES if r != role)
+        monkeypatch.setenv(kv.SIDE, side)
+        started.kv_transfer_config = NS(kv_connector=kv.CONNECTOR, kv_role=role)
+        run = load(listed).run
+        assert run["step_linear"]["vllm_key"]["kv_role"] == role
+        assert run["host"]["key"]["kv_role"] == role
+        with pytest.raises(ValueError, match=f"another engine's: kv_role '{other}'"):
+            load(alone)
 
 
 @pytest.mark.parametrize(
@@ -424,18 +483,18 @@ def test_a_recording_whose_asked_binding_numactl_rejects_is_refused(recording):
     assert recording.resolve("--cpunodebind=0 --preferred=0") == "--cpunodebind=0"
 
 
-def test_the_worker_logs_the_laws_node_once_and_each_steps_batch(load, caplog):
+def test_the_worker_logs_the_laws_node_once_and_tells_each_steps_batch(
+    load, runner, caplog  # noqa: F811 - the fixture
+):
     caplog.set_level(logging.INFO, "compass")
     worker = load(lambda run: run["host"]["key"].update(numa_bind_auto=True))
     for so in (PREFILL, MIXED):
         worker.execute_model(NS(**vars(so), total_num_scheduled_tokens=1))
-    worker.rank, worker.vllm_config.parallel_config.tensor_parallel_size = 1, 2
-    worker.execute_model(NS(**vars(DECODE), total_num_scheduled_tokens=1))  # logs none
-    node, *batches = [m for m in caplog.messages if m.startswith("compass ")]
+    (node,) = [m for m in caplog.messages if m.startswith("compass ")]
     told = json.loads(node.removeprefix("compass laws predict node and cards: "))
     assert told == NODE | {"numa_bind_auto": True}
-    rows = [json.loads(b.removeprefix("compass step batch: ")) for b in batches]
-    assert rows == [[["a", 100, 0]], [["a", 1, 100], ["b", 50, 0]]]
+    rows = [made.kwargs["batch"] for made in runner.Priced.call_args_list]
+    assert rows == [[("a", 100, 0)], [("a", 1, 100), ("b", 50, 0)]]
 
 
 def test_the_worker_names_the_loop_its_laws_do_not_state_once(load, caplog):
@@ -462,8 +521,7 @@ def test_the_worker_logs_a_step_outside_its_laws_range_once(load, caplog):
         worker.execute_model(NS(**vars(so), total_num_scheduled_tokens=1))
     worker.rank, worker.vllm_config.parallel_config.tensor_parallel_size = 1, 2
     worker.execute_model(NS(**vars(DECODE), total_num_scheduled_tokens=1))  # logs none
-    inside, outside, told = [m for m in caplog.messages if m.startswith("compass step")]
-    assert "batch" in inside and "batch" in outside
+    (told,) = [m for m in caplog.messages if m.startswith("compass step")]
     assert told == "compass step extrapolated: step-linear-extrapolated"
 
 
@@ -548,7 +606,7 @@ def test_a_recordings_long_prompts_have_cached_text_before_the_longest_alone(
     monkeypatch.setattr(module.urllib.request, "urlopen", urlopen)
     for name in ("CONCURRENCY", "COUNTS", "BESIDE"):
         monkeypatch.setattr(module, name, ())
-    module.drive("http://server", "model", seed, str(tmp_path / "log"))
+    module.drive("http://server", "model", seed, str(tmp_path / "log"), "tp1")
 
     streams = {tuple(s[:9]): s for _, [s] in calls[: len(module.STREAMS)]}
     calls = calls[len(module.STREAMS) :]

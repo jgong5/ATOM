@@ -210,9 +210,27 @@ def test_a_step_samples_where_a_request_has_a_temperature_or_asks_for_logprobs(t
         batch.temperatures, batch.any_logprobs = temperatures, logprobs
         v = view(batch, runner())
         assert v.samples is samples
-        assert v.draws is bool(temperatures.any())
+        assert v.draws == sum(temperatures)
     del batch.temperatures, batch.any_logprobs  # as `overrides._designed` builds one
     assert not view(batch, runner()).samples
+
+
+def test_a_step_counts_the_requests_that_draw_behind_a_filter(trace, monkeypatch):
+    batch = _decode(trace).batch
+    first, second, *_ = np.eye(len(batch.req_ids), dtype=np.int32)
+    for temperatures, top_k, top_p, filtered in (
+        (first + second, 0, 0, 0),
+        (first + second, first, 0, 1),
+        (first + second, 0, second, 1),
+        (first + second, first, first + second, 2),
+        (first, second, second, 0),  # a greedy request draws nothing
+        (first - second, 0, first + second, 1),  # nor one below 0
+    ):
+        monkeypatch.setattr(batch, "temperatures", temperatures, raising=False)
+        monkeypatch.setattr(batch, "top_ks", 21 * top_k - 1, raising=False)
+        monkeypatch.setattr(batch, "top_ps", 1 - 0.1 * top_p, raising=False)
+        v = view(batch, runner())
+        assert (v.draws, v.filtered) == (np.sum(temperatures > 0), filtered)
 
 
 class TestTheAttentionSums:

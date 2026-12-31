@@ -120,8 +120,8 @@ def test_each_step_is_charged_once_after_the_step_before_it():
     executor.execute_model(_step(1), non_block=True)
     second = executor.sample_tokens(None, non_block=True)
     assert not hasattr(first, "poll")  # the engine core waits on a step whole
-    executor.replies[0].set_result(SimpleNamespace(seconds=1.0))
-    executor.replies[1].set_result(SimpleNamespace(seconds=1.0))
+    executor.replies[0].set_result(SimpleNamespace(seconds=1.0, batch=[]))
+    executor.replies[1].set_result(SimpleNamespace(seconds=1.0, batch=[]))
     assert first.result().seconds == 1.0 and rt.now == 1.0
     assert first.result().seconds == 1.0 and rt.now == 1.0  # charged once
     second.result()
@@ -139,7 +139,7 @@ def test_an_empty_step_is_not_charged():
     rt.now = 0.5
     executor.execute_model(_step(1), non_block=True)
     priced = executor.sample_tokens(None, non_block=True)
-    executor.replies[1].set_result(SimpleNamespace(seconds=1.0))
+    executor.replies[1].set_result(SimpleNamespace(seconds=1.0, batch=[]))
     priced.result()
     assert rt.now == 1.5  # the empty step left no dispatch time behind
 

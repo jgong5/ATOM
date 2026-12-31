@@ -160,7 +160,7 @@ one on a decode whose KV write rotates too: aiter's on a gfx95, and any on a gfx
 A plain attention's KV write is a launch too, but a Qwen3 decode with a plain RoPE or an M-RoPE norms, rotates and writes in one,
 and a plain RoPE's prefill norms and rotates in one, or in three under `--no-enable-fused-qk-norm-rope` or `--enable-deterministic-inference`.
 Under `--rl-on-policy-target` each operator of a model's RMS norms, SiLU-and-multiply activation and
-plain or M-RoPE rotary embedding is a launch. A Qwen3 then fuses none of the above, keeps its embedding and
+plain or M-RoPE rotary embedding is a launch, but for those it could skip, listed below. A Qwen3 then fuses none of the above, keeps its embedding and
 what its norms write in fp32 and, if tied, casts its head's weight in a launch, unless its logits are fp32. Gemma's own norm stays one kernel,
 as do those aiter runs for DeepSeek: its two latents', and one that also quantizes, for blocks under `weight_scale`.
 Linears in other blocks quantize their own input. A decode compiled by `--enable-torch-compile` runs its norms, activations and
@@ -246,6 +246,9 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
   not compiled, would take 112.3 us more (1.9%).
   The same holds for a plain rotary embedding under `--rl-on-policy-target` (#6907), whose 32 such decodes of Qwen3-8B
   would take 126.4 us more (1.8%).
+- Under that option it reads a plain or an M-RoPE rotary embedding's table in every layer, at the same positions, and casts
+  a Qwen3's rotated Q and K to bf16, which the rotation could write (#6945). A compiled decode is charged what Inductor
+  leaves of these. Not priced in an eager step: those 32 decodes of Qwen3-8B would take 189.5 us more (2.7%).
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its

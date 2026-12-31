@@ -96,8 +96,10 @@ MiniCPM3-4B and for MiniCPM4.1-8B.
 Compiled in any mode one kernel turns Q and another K, each with its norm inside, so the
 rope and these norms cost two launch floors together. They cost one where a rank has as
 many heads of K as of Q. A norm that follows the rope (Llama 4) or takes several groups
-(K2 Horizon) costs its own floor beside those. Muse Glimmer's rope and norms cost three,
-where on one TP rank Inductor makes four in `mode` 1 and 2: the worker refuses that model.
+(K2 Horizon) costs its own floor beside those. Muse Glimmer's rope and norms cost three.
+In `mode` 1 and 2 on one TP rank Inductor makes one kernel more a layer for its K, which is
+reshaped twice there and once in the default mode. vLLM could spare it, so it is not priced.
+The worker refuses that model.
 Where eager each norm and each plain rope costs its own.
 Each attention also costs the write of its KV cache. MiniCPM3's costs two launches more,
 the pad of V and the cut of its output, each its bytes and at least a launch floor. Where
@@ -108,15 +110,18 @@ Inductor gets the attention and the cache write in one graph, it pads V twice, p
 eager they cost 7 floors at least, with the bytes of the pad's fill and of the 4 copies of
 Q and K.
 Muse Glimmer's and AFMoE's cost their output gate's product, and where eager its sigmoid.
-In `mode` 1 and 2 vLLM hands Inductor the code of its norm and rotary ops, not calls of
-them, so Inductor fuses what it does in the default mode. A set `ir_enable_torch_wrap`, or
-an `ir_op_priority` that does not start with `native`, as `+rotary_embedding` in
-`custom_ops` gives the rope, makes them calls Inductor fuses nothing into. The worker
-refuses either in these modes, by name. Where eager these cost at least a launch floor each,
-and compiled Inductor fuses them:
+In every compiled mode vLLM hands Inductor the code of its norm and rotary ops, which
+Inductor fuses. An `ir_op_priority` that does not start with `native` makes an op a call
+that it fuses nothing into. `+rotary_embedding` in `custom_ops`, `all` there without
+`-rotary_embedding` and each `pass_config` that fuses the rope do so to the rope. A set
+`ir_enable_torch_wrap` does so to both ops in `mode` 1 and 2. The worker refuses all of
+these, by name.
+Where eager these cost at least a launch floor each, and compiled Inductor fuses them:
 
-- Muse Glimmer's scaling of Q, which a compiled layer with no rope launches too, and its
-  copies of Q and K. A step of one row copies neither.
+- Muse Glimmer's scaling of Q, and its copies of Q and K. A step of one row copies neither.
+  A compiled layer with no rope launches the scaling too, except on a step of one row in
+  `mode` 1. There it is also charged, though not launched, at the first row count compiled,
+  until a second one compiles.
 - InternLM2's copies of Q and K.
 - Mistral's scaling of Q, with a `llama_4_scaling` whose `beta` is not 0: 8 floors.
 - A Gemma norm's cast of its weight and the addition of 1, which are 2 floors.
@@ -266,7 +271,7 @@ step of more rows than they were timed at.
 Each launch waits behind kernels that only read, so its products follow one another as in
 the recorded serve's held steps. Under 5 rows torch's `linear`, which times a layer's, picks a
 slower kernel than vLLM's function: 7.5 ms against 4.0 for a step of one row. So a decode step's are timed
-whole. A step with a prompt has too many row counts for that.
+whole. A step with a prompt has too many row counts for that. A TP rank's are timed with `--tp`; the fitted terms hold its all-reduces.
 
 The three runs that make the laws, in the image they are for:
 
@@ -306,9 +311,9 @@ step before no sooner.
 
 `W_loop` is the rest of the engine core's loop: from a launch's end to the update from the
 output it then takes, and from that output's hand-over to the next schedule. A law may leave
-it out, as one fitted from an older record does, or at a TP width over 1, whose loop
-[#6031](https://github.com/jgong5/ATOM/issues/6031) has to time: the run charges 0 s for it
-and the worker logs one warning. In four real serves of one request at a time, timed without
+it out, as one fitted from an older record does: the run charges 0 s for it
+and the worker logs one warning. At a TP or DP width over 1 the worker is a process of its own:
+the first part runs from the step's end, or from its launch's where that is later. In four real serves of one request at a time, timed without
 the recorder ([#6225](https://github.com/jgong5/ATOM/issues/6225)), the two parts of a decode
 step take 0.05 to 0.06 ms and 0.04 to 0.05 ms, the mean of each serve. Each step pays both at
 once, with `W_post`, which has two limits:
@@ -326,11 +331,16 @@ built the worker compares it, and the rest of the start, with each law's key
 host law's own and refuses nothing, as is a NUMA binding vLLM took unasked, which a
 run without cards never takes: only a run with `--no-numa-bind` refuses it. The host
 law's key also states `--disable-log-stats`, without which each step counts its
-statistics. The start is eager. Refused too: one law without the
+statistics. Both keys state each variable of `SIZING` (Memory readings, below) off its default:
+RCCL's move a TP rank's all-reduces. The start is eager. Refused too: one law without the
 other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two nodes or
 of none, and a host law of another kind, segment or number of coefficients. A step of a
 kind a law has no vector for ends the run. A start under laws other than by
 `vllm serve` is refused.
+
+The run file of a prefill-decode pair lists both sides' laws under `step_linear` and `host`.
+Each process takes the one whose key has its `kv_role`, as an ATOM stage does, and refuses none
+or two by name before it loads the model. Neither law holds the KV read, which `kv_link` prices.
 
 `node.processes` states the CPUs and memory nodes the recorded serve's engine core and
 each worker might use, as Linux lists them, such as
@@ -345,8 +355,9 @@ older than this list each process is `null`. Its host law's key states no
 `disable_log_stats` either, so every start refuses that law by that name.
 
 The worker logs `compass laws predict node and cards:`, that `node` and the host law's
-`numa_bind_auto` once, and on every run, laws or not, `compass step batch:` and each
-request's id, tokens and tokens computed before, as JSON, once a step. A request that
+`numa_bind_auto` once. On every run, laws or not, the engine core logs `compass step batch:`
+once a step, with JSON of its `requests`, each one's id, tokens and tokens computed before, and
+its `elapsed_s` as vLLM's iteration log times it, any KV read included. A request that
 asks for output logprobs has a fourth value, the top tokens it asks for, -1 for the whole
 vocabulary. A step priced outside the range its law was fitted on also logs
 `compass step extrapolated:` and the price's source.

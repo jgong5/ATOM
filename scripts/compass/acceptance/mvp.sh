@@ -34,9 +34,9 @@
 # a server has to start, aiperf has past DURATION_S, and each process to leave
 # once aiperf has, default 600) and OUT (default a new temporary directory), which gets each run's
 # directory, run1 and run2, and clock_scan.txt.
-# `tp1` also takes LAWS, a directory of a step law and a host law, step_linear.json
-# and host.json of `python -m compass.engines.<engine>.fit`, which then price each step, and the
-# tokenizer by the term <engine>_laws.sh adds to host.json. The engine then serves the closed
+# `tp1`, and vLLM's `tp2`, `dp2` and `pd tp1`, also take LAWS, a directory of
+# <engine>_laws.sh's step_linear.json and host.json, or for `pd` of such a directory for each side,
+# which then price each step and the tokenizer. The engine then serves the closed
 # loops of sglang_laws.py after aiperf, whose requests are in streams.jsonl, and those no
 # comparison grades in streams.jsonl.apart. A run whose server warns of a step priced far too
 # low has that line on stderr.
@@ -72,7 +72,7 @@ done
 : "${MODEL:?MODEL names the directory of Qwen3-8B}" "${TRACES:?TRACES names traces.jsonl of cc-traces-256k}"
 out=${OUT:-$(mktemp -d)}
 mkdir -p "$out"
-[ -z "${LAWS:-}" ] || [ "$config" = tp1 ] || { echo "mvp: LAWS are of tp1, not of $config" >&2; exit 2; }
+[ -z "${LAWS:-}" ] || mvp_lawful "$engine" "$config" "$layout"
 name=${MVP_CONTAINER:-compass_mvp_$engine}
 if [ "$config" = pd ]; then
     : "${ATOMESH:?ATOMESH names an atomesh executable on this host}"
@@ -169,13 +169,18 @@ if image:
     # The laws state the card and the PTL state they were fitted at, and the worker
     # refuses them for a run at others. This image is the run's own, so its stack is.
     work = os.path.dirname(out)
-    step, host = (json.load(open(f"{work}/laws/{n}.json")) for n in ("step_linear", "host"))
-    if "tokenizer" not in host:
-        sys.exit(f"mvp: host.json has no tokenizer term, run {engine}_laws.sh tokenizer after fit")
-    for key in (step[f"{engine}_key"], host["key"]):
-        key |= {f: platform[f] for f in ("software_stack", "torch")}
+    pairs = []
+    for side in ("prefill/", "decode/") if len(dps) == 2 else ("",):
+        step, host = (json.load(open(f"{work}/laws/{side}{n}.json")) for n in ("step_linear", "host"))
+        if "tokenizer" not in host:
+            sys.exit(f"mvp: {side}host.json has no tokenizer term, run {engine}_laws.sh tokenizer after fit")
+        for key in (step[f"{engine}_key"], host["key"]):
+            key |= {f: platform[f] for f in ("software_stack", "torch")}
+        pairs.append((step, host))
     del spec["step_roofline"]
-    spec |= {"step_linear": step, "host": host, f"{engine}_image": image}
+    # A process of a pair takes the entry of its own side from the list.
+    steps, hosts = map(list, zip(*pairs)) if len(pairs) > 1 else pairs[0]
+    spec |= {"step_linear": steps, "host": hosts, f"{engine}_image": image}
 if len(dps) == 2:
     # The hops are stated, not measured.
     spec |= {
@@ -210,7 +215,7 @@ if (($# == 2)); then
     [ "$engine" != vllm ] || kv=("tcp://127.0.0.1:$(compass_held_port $pairs)")
 fi
 loops=0
-[ ! -d "$work/laws" ] || loops=1
+[ ! -d "$work/laws" ] || loops=1 kv_backend=xgmi # as mvp_compare.sh's real pair
 # aiperf is one client run and the loops another: the end of the last is the run's
 # finish, where the step table is written and every process leaves.
 python3 -c 'import json, sys
@@ -231,7 +236,8 @@ for i in "${!servers[@]}"; do
     mvp_width "$engine" "${@:i+1:1}"
     (($# == 1)) || mvp_side "$engine" "$s" "${ports[i]}"
     [ "$engine" != vllm ] || side+=(--worker-cls compass.engines.vllm.runner.Worker)
-    mvp_server "$engine" "$work/model" "${ports[i]}" "${side[@]}" "${width[@]}" >"$s.log" 2>&1 &
+    mvp_out "$s"
+    mvp_server "$engine" "$work/model" "${ports[i]}" "${side[@]}" "${width[@]}" >&3 2>&1 3>&- &
     pid[$s]=$!
 done
 serving() { for s in "${servers[@]}"; do grep -q "Application startup complete" "$s.log" || return 1; done; }

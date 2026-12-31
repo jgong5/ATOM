@@ -8,6 +8,7 @@ import json
 import os
 from operator import attrgetter
 
+from compass.cost import measure
 from compass.cost.artifacts import Kind, keyed_platform
 from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.records import _file_digest
@@ -154,6 +155,8 @@ def key(kind: Kind, vllm_config, platform: dict, widths, image: str, model) -> d
         "kv_role": kv and kv.kv_role,
         "tensor_parallel_size": widths.tp,
         **memory.environment(memory.STEP_IDLE_ENV),
+        # What moves an all-reduce's time; a dense model's DP rank is a group of one.
+        **measure.sizing_env(widths.tp, os.environ.get("HOME")),
         **keyed_platform(kind, platform),
     }
     if kind is Kind.HOST_LAWS:

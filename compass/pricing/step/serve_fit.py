@@ -8,6 +8,7 @@ name of its key's field, its kinds of step and how it charges one."""
 import argparse
 import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from itertools import chain
 from pathlib import Path
 
 import numpy as np
@@ -54,8 +55,11 @@ def _form(path: Path, records: Mapping[str, dict], form: dict) -> tuple[dict, di
     name, record = next(iter(records.items()))
     key = record["keys"][Kind.STEP_LINEAR_LAW.value]
     moved = differ({k: key.get(k) for k in told["key"]}, told["key"])
-    node = {k: record["node"].get(k) for k in told["node"]}
-    if moved := moved + differ(_fixed(node), _fixed(told["node"])):
+    timed = _fixed(told["node"])
+    ours = _fixed({k: record["node"].get(k) for k in timed})
+    # One of a serve's cards times the products each of its ranks launches.
+    ours["cards"] = [card for card in ours["cards"] if card in timed["cards"]]
+    if moved := moved + differ(ours, timed):
         raise ValueError(
             f"the operators of {path} and the steps of {name} differ in "
             f"{', '.join(moved)}, so no one law holds for both"
@@ -112,7 +116,9 @@ def _ranks(name: str, record: dict) -> Iterator[list[tuple[dict, Sample]]]:
             view = None  # of a pass that launched nothing
             if step["requests"]:
                 view = BatchView(step["requests"], graph_rows=step.get("graph_rows"))
-            told = {"source": name, "run": run, "requests": []}
+            # A DP rank serves a load of its own, which `pick_slots` holds out as one.
+            load = f"{name} DP rank {dp}" if dp else name
+            told = {"source": load, "run": run, "requests": []}
             device = step.get("device_s")
             ms = 1e3 * step["evicted_s"] if "W_launch" in host else 0
             cut = MET if host and step.get("burst") else None
@@ -313,13 +319,14 @@ def main(
     records = {str(r): read(r) for r in args.records}
     node = _one_node(records, apart)
     form, timed = _form(args.operators, records, form)
-    ranks = [rank for name, r in records.items() for rank in _ranks(name, r)]
+    of = {name: list(_ranks(name, r)) for name, r in records.items()}
+    ranks = list(chain(*of.values()))
     samples = [s for rank in ranks for _, s in rank]
     held = [s for s in samples if s.device_s is not None]
     modes = {n: r["keys"][Kind.HOST_LAWS.value].get(apart) for n, r in records.items()}
     alone = modes[str(args.records[0])]
     own = [name for name, mode in modes.items() if mode == alone]
-    timing = [rank for rank in ranks if rank[0][1].provenance["source"] in own]
+    timing = list(chain(*map(of.get, own)))
     hosted = [s for rank in timing for _, s in rank if s.host]
     free = [s for s in hosted if s.cut is None]
     graphs = [s for s in samples if s.view and s.view.graph_rows]

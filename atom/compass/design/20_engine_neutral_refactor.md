@@ -1218,9 +1218,6 @@ For the other steps no column passed the
 one point of p90 over all prompt steps. The best it allows, the largest N_Q·cached of one row, takes them from 11.8%
 to 11.1%, and this kind from 8.9% to 5.6%.
 
-The laws graded here were fitted without the 33 steps with an empty tile, of 668 timed, as planned before
-the runs. The `fit` command leaves none out. What it does with them is asked on #6910.
-
 On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 
 | Serve | TTFT p90 | TPOT p90 | Tokens/s |
@@ -1254,9 +1251,10 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
   two recordings, with `eager` apart. No step there has over 34 rows, and no prompt's price moved. Of the
   decodes' seconds, the conversation's rose 0.2%, 1 stream's 0.4%, and 32 streams' fell 0.2%.
 - *Revised (2027-01-01, #6910):* #6588's vLLM rows are the same serves under laws fitted again, with
-  #6910's two recordings and without the steps with an empty tile. Before, TTFT p90 read +2.4% on the
-  conversation and +3.2% on the unequal streams. Fitted on every step it reads +2.8% and **+15.3%**, and
-  the streams' TPOT p90 **+11.5%**: a miss. #5988's row is not graded again.
+  #6910's two recordings and, as planned before the runs, without the 33 of 668 timed prompt steps with an
+  empty tile. Before, TTFT p90 read +2.4% on the conversation and +3.2% on the unequal streams. The `fit`
+  command keeps every timed step ([Ruling](https://github.com/jgong5/ATOM/pull/6957#issuecomment-8268122643)):
+  so fitted it reads +2.8% and **+15.3%**, and the streams' TPOT p90 **+11.5%**, a miss. #5988's row is not graded again.
 - vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
   sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
   mean, 80% past 4. On vLLM the totals held while the decodes with the longest contexts were priced
@@ -1544,7 +1542,7 @@ splits the gap, and `mvp.sh` takes the laws into its run file.
 so that `vllm_laws.sh` warms its serve by the same code.
 
 The split matches the two sides step by step. The simulated side's batches come from V4, whose
-worker logs `project.scheduled` once a step. The real side's come from vLLM's iteration log,
+engine core logs `project.scheduled` and the step's elapsed seconds once a step. The real side's come from vLLM's iteration log,
 which `MVP_SERVER_ARGS` turns on. vLLM prints an iteration once a later one runs, so
 `mvp_compare.sh` sends its real server one last request after aiperf. The laws are accepted,
 and #5988 closes, when they meet the bar below and, from these serves:
@@ -1561,8 +1559,12 @@ The three rows of the split have none. They are #5874's with its first two
 joined, since separating kernels from launch takes a profiled serve, and with its last three
 joined as time outside steps.
 
-V5 fits Qwen3-8B at TP1. TP2, DP2 x TP1 and each side of a prefill-decode pair differ in
-key, so each keeps the step roofline until it has its own serve.
+V5 fits Qwen3-8B at TP1, and #6031 at TP2, at DP2 x TP1 and for each side of a TP1
+prefill-decode pair: these differ in key, so each has its own recordings and its own two laws.
+Only TP2 meets the bar on 16 unequal streams, one real serve a layout. TTFT p90, TPOT p90 and
+requests/s: TP2 -6.4%, +3.2%, +2.6%; DP2 +80.9%, -49.9%, -6.4% (#6963); the pair +13.0%, +19.2%,
+-12.1% (#6962). DP2's figures are of one draw of its load: the order of the first sends alone moves its
+simulated TTFT p90 from 1.3 to 4.4 s (#6970).
 
 ### SGLang's step law and host law
 
