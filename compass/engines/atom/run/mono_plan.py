@@ -292,7 +292,8 @@ def k3_kernels(tree, found: list) -> list:
         # One module that K2 runs on every step served.
         opens = m.layer == min(kernels) and name == "self_attn.o_proj"
         apart = (OPENS,) if opens else ()
-        return replace(m, mono=next(at, ()), mono_dims=read, apart=apart)
+        # `step_shape` refuses rows past the scheduled tokens.
+        return replace(m, mono=next(at, ()), mono_dims=read, apart=apart, exact=True)
 
     return [placed(m) for m in found]
 
@@ -477,9 +478,10 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
     Where the hi monokernels serve the deployment, `_v41_hi` places the verifies they
     run, and `Module.other` holds a target's module as ATOM's own plan places it on the
     `rest` of the decodes. The draft's passes stay hi's after those too. The launches
-    that open a verify and accept its drafts stand beside its embedding. A step of a
-    6-row and a 5-row verify is one of the rest, 4% to 6% low: ATOM pads it to 12 rows
-    and runs them on the hi path."""
+    that open a verify and accept its drafts stand beside its embedding. The hi
+    kernels run a shorter last verify whole (`Module.full`), masking only its pad rows'
+    KV writes, which the price counts all the same; a shorter one before it ATOM refuses
+    (`check_batch_layout`)."""
     from atom.config import get_current_atom_config
     from atom.models.deepseek_v41.mono.config import MAX_ROWS, STANDALONE_DPA
     from atom.mono.runtime.consensus import MonoUnsupported
@@ -545,7 +547,8 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
         if hi and m.kind == "embedding" and not m.draft:
             most = steps[-1][0] * steps[-1][1]
             apart = m, OPENS, OPENS  # `HiLayers.begin_step`, `PostVerify.launch`
-            return replace(m, mono=((most, m.kind),), steps=steps, apart=apart)
+            mono = ((most, m.kind),)
+            return replace(m, mono=mono, steps=steps, apart=apart, full=True)
         verify = hi and m.name in ("norm", "head")
         if m.draft < 0 or (draft is None if m.draft else m.layer < 0 and not verify):
             return m

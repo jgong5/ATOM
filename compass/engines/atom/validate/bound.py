@@ -561,7 +561,9 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
         {
             "step": build_backend(
                 {"step_roofline": True},
-                Deployment(machine=machine, modules=walk(tree, drafted)),
+                Deployment(
+                    machine=machine, modules=walk(tree, drafted), rectangular=True
+                ),
             ),
             "op": op_graph({"store": store}, config, machine, ep),
         },

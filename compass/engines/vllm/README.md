@@ -129,8 +129,8 @@ Each norm of K2 Horizon over several groups costs three launch floors more: the 
 of the residual, which the first norm has not, the fill of a weight of ones, and the
 scaling. In the default mode Inductor writes that sum twice, which is waste and not priced.
 Where that mode leaves the graph uncut, Inductor also reads earlier outputs again, which is not
-priced: an 8192-token Qwen3-8B prefill on MI355X is charged 91.28 ms, and with those reads
-would be about 92.80 ms, which is computed, not measured.
+priced: an 8192-token Qwen3-8B prefill on MI355X is charged 91.27 ms, and with those reads
+would be about 92.69 ms, which is computed, not measured.
 Each norm of Q and K its `query_key_norm` turns on costs the fill, that scaling and a copy
 into heads. A step of one row makes no copy in `mode` 1 or where eager.
 MiniCPM costs the division of its last norm's output in every mode.

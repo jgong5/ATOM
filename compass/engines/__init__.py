@@ -182,7 +182,7 @@ class LayerTypes:
     silent: tuple[str, ...]
     row_ranks: Callable[[object], int]
     refused: tuple[str, ...] = ()  # containers whose work no kind prices
-    fuses: bool = False  # a compiled step fuses `_arithmetic` into its norms
+    fuses: bool = False  # a compiled step is one graph, across its modules
 
 
 def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
@@ -238,27 +238,31 @@ def _arithmetic(layer, name, types: LayerTypes) -> list[Module]:
 
     if not _attends(layer, types):
         return []
-    written, adds, ops = [type(layer).forward], 0, []
+    # Each with whether a compiled step fuses it. A stage's graph scales the output of the
+    # attention ahead of it, and adds the last stage's, but for the stack's end.
+    written, adds, scales = [(type(layer).forward, types.fuses)], [], []
     for stage in vars(layer).values():
         declared = getattr(stage, "declaration", None)
-        adds += _is(getattr(declared, "update", None), POST_NORM_ADD)
-        adds += _is(getattr(declared, "read", None), UNFUSED_READ)
+        adds += [True] * _is(getattr(declared, "update", None), POST_NORM_ADD)
+        if _is(getattr(declared, "read", None), UNFUSED_READ):
+            adds.append(not declared.terminal)
         transform = getattr(getattr(declared, "output_transform", None), "apply", None)
-        written += [transform] * inspect.ismethod(transform)
-    for function in written:
+        if inspect.ismethod(transform):
+            written.append((transform, declared.kind.name == "ATTENTION"))
+    for function, fused in written:
         source = ast.parse(textwrap.dedent(inspect.getsource(function)))
         always = [s for s in source.body[0].body if not isinstance(s, ast.If)]
-        ops += [type(getattr(n, "op", None)) for s in always for n in ast.walk(s)]
-    adds, scales = adds + ops.count(ast.Add), ops.count(ast.Mult)
+        ops = [type(getattr(n, "op", None)) for s in always for n in ast.walk(s)]
+        adds += [fused] * ops.count(ast.Add)
+        scales += [fused] * ops.count(ast.Mult)
     # The whole model's at any TP, as the hidden states are.
     wide = next(
         (c.weight.shape[0] for c in layer.children() if _is(c, *types.norms)), 0
     )
-    add = Module(f"{name}.add", "launch", (2 * wide, wide), eager=types.fuses)
-    # Inductor fuses a scaling into the addition it feeds.
-    fused = types.fuses or adds > 0
-    scale = Module(f"{name}.scale", "launch", (wide, wide), eager=fused)
-    return [scale] * scales + [add] * adds
+    scale = Module(f"{name}.scale", "launch", (wide, wide))
+    add = Module(f"{name}.add", "launch", (2 * wide, wide))
+    ran = [(scale, fused) for fused in scales] + [(add, fused) for fused in adds]
+    return [dataclasses.replace(m, eager=fused) for m, fused in ran]
 
 
 def _attends(layer, types: LayerTypes) -> bool:
@@ -267,23 +271,19 @@ def _attends(layer, types: LayerTypes) -> bool:
 
 def called(layer, run=None) -> list:
     """The children of `layer` that its `forward`, or a method of its own there, calls, in the
-    order it runs them, a stage of SGLang's as the norm it reads through or, at its end, the
-    one its output does, and a list of layers where it is named."""
+    order it runs them, and a list of layers where it is named."""
     source = ast.parse(textwrap.dedent(inspect.getsource(run or type(layer).forward)))
     calls = [n for n in ast.walk(source) if isinstance(n, (ast.Call, ast.Attribute))]
     ran, own = [], [*layer.children()]
     # A call ends after those of its arguments, which run first.
     for call in sorted(calls, key=lambda c: (c.end_lineno, c.end_col_offset)):
         text = ast.unparse(getattr(call, "func", call))
-        of, name, step = f"{text}..".split(".", 2)
+        of, name, _ = f"{text}..".split(".", 2)
         m = getattr(layer, name, None)
         if isinstance(call, ast.Attribute) and type(m).__name__ != "ModuleList":
             continue
         if of == "self" and run is None and inspect.ismethod(m):
             ran += [c for c in called(layer, m) if c not in ran]
-        if declared := getattr(m, "declaration", None):
-            end = getattr(declared, "output_transform", None)
-            m = m.norm if step.startswith("prepare") else getattr(end, "apply", None)
         ran += [c for c in own if c is m and c not in ran]
     return ran
 
@@ -385,9 +385,9 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
             widths = {1: (q + k,), 2: (q, k)}.get(launches, ())
             return [Module(name, "norm", (w,)) for w in widths if q and k] or None
         else:
-            # Inductor runs a block's output norm, the addition and the norm behind it, of
-            # this layer or the next, in one kernel. So it does an embedding's norm straight
-            # ahead of the layers and the first one's, if that starts with a norm.
+            # In one graph Inductor runs a block's output norm, the addition and the norm
+            # behind it, of this layer or the next, in one kernel. So it does an embedding's
+            # norm straight ahead of the layers and the first one's, if that starts with one.
             held = [(s, c) for s in parent.children() for c in s.children()]
             stack = next((s for s, c in held if _attends(c, types)), None)
             runs = types.fuses and (stack or _attends(parent, types))
@@ -417,7 +417,8 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
         gate = next((g for c, g in GATES.items() if _is(parent, c)), "")
         if kv and getattr(parent, gate, None) is not None:
             at, wide = name.rpartition(".")[0], dims[0] * dims[2]
-            found.append(Module(f"{at}.sigmoid", "launch", (wide, wide), eager=True))
+            sigmoid = Module(f"{at}.sigmoid", "launch", (wide, wide), eager=types.fuses)
+            found.append(sigmoid)
             found.append(Module(f"{at}.gated", "launch", (2 * wide, wide)))
         return found if kv else None
     if _is(module, *types.acts):
