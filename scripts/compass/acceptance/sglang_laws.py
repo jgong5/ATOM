@@ -58,6 +58,10 @@ CHUNK = 16384
 #: The recording's completions, one after another and then as bursts, each sent once the
 #: one before has ended: the prompt tokens of each, whose bodies `http_intake` is fitted on.
 LONE, BURSTS = (250, 500, 1000, 2000, 4000) * 15, [8] * 16 + [32] * 10
+#: The recording's last prompts, each alone: LAST behind each of DEEP cached prompts of the
+#: longest BEHIND, cut at DEEP_CUTS places. BEHIND and ALONE: the cached and new tokens.
+#: The recorder times every other one, as the two decodes after it are replayed graphs.
+DEEP, DEEP_CUTS, LAST, BEHIND, ALONE = 3, 6, 80, (25000, 120000), (256, 3072)
 #: The tokens `tokenizer` times: of prompts, eight of each length, which SGLang encodes
 #: whole under SPLIT and in pieces from there, cut where a message ends: the first is
 #: long and the REST short, as in cc-traces; and of one answer's decode, of new ids.
@@ -371,6 +375,14 @@ def drive(address: str, model: str, seed: str, log: str) -> None:
                 time.sleep(0.5)
             new = sum(new for *_, new in rows)
             done(f"{len(beside)} beside {len(rows)} rows, {new} new tokens")
+        for _ in range(DEEP):
+            slot, (low, high) = draw(BEHIND[1]), BEHIND
+            parts = [(i + rng.random()) / DEEP_CUTS for i in range(DEEP_CUTS)]
+            places = [round(low * (high / low) ** part) for part in parts]
+            send([slot], 1)
+            for _ in range(LAST):
+                send([slot[: rng.choice(places)] + draw(_spread(rng, *ALONE))], 3)
+        done(f"{DEEP * LAST} prompts alone behind long contexts")
 
 
 def _law(laws: str):
