@@ -113,6 +113,7 @@ HOST = {
         "E": (7e-4, 2e-5, 0),
         "W_launch": (1.7e-3, 2e-6, 0),
         "W_post": (4e-4, 5e-5, 0),
+        "W_graph": (5e-4, 1.5e-5, 0),
     },
     "eager_decode": {
         "E": (8e-4, 2e-5, 0),
@@ -123,6 +124,7 @@ HOST = {
         "E": (2e-3, 2e-7, 3e-3),
         "W_launch": (4.6e-2, 1e-7, 5e-6),
         "W_post": (1e-3, 1e-8, 5e-3),
+        "W_graph": (1e-3, 2e-7, 0),
     },
     "idle": {"E": (2e-4, 0, 0)},
 }
@@ -151,7 +153,7 @@ def _keys():
 def _record(out):
     """A record of the normal schedule, in the directory `out`: a prompt step, a
     decode in the graph of 4 rows, one past it and an idle pass, in turn, whose times
-    are those of `HOST` and `_seconds`."""
+    are those of `HOST` and `_seconds`. The free ones start on an idle card."""
     rng, now = np.random.default_rng(1), 100.0
     head = {"keys": _keys(), "settings": {}, "hold_s": 0.1, "allowed": {}}
     engine, worker = [{}], [head]
@@ -169,17 +171,20 @@ def _record(out):
         host = {
             s: float(np.dot(c, (1, tokens, len(chunks)))) for s, c in HOST[name].items()
         }
+        kind = KINDS[i // 4 % 4] if chunks else "idle"
+        first = host.get("W_graph", 0) if kind == "free" else 0
         launched = now + host["E"]
         returned = launched + host.get("W_launch", 0)
-        arrived = max(launched + device, returned)
+        arrived = max(launched + first + device, returned)
         handed = arrived + host.get("W_post", 0)
         asked = [(r.query_tokens, r.context_tokens, r.decode) for r in view.requests]
         line = {"step": i, "now": now, "requests": asked, "logprobs": False}
         line |= {"arrived": arrived, "handed": handed}
         engine.append(line | ({"graph_rows": view.graph_rows} if chunks else {}))
-        line = {"step": i, "kind": KINDS[i // 4 % 4] if chunks else "idle"}
+        line = {"step": i, "kind": kind}
         line |= {"tokens": tokens, "launched": launched, "launch_end": returned}
-        line |= {"elapsed_s": device, "exposed": False}
+        line |= {"elapsed_s": first + device, "exposed": bool(first)}
+        line |= {"graph_s": first or 9}  # 9: behind a running step
         worker.append(line | dict.fromkeys(("read_s", "blocked_s", "evicted_s"), 0))
         now = handed
     out.mkdir()

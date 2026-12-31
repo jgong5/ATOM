@@ -25,8 +25,10 @@ The host's spans and its wait for a result are the whole pass, from one start to
 next. `E` runs from the start to the forward's entry; `W_launch` from there to the wait,
 or to the pass's end where it reads no result, since the result's copy is launched after
 the forward returns; and `W_post` from the result's arrival to the pass's end, for the
-step it is of. A pass that launches nothing is idle, up to its read if it has one. An
-idle server makes thousands a second, of which one in `IDLE_EVERY_S` is kept.
+step it is of. `W_graph` is the part of `W_launch` before the step's first kernel, an
+eager one's after its attention metadata, of a step that starts on an idle card. A pass
+that launches nothing is idle, up to its read if it has one. An idle server makes
+thousands a second, of which one in `IDLE_EVERY_S` is kept.
 """
 
 import argparse
@@ -79,6 +81,7 @@ class Recorder:
                 "managers.scheduler.Scheduler.run_batch": self.run_batch,
                 "managers.tp_worker.TpModelWorker.forward_batch_generation": self.forward,
                 "layers.attention.aiter_backend.AiterAttnBackend.init_forward_metadata": self.prepared,
+                "model_executor.runner_backend.full_cuda_graph_backend.FullCudaGraphBackend.replay": self.replay,
             }.items()
         }
 
@@ -171,12 +174,27 @@ class Recorder:
         out = orig(backend, *args, **kwargs)
         # SGLang prepares a batch of its own as it captures a graph.
         if self.out and (step := self.step):
-            began = time.monotonic()
+            began = self._first_kernel()
             if step.row["kind"] == "held":
                 self.hold()
             step.start = _event()
             step.row["read_s"] += time.monotonic() - began
         return out
+
+    def replay(self, orig, backend, *args, **kwargs):
+        """A step's graph is launched next."""
+        if self.out and self.step:
+            began = self._first_kernel()
+            self.step.row["read_s"] += time.monotonic() - began
+        return orig(backend, *args, **kwargs)
+
+    def _first_kernel(self) -> float:
+        """Now, as the step's first kernel is launched: the launch up to here is its
+        ``graph_s``."""
+        now, row = time.monotonic(), self.step.row
+        blocked = _blocked_s(self.blocked) - self.blocked_before
+        row["graph_s"] = now - row["launched"] - row["read_s"] - blocked
+        return now
 
     def run_batch(self, orig, scheduler, batch, *args, **kwargs):
         """The step's last kernel, its result's copy, is launched."""
