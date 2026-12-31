@@ -564,8 +564,8 @@ def test_split_finds_the_card_idle_only_where_the_worker_did(
     for last, step in pairwise(steps):
         end = last["started"] + last["elapsed_s"]  # what no launch says is late
         end = end if step["step"] == 3 else last["arrived"]
-        want = end, end, end - last["started"]
-        assert (step["before"], last["end"], last["took"][0]) == want
+        want = end, end, (end - last["started"], last.get("W_graph", 0.0))
+        assert (step["before"], last["end"], last["took"]) == want
 
 
 @pytest.mark.parametrize("field", ["dtype", "host_cpu"])  # of both keys, of the host's
