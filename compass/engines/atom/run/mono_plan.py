@@ -742,7 +742,7 @@ def _v41_metadata(found, tree, config, layers=0, rest=False, runs=True) -> list:
         if not steps:
             return own or m
         return replace(
-            m, mono=((most, m.kind),), steps=tuple(steps), other=own, **apart
+            m, mono=((most, m.kind),), steps=tuple(sorted(steps)), other=own, **apart
         )
 
     return [opens(m) if m.kind == "embedding" and not m.draft else m for m in found]
