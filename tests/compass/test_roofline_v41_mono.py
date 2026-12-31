@@ -229,6 +229,8 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
 
 UNLIKE = _step((5, 1024, True), *[(6, 1024, True)] * 8)
 FIVES = _step(*[(5, 1024, True)] * 33)
+LONGER = _step(*[(5, 1024, True)] * 32)
+LONGER = dataclasses.replace(LONGER, decode_tokens=192, moe_routed_rows=1536)
 
 
 @pytest.mark.parametrize(
@@ -276,6 +278,8 @@ FIVES = _step(*[(5, 1024, True)] * 33)
         ("dp8 fp4 draft", dataclasses.replace(_decode(13, 104), draft_group_bs=13), 0),
         ("dp8 fp4", _decode(193, 8 * 193), 0),
         ("dp4 fp4", _decode(1, 4), 1.572),
+        # 192 rows, a peer's 32 verifies of six.
+        ("dp8 fp4 draft", dataclasses.replace(LONGER, draft_group_bs=32), 1.572),
     ],
 )
 def test_a_decode_opens_in_the_launches_atom_writes_its_state_in(name, step, us):
@@ -843,24 +847,26 @@ def test_a_graphs_pad_rows_count_where_its_index_keys_split(
 
 @pytest.mark.parametrize("name,key", [("hi off", 64), ("tp8", 128)])
 @pytest.mark.parametrize(
-    "queries,contexts,graph,held",
+    "queries,contexts,graph,ran,held",
     [
-        ((1,) * 40, (100000,) * 40, None, slice(5)),
-        ((6,) * 8, (100000,) * 8, None, slice(1)),
-        ((1,) * 33, (100000,) * 33, 40, slice(5)),  # the pads are the last ranks'
-        ((1,) * 33, (100000,) * 33, 48, slice(6)),
-        ((4,) * 10, (100000,) * 10, None, slice(2)),  # five rows, of two requests
-        ((5,) * 7 + (6,), (100000,) * 8, 8, slice(2)),  # and the next's first
-        ((1,) * 40, range(2000, 82000, 2000), None, slice(35, 40)),
+        ((1,) * 40, (100000,) * 40, None, None, slice(5)),
+        ((6,) * 8, (100000,) * 8, None, None, slice(1)),
+        ((1,) * 33, (100000,) * 33, 40, None, slice(5)),  # the pads are the last ranks'
+        ((1,) * 33, (100000,) * 33, 48, None, slice(6)),
+        ((4,) * 10, (100000,) * 10, None, None, slice(2)),  # five rows, of two requests
+        ((5,) * 7 + (6,), (100000,) * 8, 8, None, slice(2)),  # and the next's first
+        ((1,) * 40, range(2000, 82000, 2000), None, None, slice(35, 40)),
+        ((6,) + (2,) * 17, (100000,) * 18, 32, 48, slice(3)),  # six rows, of three
     ],
 )
 def test_a_token_parallel_decodes_rank_reads_the_index_keys_of_its_rows(
-    name, key, queries, contexts, graph, held
+    name, key, queries, contexts, graph, ran, held
 ):
     """At every layer that selects, those over another's candidates too; the price is the
     rank's that reads the most."""
     step = _step(*[(q, c, True) for q, c in zip(queries, contexts)])
-    step, layers = dataclasses.replace(step, graph_rows=graph), []
+    step = dataclasses.replace(step, graph_rows=graph, decode_tokens=ran)
+    layers = []
     for m in _walks(name)[0]:
         if m.kind == "sparse_attention" and m.mono_dims[8:]:
             layers.append(m.layer)
@@ -911,7 +917,8 @@ def _verify(context: int, *queries: int):
 )
 def test_the_hi_path_runs_a_verify_short_at_its_end_alone_whole(name, context, us):
     """Its program computes six rows a request, a pad row on its request's context."""
-    prices, target = _ran(name, _verify(context, 6, 5))
+    padded = dataclasses.replace(_verify(context, 6, 5), decode_tokens=12)
+    prices, target = _ran(name, padded)
     assert target == pytest.approx(us + 2 * 1.4575, abs=0.002)
     whole = _step((6, context, True), (6, context + 1, True))
     assert prices == _ran(name, whole)[0]

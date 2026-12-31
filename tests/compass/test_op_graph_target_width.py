@@ -909,7 +909,7 @@ SIX, FIVE, TWO = ((q, 90, True) for q in (6, 5, 2))
         # Six a request of a batch of 4, as the view's other fields say.
         ([SIX] * 3, (), GRAPHS, False, None),
         ([SIX] * 3, (), (), True, None),
-        ([FIVE], [(1, 60, True)], (), True, None),  # its own rows
+        ([SIX, FIVE], [(1, 60, True)], (), True, None),  # its own 11
     ],
 )
 def test_a_decode_atom_pads_past_its_requests_queries_states_its_rows(
