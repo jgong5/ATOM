@@ -21,11 +21,10 @@
 # Runs on the docker host of the cards' node, whose /opt/rocm it mounts. Takes
 # mvp_compare.sh's MODEL, TRACES, ATOMESH, DURATION_S, WAIT_S, MVP_CONTAINER and MVP_RUN_ARGS, and:
 # GPUS, the layout's cards, as HIP_VISIBLE_DEVICES, which no other process may use from the
-# first stage to the last, for pd the prefill server's first; and OUT, which a later stage reads
-# the earlier ones' results from: record-<seed>, operators, laws (mvp_compare.sh's LAWS), each
-# with a prefill and a decode under pd, compare (its OUT), card.json, host.jsonl and each
-# stage's log. The recorded serve, the operators and the fit run in <MVP_CONTAINER>_rec,
-# made by mvp_env.sh when absent, with OUT mounted;
+# first stage to the last, for pd the prefill server's first; and OUT, which gets record-<seed>,
+# operators and laws (mvp_compare.sh's LAWS), each with a prefill and a decode under pd, compare
+# (its OUT), card.json, host.jsonl and each stage's log, for later stages to read. The recorded serve, the operators
+# and the fit run in <MVP_CONTAINER>_rec, made by mvp_env.sh when absent, with OUT mounted;
 # mvp_compare.sh takes compass out of the container of its real serve, which mounts OUT too.
 # Prints VLLM_LAWS_RC=<rc> and exits with <rc>, mvp_compare.sh's 3 past its bar.
 set -euo pipefail

@@ -202,8 +202,7 @@ script exits 3 where one is past its bar, 10%. Before either run it reads the re
 cards with the host's rocm-smi. It stops, naming `ptl`, where a card's PTL state is not the
 step law's. It prints a warning naming both nodes where the laws were recorded on another
 node or card, since the errors then hold the two cards' difference. The real server gets one
-more request on each DP rank after the load, because vLLM logs a step only once a later one of
-that rank has run.
+more request on each DP rank after the load, because vLLM logs a step only once a later one has run.
 
 Under `LAWS`, SGLang's table states those errors for the conversation and for each of `mvp.sh`'s
 closed loops, which the real server runs once uncounted before aiperf too. `SIM`, the `sim` of

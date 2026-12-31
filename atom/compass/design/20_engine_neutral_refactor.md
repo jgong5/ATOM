@@ -1458,9 +1458,7 @@ joined, since separating kernels from launch takes a profiled serve, and with it
 joined as time outside steps.
 
 V5 fits Qwen3-8B at TP1, and #6031 at TP2, at DP2 x TP1 and for each side of a TP1
-prefill-decode pair: these differ in key, so each has its own recordings and its own two laws. A
-prefill-decode run file lists both sides' entries, and a process takes the one fitted under its
-own `kv_role`, as an ATOM pipeline stage does.
+prefill-decode pair: these differ in key, so each has its own recordings and its own two laws.
 
 ### SGLang's step law and host law
 

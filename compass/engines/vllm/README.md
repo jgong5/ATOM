@@ -263,8 +263,7 @@ the recorded serve's held steps. Under 5 rows torch's `linear`, which times a la
 slower kernel than vLLM's function: 7.5 ms against 4.0 for a step of one row. So a decode step's are timed
 whole. A step with a prompt has too many row counts for that.
 
-A TP rank launches its share of each product, so its law takes operators timed with `--tp`. The
-all-reduces are in no operator: the law's fitted terms hold them.
+A TP rank's law takes operators timed with `--tp`. The law's fitted terms hold its all-reduces.
 
 The three runs that make the laws, in the image they are for:
 
@@ -326,10 +325,9 @@ of none, and a host law of another kind, segment or number of coefficients. A st
 kind a law has no vector for ends the run. A start under laws other than by
 `vllm serve` is refused.
 
-The run file of a prefill-decode pair lists both sides' laws under `step_linear` and under
-`host`, and each process takes the one whose key has its `kv_role`, as an ATOM stage does. A
-side with none, or two, is refused by name before it loads the model. Neither law holds the KV
-read, which `kv_link` prices.
+The run file of a prefill-decode pair lists both sides' laws under `step_linear` and `host`.
+Each process takes the one whose key has its `kv_role`, as an ATOM stage does, and refuses none
+or two by name before it loads the model. Neither law holds the KV read, which `kv_link` prices.
 
 `node.processes` states the CPUs and memory nodes the recorded serve's engine core and
 each worker might use, as Linux lists them, such as

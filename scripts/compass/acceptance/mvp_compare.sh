@@ -13,8 +13,8 @@
 # table and line. It takes mvp.sh's ATOMESH, and the real vLLM pair moves its KV by
 # RDMA over the host's NICs, or under LAWS by xGMI between its GPUs, as the SGLang pair does.
 #
-# Takes mvp.sh's LAWS, for what that prices by them. The real serve's cards must then read the
-# PTL state of the step law's key, and a warning names both nodes where they are not those the laws were
+# Takes mvp.sh's LAWS. Each card of the real serve must then read the PTL state of the
+# step law's key, and a warning names both nodes where it is not the card the laws were
 # recorded on. Each metric's error is printed beside its bar, 10%, and one past it, or NaN, exits 3.
 # The engine then serves mvp.sh's closed loops too, each compared by itself; the real serve
 # runs them once more, uncounted, before aiperf. SIM, an earlier OUT/sim of the same laws
