@@ -553,7 +553,7 @@ def test_split_finds_the_card_idle_only_where_the_worker_did(
         exposed = i % 3 == 0
         launched = ends + (1e-4 if exposed else -1e-5)
         ends = max(launched, ends) + 1e-3
-        line = {"step": i, "now": launched, "arrived": ends, "handed": ends}
+        line = {"step": i, "now": launched, "arrived": ends, "handed": ends + 1e-5}
         line |= {"launched": launched, "launch_end": launched + 5e-4}
         # The events miss 120 us of each step, but end step 2 50 us past its result.
         line |= {"elapsed_s": 1.05e-3 if i == 2 else 8.8e-4, "exposed": exposed}
