@@ -1171,10 +1171,15 @@ adapter's, no feature of the law, and counts the longest context of the step, a 
 
 **Recordings.** Rows, longest context, mean context and a long row's place vary apart, and
 prompts of unequal length share a step; else the columns take each other's cost. SGLang has
-two such loads, #6203's, and two more that end with 240 such single prompts, #6903's, and vLLM two, #6588's. #6315's is left out: that start of the server ran its
-one-request decodes 0.8 to 1.0 ms slower than either (#6768). vLLM's two hold too few steps of
-two or more long unequal prompts: 21, 223 s, read 25% off at p90 with any column. A new one needs
-such steps at several row counts, with and without cached text (#6910).
+two such loads, #6203's, and two more that end with 240 such single prompts, #6903's, and vLLM four,
+#6588's and #6910's. #6315's is left out: that start of the server ran its
+one-request decodes 0.8 to 1.0 ms slower than either (#6768).
+*Revised (2027-01-01, #6910):* #6588's two hold 21 timed steps of two or more prompts over 512 new
+tokens, too few. The recorder now sends 120 calls of 2 to 6 such prompts beside 1 to 12 decoding
+requests, half of them with cached text before the longest prompt alone, and #6910's two hold 58 more.
+The calls stay by a [rule fixed first](https://github.com/jgong5/ATOM/issues/6910#issuecomment-8260652382):
+fitted with the other new recording too, the law reads the 41 of those 58 with no empty tile (below)
+6.1% off at p90 against 6.7%, and 201 untimed ones 6.7% against 7.2%.
 `fit` refuses #5988's and #6092's first together: they come from two cards and two KV cache
 settings.
 
@@ -1198,14 +1203,42 @@ said. vLLM's rows without a date are before [#6626](https://github.com/jgong5/AT
 | *#6626:* vLLM prompts on it | under 512 new tokens beside 8 or more one-token rows 8.5% high (17.5% before), longer 0.9% (3.4%); two steps of 2 or more prompts over 512, 25.6 s, 66% low (65%) |
 | *#6626:* vLLM prompt steps, held out by span | 13.9% at p90 (20.1%); the slowest tenth 14.8% (14.9%), under 512 new tokens beside 8 or more one-token rows, 21 steps, 23.0% (21.7%) |
 | *#6626:* vLLM decodes held out by span, longest context to 16,384, 32,768, 65,536 and 131,072 | 3.2%, 3.7%, 4.9%, 3.1% (3.3%, 4.3%, 3.8%, 4.6%) |
+| *2027-01-01, #6910:* vLLM prompt steps with no empty tile, held out by recording | 2.5% at the median and 11.8% at p90, on 635 (2.6% and 11.8%, on #6588's 423) |
+| *#6910:* of these, two or more prompts over 512 new tokens | 2.4% and 8.9%, on 55 (6.7% and 10.8%, on 14) |
+| *#6910:* vLLM prompt steps with an empty tile | 28.6% and 56.3%, on 33 (19.8% and 40.3%, on 7) |
+
+**A prompt with cached text beside a longer one.** *Added (2027-01-01, #6910).* vLLM's prefill kernel
+runs every prompt of a step over as many tiles of query tokens as the longest one fills. In a tile past
+its own end a shorter prompt still loops over its cached text, so the step takes up to 8 times its own
+time. That is a defect of the kernel ([#6924](https://github.com/jgong5/ATOM/issues/6924)), so no column
+prices it, and such steps stay far too low. Our own test of this cause, posted before the runs, came
+out neither way. Compared afterwards, step by step, two runs of one load support it: with the kernel
+fixed, the 16 steps it slows most took 27.6 s in place of 56.9, 0.385 of their time where 0.393 was
+computed, and the 120 with no empty tile took what they did.
+
+For the other steps no column passed the
+[rule posted first](https://github.com/jgong5/ATOM/issues/6910#issuecomment-8250768338): a fall of over
+one point at p90 over all prompt steps, and no rise for this kind. Held out by recording, at p90:
+
+| Column tried | All prompt steps, 635 | This kind, 55 |
+|---|---|---|
+| **None** | **11.8%** | **8.9%** |
+| Σ N_Q, squared | 11.5% | 7.7% |
+| max over rows of N_Q·cached | 11.1% | 5.6% |
+| n·max cached − Σ cached | 11.7% | 7.9% |
+| Barred, as each would price the defect: the longest prompt times Σ cached, its `slot`, times max cached, and Σ N_Q times max cached | 11.0%, 11.5%, 11.0%, 11.1% | 5.9%, 9.1%, 5.7%, 7.9% |
+
+The laws graded here were fitted without the 33 steps with an empty tile, of 668 timed, as planned before
+the runs. The `fit` command leaves none out, and a law fitted on all 668 misses the 10% bar on the
+unequal streams below. What `fit` does with them is asked on #6910.
 
 On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 
 | Serve | TTFT p90 | TPOT p90 | Tokens/s |
 |---|---|---|---|
 | vLLM, #5988's conversation | +0.3% | +0.8% | −1.1% |
-| vLLM, #6588's conversation | +2.4% each | +4.5%, +2.1%, +3.6% | −3.0%, −2.3%, −2.5% |
-| vLLM, 16 unequal streams | +3.2% each | +2.4% each | +3.7%, +3.6%, +3.7% |
+| vLLM, #6588's conversation | +0.8% each | +4.4%, +2.0%, +3.5% | −2.2%, −1.5%, −1.8% |
+| vLLM, 16 unequal streams | +3.3%, +3.3%, +3.4% | +2.4% each | +3.4% each |
 | SGLang, the conversation | +1.0% each | −1.2%, −1.0%, −1.0% | +0.8%, +0.6%, +0.7% |
 | SGLang, 1 stream | +0.6%, +0.4%, +0.2% | −0.7%, −0.5%, −0.6% | +0.5%, +0.3%, +0.4% |
 | SGLang, 8 streams | +1.5%, +1.4%, +1.4% | −1.1%, −1.0%, −1.1% | +1.1%, +1.0%, +1.1% |
@@ -1231,6 +1264,10 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 - *Revised (2026-12-31, #6888):* SGLang's rows are the same serves under laws fitted again on the same
   two recordings, with `eager` apart. No step there has over 34 rows, and no prompt's price moved. Of the
   decodes' seconds, the conversation's rose 0.2%, 1 stream's 0.4%, and 32 streams' fell 0.2%.
+- *Revised (2027-01-01, #6910):* #6588's vLLM rows are the same serves under laws fitted again, with
+  #6910's two recordings and without the steps with an empty tile. Before, TTFT p90 read +2.4% on the
+  conversation and +3.2% on the unequal streams. Fitted on every step it reads +2.8% and **+15.3%**, and
+  the streams' TPOT p90 **+11.5%**: a miss. #5988's row is not graded again.
 - vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
   sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
   mean, 80% past 4. On vLLM the totals held while the decodes with the longest contexts were priced
