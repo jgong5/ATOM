@@ -260,9 +260,8 @@ def simulated(run: Path) -> list[tuple]:
 
 
 def real(run: Path) -> list[tuple]:
-    """The steps of the real run in order, each its requests that take prompt tokens, those
-    tokens, its requests that decode and its elapsed seconds, but for those of the
-    requests behind the loads, which only have each DP rank's last steps logged."""
+    """The steps of the real run's loads in order, each its requests that take prompt
+    tokens, those tokens, its requests that decode and its elapsed seconds."""
     pattern = (
         r"pid=(\d+)\).*Engine (\d+): Iteration\((\d+)\): (\d+) context requests, "
         r"(\d+) context tokens, \d+ generation requests, (\d+) generation tokens, "

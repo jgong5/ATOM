@@ -10,8 +10,7 @@
 # The stages, all of them in this order when none is named:
 #   record     a recorded serve (compass.engines.vllm.record) of vllm_laws.py's load at each
 #              seed of the word list SEEDS, default "6588 7588"; a DP rank adds its number
-#   operators  a layer's matrix products and a decode step's, timed alone on the first card
-#              or, for pd, on each side's
+#   operators  a layer's matrix products and a decode step's, timed alone on a card of each side
 #   fit        both laws, once, on the recordings of all of SEEDS, and their held-out errors
 #              and elapsed-time check
 #   tokenizer  the tokenizer and the block hash, timed on this host's CPUs, into the host law
@@ -20,10 +19,10 @@
 #
 # Runs on the docker host of the cards' node, whose /opt/rocm it mounts. Takes
 # mvp_compare.sh's MODEL, TRACES, ATOMESH, DURATION_S, WAIT_S, MVP_CONTAINER and MVP_RUN_ARGS, and:
-# GPUS, the layout's cards, as HIP_VISIBLE_DEVICES, which no other process may use from the
-# first stage to the last, for pd the prefill server's first; and OUT, which gets record-<seed>,
-# operators and laws (mvp_compare.sh's LAWS), each with a prefill and a decode under pd, compare
-# (its OUT), card.json, host.jsonl and each stage's log, for later stages to read. The recorded serve, the operators
+# GPUS, the cards, the prefill server's first, as HIP_VISIBLE_DEVICES, which no other process may use from the
+# first stage to the last; and OUT, which a later stage reads the earlier ones' results
+# from: record-<seed>, operators, laws (mvp_compare.sh's LAWS), compare (its OUT), card.json,
+# host.jsonl, tokenizer_host.jsonl and each stage's log. The recorded serve, the operators
 # and the fit run in <MVP_CONTAINER>_rec, made by mvp_env.sh when absent, with OUT mounted;
 # mvp_compare.sh takes compass out of the container of its real serve, which mounts OUT too.
 # Prints VLLM_LAWS_RC=<rc> and exits with <rc>, mvp_compare.sh's 3 past its bar.
@@ -65,6 +64,8 @@ declare -A pid dps
 mvp_width vllm "${config/pd/tp1}"
 ranks=$dp
 tool=$(python3 -m compass.tools.parity.blocked "$work/tool") || exit 1
+# vLLM gives a worker process 300 s from a step's launch: two steps of 16 long requests take more.
+export VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=3600
 for i in "${!servers[@]}"; do
     s=${servers[i]} side=()
     [ "$s" = server ] || mvp_side vllm "$s" "${ports[i]}"

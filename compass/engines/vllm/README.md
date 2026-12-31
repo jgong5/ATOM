@@ -317,9 +317,8 @@ built the worker compares it, and the rest of the start, with each law's key
 host law's own and refuses nothing, as is a NUMA binding vLLM took unasked, which a
 run without cards never takes: only a run with `--no-numa-bind` refuses it. The host
 law's key also states `--disable-log-stats`, without which each step counts its
-statistics. Both keys also state each variable of `SIZING` (Memory readings, below) that is off its
-default: at a TP width over 1 those of RCCL, which can move an all-reduce's time. The start is
-eager. Refused too: one law without the
+statistics. Both keys state each variable of `SIZING` (Memory readings, below) off its default:
+RCCL's move a TP rank's all-reduces. The start is eager. Refused too: one law without the
 other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two nodes or
 of none, and a host law of another kind, segment or number of coefficients. A step of a
 kind a law has no vector for ends the run. A start under laws other than by
@@ -344,8 +343,7 @@ older than this list each process is `null`. Its host law's key states no
 The worker logs `compass laws predict node and cards:`, that `node` and the host law's
 `numa_bind_auto` once. On every run, laws or not, the engine core logs `compass step batch:`
 once a step, with JSON of its `requests`, each one's id, tokens and tokens computed before, and
-its `elapsed_s`: from its launch, or from the end of the step before where that is later, to its
-own end, as vLLM's iteration log times it, any KV read included. A request that
+its `elapsed_s` as vLLM's iteration log times it, any KV read included. A request that
 asks for output logprobs has a fourth value, the top tokens it asks for, -1 for the whole
 vocabulary. A step priced outside the range its law was fitted on also logs
 `compass step extrapolated:` and the price's source.

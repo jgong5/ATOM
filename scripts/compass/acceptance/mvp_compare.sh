@@ -182,8 +182,7 @@ mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 
 rc=$?
 ((loops == 0 || rc)) || mvp_loops "$model" "$port" 1 streams.jsonl >>loops.log 2>&1 ||
     { rc=$?; echo "mvp_compare: the loops exited $rc, see loops.log in $dir" >&2; }
-# vLLM logs a step only once a later one of its rank has run: a request more for each rank,
-# after the load's.
+# vLLM logs a step only once its rank ran a later one: one more request each, after the load's.
 for ((rank = 0; rank < ranks; rank++)); do
     [ "$engine" != vllm ] || [ -z "$LAWS" ] || curl -sSf -m "$wait_s" "http://127.0.0.1:$port/v1/completions" -H "Content-Type: application/json" \
         -H "X-data-parallel-rank: $rank" -d "{\"model\": \"$model\", \"prompt\": \"last\", \"max_tokens\": 9}" >>warm.log 2>&1 || rc=1

@@ -71,9 +71,8 @@ mvp_aiperf() {
 }
 
 # mvp_loops MODEL PORT SEED OUT: the closed loops of sglang_laws.py that follow the
-# conversation of the caller's engine, and of its two servers for a pair, under LAWS: one
-# client run, on the clock of the run ATOM_COMPASS_RUN names, if any. OUT gets a line a
-# request, or OUT.apart.
+# conversation of the caller's engine under LAWS: one client run, on the clock of the run
+# ATOM_COMPASS_RUN names, if any. OUT gets a line a request, or OUT.apart.
 mvp_loops() { python3 "$(dirname "${BASH_SOURCE[0]}")/sglang_laws.py" loops "127.0.0.1:$2" "$1" "$3" "$4" "$engine" ${servers[1]:+pd}; }
 
 # mvp_small_copy ENGINE GPU: builds on HIP's GPU the kernels SGLang copies inputs by.
@@ -94,14 +93,12 @@ for tokens, batch, slot in product((1, 64, 65), (1, 2, 16), (0, 1)):
         { echo "mvp: building SGLang's input-copy kernels failed, see small_copy.log in $PWD" >&2; exit 1; }
 }
 
-# mvp_out NAME: opens 3 on NAME.log. A pair's two sides also write server.log, a line at a
-# time, whose order is then that of the pair's steps.
+# mvp_out NAME: opens 3 on NAME.log, and for a pair's side on server.log, by whole lines in order.
 mvp_out() { if [ "$1" = server ]; then exec 3>server.log; else exec 3> >(exec sed -u "w $1.log" >>server.log); fi; }
 
 # mvp_side ENGINE prefill|decode PORT: for the server on PORT, sets side, the
 # flags that make it that side of a pair at the DP and TP widths dp and tp, and
-# adds its URL to workers, the router's. vLLM's connector moves the KV by its
-# backend kv_backend, or by its default, RDMA.
+# adds its URL to workers, the router's. vLLM's connector moves the KV by kv_backend, else RDMA.
 mvp_side() {
     local ranks=$((dp * tp)) role=kv_producer
     side=() workers+=("--$2" "http://127.0.0.1:$3")
@@ -134,8 +131,7 @@ mvp_router() {
     exec "$atomesh" launch --host 127.0.0.1 --port "$port" --pd-disaggregation "${workers[@]}" "${router[@]}" "$@"
 }
 
-# mvp_routed ATOMESH: starts atomesh on the caller's port before a real pair, and waits
-# until it answers.
+# mvp_routed ATOMESH: starts atomesh on the caller's port, and waits until it answers.
 mvp_routed() {
     mvp_router_flags "$engine"
     mvp_router "$1" "$port" --prometheus-port "$(compass_held_port)" >router.log 2>&1 &
