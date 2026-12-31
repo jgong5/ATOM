@@ -4,9 +4,11 @@
 """SGLang's step law and host law: what of a server's start is in the step law's key,
 the fit of both from a record, and the start of a server that prices by them."""
 
+import importlib.util
 import json
 import re
 import sys
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import numpy as np
@@ -453,6 +455,79 @@ def test_a_normal_schedules_record_asks_for_an_overlap_one_that_times_a_graph(
         fitted(overlaps=overlaps, exposed=True)
     why = f"/{last}: no graph's step gives its device_s, .* add an overlap record"
     assert re.search(why, capsys.readouterr().err)
+
+
+@pytest.mark.parametrize("overlaps", [(True,), (True, False)])
+def test_an_overlap_record_that_times_no_graph_is_fitted_alone_or_first(
+    fitted, overlaps
+):
+    decode = fitted(overlaps=overlaps, exposed=True)["step_linear"]["decode"]
+    assert decode["eager"] and not decode.get("graph")
+
+
+def test_a_normal_record_of_no_graph_and_no_held_step_names_the_held_step(
+    sgl, tmp_path, capsys  # noqa: F811
+):
+    _record(tmp_path / "record", overlap=False)
+    for name in ("engine-dp0", "worker-dp0-0"):
+        path = tmp_path / f"record/{name}.jsonl"
+        lines = [json.loads(line) for line in path.read_text().splitlines()]
+        for line in lines:
+            line.pop("graph_rows", None)
+            line |= {"kind": "free"} if line.get("kind") in KINDS else {}
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    key = _keys()[Kind.STEP_LINEAR_LAW.value]
+    told = {"key": key, "node": NODE, "operators": OPERATORS}
+    (tmp_path / "operators.json").write_text(json.dumps(told))
+    argv = [str(tmp_path / "record"), "--out", str(tmp_path / "laws")]
+    with pytest.raises(SystemExit):
+        fit.main([*argv, "--operators", str(tmp_path / "operators.json")])
+    assert "no held step's device_s, so there is no" in capsys.readouterr().err
+
+
+SPLIT = Path(__file__).parents[3] / "scripts/compass/acceptance/sglang_laws.py"
+
+
+@pytest.fixture
+def split():
+    spec = importlib.util.spec_from_file_location("sglang_laws", SPLIT)
+    spec.loader.exec_module(module := importlib.util.module_from_spec(spec))
+    return module
+
+
+def test_split_replays_a_serve_by_the_laws_as_a_worker_charges_them(
+    sgl, split, monkeypatch, tmp_path  # noqa: F811
+):
+    _record(tmp_path / "record")
+    (tmp_path / "host.json").write_text(json.dumps({"laws": HOST}))
+    D = 5e-3  # past a launch, so that the second step waits for the first
+    monkeypatch.setattr(split, "_law", lambda laws: lambda step: D)
+    first = split._steps(tmp_path / "record")[0]
+    steps = [first, first | {"now": first["launch_end"]}]
+    split._priced(steps, tmp_path)
+    rows = len(first["requests"])
+    s = serve_laws.seconds(HOST, "graph_decode", rows, rows)
+    handed, returned, end = [], first["now"], float("-inf")
+    for _ in steps:
+        read = returned + s["E"]
+        idle = end < read
+        returned, end = serve_laws.charge(read, s["W_launch"], D, end, s["W_graph"])
+        handed.append(end + s["W_post"])
+    assert not idle
+    replayed = split._replay(steps, lambda s: s["D"], lambda s: s["law"])
+    assert replayed == pytest.approx(handed, rel=1e-12)
+
+
+def test_split_starts_an_eager_step_on_an_idle_card_after_its_wait(
+    sgl, split, tmp_path  # noqa: F811
+):
+    _record(tmp_path / "record", exposed=True)
+    steps = [s for s in split._steps(tmp_path / "record") if "W_graph" in s]
+    assert {s["graph_rows"] for s in steps} == {4, None}
+    for s in steps:  # a graph's own seconds hold it
+        wait = 0 if s["graph_rows"] else s["W_graph"]
+        want = s["launched"] + wait, s["arrived"], s["elapsed_s"], wait
+        assert (s["started"], s["end"], *s["took"]) == pytest.approx(want, rel=1e-9)
 
 
 @pytest.mark.parametrize("field", ["dtype", "host_cpu"])  # of both keys, of the host's

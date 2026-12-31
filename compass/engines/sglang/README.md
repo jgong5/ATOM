@@ -207,7 +207,8 @@ These attentions launch more around their rotary embedding, by the table `AROUND
 - MiniCPM3 copies its latents in and out, priced at five launches, or three for one token. SGLang runs
   two more, compiled or not (below).
 
-An M-RoPE of one position a token, a text model's, rotates in 21 launches, unless compiled.
+An M-RoPE of one position a token, a text model's, rotates in 19 launches, unless compiled,
+and in 21 where it rotates part of the head.
 What a `forward` of any other class launches between its modules is not priced.
 
 Simulated MLA decodes and prefills on Triton are far too fast. For MiniCPM3-4B at TP1
@@ -240,6 +241,9 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
   would take 7.0 us more (0.17%).
 - On Triton and aiter such a prefill, of a checkpoint with a `rope_scaling`, copies Q's rotated half back into Q, where
   the cast that ends the rotary embedding could write it. Not priced: that prefill would take 7.0 us more (0.17%).
+- It joins the rotated Q and K of a LongRoPE or an M-RoPE each with the part of the head left as it was (#6899), which is
+  empty where the whole head rotates. Not priced there: 32 decodes of MiniCPM4-8B at 512 tokens, at TP1 on one MI308X,
+  not compiled, would take 112.3 us more (1.9%).
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
