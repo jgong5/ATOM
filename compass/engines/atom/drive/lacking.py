@@ -62,8 +62,7 @@ an op graph's absent price list, which prices every leaf by its analytical
 law, unless `--coverage` asks for its check, which then refuses; and the
 modules the step roofline leaves unclassified on the model built on the meta
 device, each pipeline stage's, or else each reason it refuses their steps for
-on this platform, a two-batch-overlap split's among them, when it prices
-every step, as
+on this platform, a split step's among them, when it prices every step, as
 ``--step-roofline`` alone, or the steps the backend refuses; and why the
 prefill token-graph buckets cannot be worked out, so no law is held to them.
 """
@@ -850,10 +849,10 @@ def _unclassified(atom_args, machine, config) -> list[str]:
     """The line naming each module the step roofline leaves unclassified on the
     model ATOM's arguments build on the meta device of `machine`'s arch, each
     pipeline stage's, which refuses every step it is asked for; else that of each
-    reason it refuses their least prefill or decode for, or the least of each that
-    `config`, theirs resolved, splits in two overlapped batches, a P/D side's own.
-    Above one stage, a module is named with the stage it sits in. Each build declares
-    a device process-wide, so it runs in a process of its own."""
+    reason it refuses their least prefill or decode for, whole or as `config`, theirs
+    resolved, splits it in two overlapped batches, a P/D side's own. Above
+    one stage, a module is named with the stage it sits in. Each build declares a
+    device process-wide, so it runs in a process of its own."""
     from atom.utils import envs
     from compass.cost.node import _child
     from compass.cost.resolver import CostRefused

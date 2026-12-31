@@ -1017,8 +1017,7 @@ def _judged(
                 elif (walked := (ROOFLINE, machine.digest(), *instance)) in seen:
                     law = seen[walked]
                 else:
-                    given = args, machine, config
-                    law = seen[walked] = _or_refused(_classified, *given)
+                    law = seen[walked] = _or_refused(_classified, args, machine, config)
                 machine = runfile.at_own_aiter(machine, law)
                 given = store, config, machine, None if roofline else law
                 readings = _readings(*given, side, one, env)
