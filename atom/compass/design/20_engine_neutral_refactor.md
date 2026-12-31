@@ -1206,10 +1206,10 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 | vLLM, #5988's conversation | +0.3% | +0.8% | −1.1% |
 | vLLM, #6588's conversation | +2.4% each | +4.5%, +2.1%, +3.6% | −3.0%, −2.3%, −2.5% |
 | vLLM, 16 unequal streams | +3.2% each | +2.4% each | +3.7%, +3.6%, +3.7% |
-| SGLang, the conversation | +1.0% each | −1.4%, −1.1%, −1.2% | +1.0%, +0.8%, +0.8% |
-| SGLang, 1 stream | +0.6%, +0.4%, +0.2% | −1.0%, −0.8%, −0.8% | +0.8%, +0.6%, +0.7% |
-| SGLang, 8 streams | +1.5%, +1.4%, +1.4% | −1.1%, −1.0%, −1.1% | +1.1%, +1.0%, +1.2% |
-| SGLang, 32 streams | +2.8%, +2.9%, +2.8% | −0.2%, −0.3%, −0.2% | +0.1% each |
+| SGLang, the conversation | +1.0% each | −1.2%, −1.0%, −1.0% | +0.8%, +0.6%, +0.7% |
+| SGLang, 1 stream | +0.6%, +0.4%, +0.2% | −0.7%, −0.5%, −0.6% | +0.5%, +0.3%, +0.4% |
+| SGLang, 8 streams | +1.5%, +1.4%, +1.4% | −1.1%, −1.0%, −1.1% | +1.1%, +1.0%, +1.1% |
+| SGLang, 32 streams | +2.8%, +2.9%, +2.8% | −0.4% each | +0.3% each |
 | SGLang, 16 unequal streams | +1.2%, +1.0%, +1.0% | +1.1% each | 0.0%, 0.0%, +0.1% |
 
 - *Revised (2026-12-31, #6203):* SGLang's rows are three valid serves against one simulated run,
@@ -1228,6 +1228,9 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
   under laws fitted again on the same two recordings, with `longest_excess`. No serve chose it. Before,
   TTFT p90 read +1.4% on the conversation, −1.0% to −0.6% at 1 stream, −1.0% at 8 and −1.4% at 32,
   whose move to +2.9% is the largest away from the real serve.
+- *Revised (2026-12-31, #6888):* SGLang's rows are the same serves under laws fitted again on the same
+  two recordings, with `eager` apart. No step there has over 34 rows, and no prompt's price moved. Of the
+  decodes' seconds, the conversation's rose 0.2%, 1 stream's 0.4%, and 32 streams' fell 0.2%.
 - vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
   sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
   mean, 80% past 4. On vLLM the totals held while the decodes with the longest contexts were priced
