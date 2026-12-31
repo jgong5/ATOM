@@ -204,7 +204,8 @@ These attentions launch more around their rotary embedding, by the table `AROUND
 - MiniCPM casts Q and K to fp32, rotates them in it, and casts them back.
 - Ministral-3 scales Q by its positions, in eight launches, three if compiled. A `llama_4_scaling_beta` of 0.0, as
   Devstral-2-123B's, runs them for nothing: SGLang could skip them, so they are not priced (below).
-- MiniCPM3 copies its latents in and out, in five launches, or three for one token.
+- MiniCPM3 copies its latents in and out, priced at five launches, or three for one token. SGLang runs
+  two more, compiled or not (below).
 
 An M-RoPE of one position a token, a text model's, rotates in 21 launches, unless compiled.
 What a `forward` of any other class launches between its modules is not priced.
@@ -231,6 +232,12 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
   6.0 us more (0.66%).
 - It copies the logits gathered from an fp32 head into its decode graph's buffer (#6872), which the gather could
   write. Not priced: at TP2 on MI308X, 32 decodes of Qwen3-8B at 512 tokens would take 10.2 us more (0.37%).
+- It writes MiniCPM3's joins of Q and of K in two launches each, where one `torch.cat` would do. Not
+  priced: 32 compiled decodes of MiniCPM3-4B at 512 tokens, at TP1 on one MI308X, would take 217.6 us
+  more (4.2%). Its eager steps leave out the same two launches a layer.
+- On Triton it writes the up-projected K of a DeepSeek prefill in two launches, where one `torch.cat` would
+  do. With nothing cached the second is not priced: on one MI308X, a prefill of 512 tokens by DeepSeek-V3,
+  cut to 4 dense layers of 12 heads, would take 7.0 us more (0.17%). Over a cached prefix in dense fp8 both are.
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its

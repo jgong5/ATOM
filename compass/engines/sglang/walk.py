@@ -248,8 +248,9 @@ def _launches(m, joined) -> tuple[int, int, int]:
         return decode, latent, latent
     if m.backends[0] == "aiter":  # K's join, three casts, a reduction, a prefix's fetch
         return decode, write + 1 + 4 * dense, 2 * write + 1 + 4 * dense
-    fresh = write + 2 + 3 * dense  # K's two parts are copied one by one
-    return decode, fresh, fresh if dense else latent
+    fresh = write + 1 + 3 * dense  # K's join, which one `torch.cat` would do
+    # A dense prefix's is charged as SGLang runs it, in two copies.
+    return decode, fresh, fresh + 1 if dense else latent
 
 
 def _quantized(

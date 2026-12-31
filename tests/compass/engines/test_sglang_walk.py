@@ -1680,7 +1680,8 @@ def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
         walk.walk(layer, torch.float8_e4m3fn, True, (b, b), True)
         for b in ("triton", "aiter")
     )
-    # Past the first, the attention launches eight kernels a layer and four a chunk,
+    # Past the first, the attention launches eight kernels a layer, or seven with nothing
+    # cached, where Triton joins K in one, and four a chunk,
     # or two where one launch attends the prefix and the new tokens; the projection
     # launches `own` for the new tokens' input and `up` a chunk. aiter's quantizes the
     # context it reads back whatever the scale.
@@ -1688,7 +1689,7 @@ def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
         (view, 271, [8 + 4 * 256, own + up * 256], [11, up - 1]),
         (most, 128, [10, own + up], [11, up - 1]),
         (small, 128, [10, own + up], [11, up - 1]),
-        (fresh, 128, [8, own], [8, own]),
+        (fresh, 128, [7, own], [8, own]),
     ):
         assert [_work(m, batch, tokens, 0).launches for m in triton] == past
         assert [_work(m, batch, tokens, 0).launches for m in aiter] == past_aiter
@@ -1705,7 +1706,7 @@ def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
     floors = [(1 + 8 + 4 * 256) * floor, (1 + own + up * 256) * floor]
     assert list(_terms(roofline, view).values()) == pytest.approx(floors)
     # The short prefills' floors exceed the time of the bytes their attention moves.
-    for batch, kernels in ((small, 11), (fresh, 9)):
+    for batch, kernels in ((small, 11), (fresh, 8)):
         attended = next(iter(_terms(roofline, batch).values()))
         assert attended == pytest.approx(kernels * floor)
 
@@ -1904,12 +1905,12 @@ def test_an_mi308xs_captured_decode_multiplies_the_latent_queries_in_fp8(
 @pytest.mark.parametrize(
     ("heads", "cache", "backends", "device", "sarvam", "launches", "projected"),
     [
-        (12, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 8, 10), (0, 1)),
-        (16, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 5, 4), (0, 1)),
-        (12, "bf16", ("triton", "triton"), "gfx95", False, (4, 3, 3, 3), (0, 1)),
+        (12, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 7, 10), (0, 1)),
+        (16, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 4, 4), (0, 1)),
+        (12, "bf16", ("triton", "triton"), "gfx95", False, (4, 3, 2, 3), (0, 1)),
         (12, "fp8", ("triton", "triton"), "gfx95", True, (5, 4, 4, 4), (1, 1)),
         (12, "fp8", ("unified", "triton"), "gfx95", False, (5, 5, 4, 4), (1, 1)),
-        (12, "fp8", ("triton", "triton"), "gfx1250", False, (1, 0, 5, 4), (0, 1)),
+        (12, "fp8", ("triton", "triton"), "gfx1250", False, (1, 0, 4, 4), (0, 1)),
         (12, "fp8", ("triton", "triton"), "gfx1250", True, (5, 4, 4, 4), (1, 1)),
         (12, "fp8", ("aiter", "aiter"), "gfx95", False, (1, 1, 8, 11), (0, 0)),
         (12, "bf16", ("aiter", "aiter"), "gfx95", False, (1, 1, 6, 7), (0, 0)),
