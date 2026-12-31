@@ -379,3 +379,9 @@ def test_a_step_mono_does_not_run_prices_its_modules_alone(walk, step):
         (t.name, t.seconds) for t in bare.terms
     ]
     assert said == {walk == "no import"}
+
+
+def test_a_graph_with_a_pad_row_stays_in_mono():
+    step = dataclasses.replace(_step(*[(4, 1024, True)] * 3), graph_rows=4)
+    cost = StepRooflineBackend(_machine(), _walk("folded")).price(step)
+    assert {"roofline.mono_k1", "roofline.mono_k2"} <= {t.name for t in cost.terms}
