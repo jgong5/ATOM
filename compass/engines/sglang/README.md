@@ -236,8 +236,10 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
   priced: 32 compiled decodes of MiniCPM3-4B at 512 tokens, at TP1 on one MI308X, would take 217.6 us
   more (4.2%). Its eager steps leave out the same two launches a layer.
 - On Triton it writes the up-projected K of a DeepSeek prefill in two launches, where one `torch.cat` would
-  do. With nothing cached the second is not priced: on one MI308X, a prefill of 512 tokens by DeepSeek-V3,
-  cut to 4 dense layers of 12 heads, would take 7.0 us more (0.17%). Over a cached prefix in dense fp8 both are.
+  do. Not priced: on one MI308X, a prefill of 512 tokens by DeepSeek-V3, cut to 4 dense layers of 12 heads,
+  would take 7.0 us more (0.17%).
+- On Triton and aiter such a prefill, of a checkpoint with a `rope_scaling`, copies Q's rotated half back into Q, where
+  the cast that ends the rotary embedding could write it. Not priced: that prefill would take 7.0 us more (0.17%).
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
