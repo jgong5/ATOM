@@ -1172,14 +1172,12 @@ adapter's, no feature of the law, and counts the longest context of the step, a 
 **Recordings.** Rows, longest context, mean context and a long row's place vary apart, and
 prompts of unequal length share a step; else the columns take each other's cost. SGLang has
 two such loads, #6203's, and two more that end with 240 such single prompts, #6903's, and vLLM four,
-#6588's and #6910's. #6315's is left out: that start of the server ran its
-one-request decodes 0.8 to 1.0 ms slower than either (#6768).
+#6588's and #6910's. #6315's is left out: that start of the server ran its one-request decodes 0.8 to
+1.0 ms slower than #6588's (#6768).
 *Revised (2027-01-01, #6910):* #6588's two hold 21 timed steps of two or more prompts over 512 new
-tokens, too few. The recorder now sends 120 calls of 2 to 6 such prompts beside 1 to 12 decoding
-requests, half of them with cached text before the longest prompt alone, and #6910's two hold 58 more.
-The calls stay by a [rule fixed first](https://github.com/jgong5/ATOM/issues/6910#issuecomment-8260652382):
-fitted with the other new recording too, the law reads the 41 of those 58 with no empty tile (below)
-6.1% off at p90 against 6.7%, and 201 untimed ones 6.7% against 7.2%.
+tokens, too few. The recorder now sends 120 calls of 2 to 6 such prompts beside 1 to 12 decoding requests,
+and #6910's two hold 58 more. With them the 41 of those 58 with no empty tile (below) read 6.1% off at
+p90 against 6.7%, each recording held out.
 `fit` refuses #5988's and #6092's first together: they come from two cards and two KV cache
 settings.
 
@@ -1205,32 +1203,23 @@ said. vLLM's rows without a date are before [#6626](https://github.com/jgong5/AT
 | *#6626:* vLLM decodes held out by span, longest context to 16,384, 32,768, 65,536 and 131,072 | 3.2%, 3.7%, 4.9%, 3.1% (3.3%, 4.3%, 3.8%, 4.6%) |
 | *2027-01-01, #6910:* vLLM prompt steps with no empty tile, held out by recording | 2.5% at the median and 11.8% at p90, on 635 (2.6% and 11.8%, on #6588's 423) |
 | *#6910:* of these, two or more prompts over 512 new tokens | 2.4% and 8.9%, on 55 (6.7% and 10.8%, on 14) |
-| *#6910:* vLLM prompt steps with an empty tile | 28.6% and 56.3%, on 33 (19.8% and 40.3%, on 7) |
+| *#6910:* vLLM prompt steps with an empty tile (next) | 28.6% and 56.3%, on 33 (19.8% and 40.3%, on 7) |
 
 **A prompt with cached text beside a longer one.** *Added (2027-01-01, #6910).* vLLM's prefill kernel
-runs every prompt of a step over as many tiles of query tokens as the longest one fills. In a tile past
-its own end a shorter prompt still loops over its cached text, so the step takes up to 8 times its own
-time. That is a defect of the kernel ([#6924](https://github.com/jgong5/ATOM/issues/6924)), so no column
-prices it, and such steps stay far too low. Our own test of this cause, posted before the runs, came
-out neither way. Compared afterwards, step by step, two runs of one load support it: with the kernel
-fixed, the 16 steps it slows most took 27.6 s in place of 56.9, 0.385 of their time where 0.393 was
-computed, and the 120 with no empty tile took what they did.
+runs every prompt of a step over as many tiles of query tokens as the longest one fills. Past its own
+end a shorter prompt still loops over its cached text in each, so the step takes up to 8 times its own time.
+That is a defect of the kernel ([#6924](https://github.com/jgong5/ATOM/issues/6924)), so no column prices
+it, and such steps stay far too low. The test of this cause posted before the runs came out neither way.
+Two runs of one load, compared step by step afterwards, support it: with the kernel fixed the 16 steps
+it slows most took 0.385 of their time, 0.393 computed, and the 120 with no empty tile took what they did.
 
 For the other steps no column passed the
-[rule posted first](https://github.com/jgong5/ATOM/issues/6910#issuecomment-8250768338): a fall of over
-one point at p90 over all prompt steps, and no rise for this kind. Held out by recording, at p90:
-
-| Column tried | All prompt steps, 635 | This kind, 55 |
-|---|---|---|
-| **None** | **11.8%** | **8.9%** |
-| Σ N_Q, squared | 11.5% | 7.7% |
-| max over rows of N_Q·cached | 11.1% | 5.6% |
-| n·max cached − Σ cached | 11.7% | 7.9% |
-| Barred, as each would price the defect: the longest prompt times Σ cached, its `slot`, times max cached, and Σ N_Q times max cached | 11.0%, 11.5%, 11.0%, 11.1% | 5.9%, 9.1%, 5.7%, 7.9% |
+[rule posted first](https://github.com/jgong5/ATOM/issues/6910#issuecomment-8250768338), a fall of over
+one point of p90 over all prompt steps. The best it allows, the largest N_Q·cached of one row, takes them from 11.8%
+to 11.1%, and this kind from 8.9% to 5.6%.
 
 The laws graded here were fitted without the 33 steps with an empty tile, of 668 timed, as planned before
-the runs. The `fit` command leaves none out, and a law fitted on all 668 misses the 10% bar on the
-unequal streams below. What `fit` does with them is asked on #6910.
+the runs. The `fit` command leaves none out. What it does with them is asked on #6910.
 
 On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 

@@ -278,11 +278,10 @@ step. It must also reach the simulated serve's request counts and contexts, or t
 steps are extrapolated. Record two such serves, for `fit` to pick `k` by.
 
 **Keep a prompt with cached text from running beside a longer prompt.** vLLM's prefill kernel
-then spends up to 8 times the step's own time on nothing
-([#6924](https://github.com/jgong5/ATOM/issues/6924)). No term prices that, so such a step is
-priced up to 66% low. `fit` keeps every recorded step, and these pull the law for all others:
-26 of them among 668 timed prompt steps moved the TTFT p90 of one graded serve from +3.7% to
-+15.3%.
+makes the step take up to 8 times its own time, for no result
+([#6924](https://github.com/jgong5/ATOM/issues/6924)). No term prices that: 33 such steps read
+29% low at the median. `fit` keeps every recorded step, and these pull the law for the others:
+26 of them among 668 timed prompt steps moved one serve's TTFT p90 error from +3.7% to +15.3%.
 
 `fit` prints, under `vif`, how far the other columns already hold each fitted column of a
 vector: 1 where they say nothing of it, 1e15 or more where they give it exactly. It
