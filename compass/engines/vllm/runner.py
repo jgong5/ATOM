@@ -142,7 +142,7 @@ class Worker(WorkerBase):
     def init_device(self) -> None:
         plugin.tells(self)
         self.run = runfile.spec()
-        kv.pick_laws(self.run)
+        kv.pick_laws(self.run or {})
         refuse_unsimulated(self.vllm_config, self.run)
         self.machine = MachineSpec.from_mapping(self.run["machine"])
         init_worker_distributed_environment(
