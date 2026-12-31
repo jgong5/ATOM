@@ -313,8 +313,9 @@ named alone reads the earlier ones' there:
 - `record` serves Qwen3-8B on `mvp_compare.sh`'s flags under vLLM's recorder
   (`compass/engines/vllm/README.md`), warms it as `mvp_compare.sh` does, and sends the load
   at the head of `vllm_laws.py`: sessions of two turns at each concurrency, single
-  completions, batches of long and short contexts, and prompts under 512 tokens beside 8 to
-  15 requests that decode. It does so once for each seed of `SEEDS` (`6588 7588`);
+  completions, batches of long and short contexts, prompts under 512 tokens beside 8 to 15
+  requests that decode, and 120 calls of 2 to 6 longer prompts at once beside 1 to 12. It does
+  so once for each seed of `SEEDS` (`6588 7588`);
 - `operators` times a layer's matrix products at each row count, and a decode step's, alone
   on the card, in 65 minutes;
 - `fit` fits both laws once on all the recordings into `OUT/laws`, and prints their held-out
