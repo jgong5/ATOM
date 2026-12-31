@@ -318,6 +318,7 @@ def batch_view(
         and mode.sync is not None
         and mode.sync.max_final_requests_across_dp > 0
     )
+    limited = (getattr(batch, "top_ks", -1) != -1) | (getattr(batch, "top_ps", 1) < 1)
     return BatchView(
         requests,
         graph_rows=_rung(mode),
@@ -360,6 +361,7 @@ def batch_view(
             or getattr(batch, "any_logprobs", False)
         ),
         draws=bool(np.any(getattr(batch, "temperatures", 0))),
+        filtered=int(np.count_nonzero(getattr(batch, "temperatures", 0) * limited)),
         decode_tokens=int(mode.running_tokens) if padded else None,
         draft_blocks=draft_blocks,
     )
