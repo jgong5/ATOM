@@ -41,12 +41,13 @@ and, off their defaults, `moe_backend`, `moe_all2all_backend`, `eplb_enable`,
 `sequence_parallel_size`.
 
 DeepSeek-V4.1's mono-decode entry (`compass/engines/atom/run/mono_plan.py` `keyed_entry`) is keyed only where
-ATOM's mono decode serves the deployment, that is where `mono_plan.refusal` names no refusal: its poll spacing
-(`ATOM_MONO_POLL_SLEEP_UNITS`; unset, 16 beside a KV connector and 4 without one), under TP whether aiter's
-custom all-gather is on (`ATOM_USE_CUSTOM_ALL_GATHER`), and a DSpark draft's fp8 KV (`--dspark-config`
-`draft_kv_dtype`). Where the hi monokernels serve instead (`ATOM_DSV41_MONO_HI`, on by default on MI355X at TP2,
-TP4 or TP8 without DP attention, with a bf16 KV cache, an fp4 index cache, DSpark and no KV connector), the key
-holds no entry, so switching them with `ATOM_DSV41_MONO_HI` there moves the key.
+ATOM's mono decode serves the deployment, alone (`mono_plan.refusal` names no refusal) or beside the hi
+monokernels (it names `HI`): its poll spacing (`ATOM_MONO_POLL_SLEEP_UNITS`; unset, 16 beside a KV
+connector and 4 without one), under TP whether aiter's custom all-gather is on (`ATOM_USE_CUSTOM_ALL_GATHER`),
+a DSpark draft's fp8 KV (`--dspark-config` `draft_kv_dtype`), and `hi` where the hi monokernels serve the verifies of up to 8 requests and mono the other
+decodes (`ATOM_DSV41_MONO_HI`, on by default on MI355X at TP2, TP4 or TP8 without DP attention, with a bf16 KV
+cache, an fp4 index cache, DSpark and no KV connector), so switching them with `ATOM_DSV41_MONO_HI` there moves
+the key.
 
 On V4.1, then, a setting those refusals read moves the key wherever it starts or stops mono, whether or not a
 list below holds it. The refusals are `config_refusal` and `atom_refusal` in
@@ -54,10 +55,9 @@ list below holds it. The refusals are `config_refusal` and `atom_refusal` in
 settings they read that no other field of the key holds:
 - under `--enable-eplb`, redundant experts above 0 (`--eplb-config` `num_redundant_experts`) and
   `ATOM_EPLB_DECODE_STATS=1` stop mono;
-- `ATOM_DSV41_SIDE_STREAMS` above 0 stops mono and the hi monokernels alike: where the hi monokernels served, the
-  key holds no entry either way, so there the change is unpriced;
+- `ATOM_DSV41_SIDE_STREAMS` above 0 stops mono and the hi monokernels alike;
 - a KV connector, an offload tier on one server among them (a P/D side already holds one), stops the hi
-  monokernels, so mono serves in their place, and where mono serves sets its poll spacing to 16 unless
+  monokernels, so mono serves every decode, and where mono serves sets its poll spacing to 16 unless
   `ATOM_MONO_POLL_SLEEP_UNITS` is set.
 
 Where the key holds the entry neither before nor after a change, as at DP attention over 4 ranks or with an fp4

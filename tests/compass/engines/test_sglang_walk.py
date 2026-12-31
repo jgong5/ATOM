@@ -704,6 +704,58 @@ def test_the_logits_all_gather_ends_in_a_copy_of_two_rows_or_more(ranks):
             assert spent.get("roofline.copy", 0) == pytest.approx(want)
 
 
+def _past_norm(tree, tokens, sampled, graph=0) -> list[tuple[int, float]]:
+    """The launches past the last norm but the head's own, and the bytes each moves, on a
+    prefill of `tokens` or, with `graph`, on `tokens` decodes compiled at that size."""
+    modules = walk.walk(tree, torch.bfloat16)
+    batch, sizes = _extend([_req("a")], [0], [tokens]), []
+    if graph:
+        modules = walk.compiled(modules, graph)
+        batch, sizes = _decode(*[512] * tokens), [[graph]]
+    view = project.batch_view(batch, *sizes)
+    names = "divide", "logit_scale", "softcap", "lm_head.gather_copy"
+    rows = graph or tokens, graph or sampled
+    works = [_work(m, view, *rows) for m in modules if m.name in names]
+    return [(1 + w.launches, w.bytes) for w in works if w]
+
+
+def test_a_minicpm_divides_every_row_of_its_last_norm_compiled_or_not():
+    tree = _qwen3_8b()
+    assert _past_norm(tree, 512, 1) == []
+    tree.scale_width = 10.0
+    assert _past_norm(tree, 512, 1) == [(1, 512 * 4 * HIDDEN)]
+    assert _past_norm(tree, 512, 0) == [(1, 512 * 4 * HIDDEN)]  # a chunk not the last
+    assert _past_norm(tree, 5, 5, graph=8) == [(1, 8 * 4 * HIDDEN)]  # the pads' too
+
+
+@pytest.mark.parametrize("fp32", [False, True])
+@pytest.mark.parametrize("scale", [None, 0.25, 1.0])
+def test_a_logit_scale_is_a_launch_unless_inductor_writes_the_product(scale, fp32):
+    tree = _qwen3_8b()
+    tree.lm_head.weight = nn.Parameter(tree.lm_head.weight[: VOCAB // 2])
+    attrs = {"logit_scale": scale, "use_fp32_lm_head": fp32}
+    tree.logits_processor.__dict__.update(attrs)
+    # The rank's shard, read and written, of the sampled rows. The cast has no price.
+    row, runs = (1 + fp32) * 4 * VOCAB // 2, scale is not None
+    assert _past_norm(tree, 512, 1) == [(1, row)] * runs
+    assert _past_norm(tree, 512, 0) == []
+    assert _past_norm(tree, 5, 5, graph=8) == [(1, 8 * row)] * (runs and fp32)
+    assert _past_norm(tree, 1, 1, graph=1) == []
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("fp32", [False, True])
+def test_a_soft_cap_is_one_kernel_with_the_cast_and_the_gathers_copy(fp32, ranks):
+    tree = _qwen3_8b()
+    tree.lm_head.tp_size = ranks
+    attrs = {"final_logit_softcapping": 30.0, "vocab_size": VOCAB - 8}
+    tree.logits_processor.__dict__.update(attrs, use_fp32_lm_head=fp32)
+    cap = (1, 8 * (8 if fp32 else 6) * (VOCAB - 8))  # the head's padding is not read
+    assert _past_norm(tree, 5, 5, graph=8) == [cap]
+    tree.logits_processor.final_logit_softcapping = None
+    assert _past_norm(tree, 5, 5, graph=8) == [(1, 0)] * (ranks == 2)
+
+
 def _sandwich(self, h):  # Muse Glimmer's
     h = h + self.post_norm(self.self_attn(self.input_layernorm(h)))
     return h + self.post_norm(self.mlp(self.input_layernorm(h)))
@@ -794,8 +846,6 @@ def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
         # EXAONE 4's write the sum in place of what they norm. The last sum's kernel runs
         # the final norm.
         (POST, "post_attention post_feedforward", [1] * 4),
-        # A layer of a norm on both sides of a block runs two in a kernel.
-        (POST, "input post_attention post_mlp", [0] * 7),
     ],
 )
 def test_a_compiled_norm_moves_what_the_addition_in_its_kernel_does(stage, names, want):
@@ -845,8 +895,89 @@ def test_a_norm_handed_the_residual_reads_it_and_writes_the_sum(at_exit):
     if at_exit:  # the FFN adds its own output, so the next norm has nothing to add
         del want["model.layers.1.input_layernorm"], want["model.norm"]
     walked = walk.walk(tree, torch.bfloat16)
-    for modules in walked, walk.compiled(walked, 32):
-        assert {m.name: m.residual for m in modules if m.residual} == want
+    assert {m.name: m.residual for m in walked if m.residual} == want
+    if not at_exit:  # nothing reads the final norm's sum
+        want["model.norm"] = 1
+    compiled = walk.compiled(walked, 32)
+    assert {m.name: m.residual for m in compiled if m.residual} == want
+
+
+def _glimmer(self, h):
+    h = h + self.post_attn_layernorm(self.self_attn(self.input_layernorm(h)))
+    return h + self.post_ffn_layernorm(self.mlp(self.post_attention_layernorm(h)))
+
+
+def _afmoe(self, h):
+    r, h = h, self.self_attn(self.input_layernorm(h))
+    h = self.post_attention_layernorm(h)
+    r = h = r + h
+    h = self.mlp(self.pre_mlp_layernorm(h))
+    h = self.post_mlp_layernorm(h)
+    return r + h
+
+
+def _glm4(self, h):
+    h = self.self_attn(self.attn_boundary.prepare(h))
+    h = self.ffn_boundary.prepare(self.attn_boundary.finish(h))
+    return self.ffn_boundary.finish(self.mlp(h))
+
+
+@pytest.mark.parametrize(
+    "forward, names, sums",
+    [
+        # Ahead of the attention and behind it, then of the MLP.
+        (_glimmer, "input post_attn post_attention post_ffn", [2, 2, 2, 1, 0]),
+        (_afmoe, "input post_attention pre_mlp post_mlp", [2, 2, 2, 1, 0]),
+        (_glm4, "input post_self_attn post_attention post_mlp", [0, 2, 2, 2, 1]),
+    ],
+)
+def test_a_blocks_output_norm_runs_in_the_kernel_of_the_next_norm(forward, names, sums):
+    tree, before, ahead = _qwen3_8b(layers=2), None, []
+    names = [f"{n}_layernorm" for n in names.split()]
+    for i, layer in enumerate(tree.model.layers):
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
+        del layer.input_layernorm, layer.post_attention_layernorm
+        for name in names:
+            setattr(layer, name, _with(RMSNorm, HIDDEN))
+        ahead += [f"model.layers.{i}.{n}" for n in names[::2]]
+        for at, stage in enumerate(["attn", "ffn"] if forward is _glm4 else []):
+            norm, output = (getattr(layer, n) for n in names[2 * at :][:2])
+            facts = {"output_transform": NS(apply=output), "previous": before}
+            plain = {"read": NS(is_plain_norm=True), "update": NS(is_plain_add=True)}
+            setattr(layer, f"{stage}_boundary", _stage(norm, **facts, **plain))
+            before = getattr(layer, f"{stage}_boundary").declaration
+    if before:
+        before.terminal = True
+        tree.model.__class__ = type("Model", (nn.Module,), {"forward": _ends})
+    walked = walk.walk(tree, torch.bfloat16)
+    eager, norms = (
+        [m for m in modules if m.kind == "norm" and ".self_attn." not in m.name]
+        for modules in (walked, walk.compiled(walked, 32))
+    )
+    assert len(eager) == 9
+    assert [m.name for m in norms] == [*ahead, "model.norm"]
+    assert [m.residual for m in norms] == sums
+
+
+def _norms_first(self, ids):  # Muse Glimmer's model
+    h = self.embed_norm(self.embed_tokens(ids))
+    for i, layer in enumerate(self.layers):
+        h = layer(h)
+    return self.norm(h)
+
+
+def test_a_compiled_step_norms_its_embedding_in_the_first_layers_first_norm():
+    tree = _qwen3_8b()
+    for layer in tree.model.layers:
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": _afmoe})
+        layer.pre_mlp_layernorm = _with(RMSNorm, HIDDEN)
+        layer.post_mlp_layernorm = _with(RMSNorm, HIDDEN)
+    tree.model.__class__ = type("Model", (nn.Module,), {"forward": _norms_first})
+    bare = walk.walk(tree, torch.bfloat16)
+    tree.model.embed_norm = _with(RMSNorm, HIDDEN)
+    walked = walk.walk(tree, torch.bfloat16)
+    assert len(walked) == len(bare) + 1
+    assert walk.compiled(walked, 32) == walk.compiled(bare, 32)
 
 
 Gemma = _cls(L + "layernorm.GemmaRMSNorm")

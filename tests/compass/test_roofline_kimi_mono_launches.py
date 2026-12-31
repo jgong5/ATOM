@@ -24,7 +24,7 @@ from test_run_modules_kimi_k3 import CONFIG, CONFIGURED, VISION
 
 from compass.cost.shape import sum_tokens
 from compass.cost.spec import MachineSpec
-from compass.cost.work import Work, _work, bounds
+from compass.cost.work import Module, Work, _work, bounds
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.roofline.step_roofline import (
     StepRooflineBackend,
@@ -308,7 +308,9 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work(walk):
     for m, count in _held(backend, step, 1):
         for part in m.parts or [m]:
             held[part] += count
-    assert held == StepRooflineBackend(_machine(), runs).shapes
+    opening = Module("", "launch")  # which every kernel of the step waits at, a floor
+    assert held - StepRooflineBackend(_machine(), runs).shapes == {opening: 1}
+    assert by_name["roofline.launch"] * 1e6 == pytest.approx(1.458, abs=0.001)
     bare = StepRooflineBackend(_machine(), _bare(walked)).price(step)
     assert cost.seconds < bare.seconds
 

@@ -85,7 +85,7 @@ def launched(modules, step, kernel="mono_layer") -> float:
 
 #: The fields that place a module in a kernel, as one that ATOM launches holds them.
 NATIVE = {"mono": (), "steps": (), "again": (), "apart": ()}
-NATIVE |= {"mono_dims": (), "mono_fp8": 0}
+NATIVE |= {"mono_dims": (), "mono_fp8": 0, "other": None}
 
 
 def one_launch_a_kernel(walked, step, kernels: int) -> None:
@@ -158,8 +158,10 @@ def test_a_moe_layer_is_one_kernel_and_its_indexer_apart_unless_the_kernel_holds
         own = {m.layer: m.mono_dims for m in qkv if m.mono_dims}
         assert own == dict.fromkeys(once, UNPADDED)
     assert off == [dataclasses.replace(m, **NATIVE) for m in served]
-    # A checkpoint whose experts are no MXFP4 the kernels read.
-    assert not [m for m in _glm53("-tp", "4", *MTP3)[0] if m.mono]
+    # A checkpoint whose experts are no MXFP4 the kernels read: what is beside its
+    # embedding opens the steps whose indexers alone run in Mono's.
+    placed = [m.name for m in _glm53("-tp", "4", *MTP3)[0] if m.mono]
+    assert placed == ["model.embed_tokens"]
 
 
 @pytest.mark.parametrize("requests,drafts,selects", [(1, 3, 6), (2, 3, 3), (1, 4, 6)])
