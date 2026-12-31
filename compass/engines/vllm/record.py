@@ -98,7 +98,7 @@ class Worker(gpu_worker.Worker):
             group = get_tp_group().device_group
         self.hold, hold_s = serve_record._size(self.kfd, group)
         head = {"keys": keys, "settings": self.limits, "hold_s": hold_s}
-        head["allowed"] = serve_record._allowed()
+        head |= {"pid": os.getpid(), "allowed": serve_record._allowed()}
         file = Path(told["out"], f"worker-dp{coords.dp}-{self.rank}.jsonl")
         self.sink = file.open("w", buffering=1)
         self.sink.write(json.dumps(head) + "\n")
@@ -168,7 +168,8 @@ def stamp(core) -> None:
         out = json.loads(os.environ[RECORD])["out"]
         file = Path(out, f"engine-dp{rank}.jsonl")
         sink = file.open("w", buffering=1)
-        sink.write(json.dumps(serve_record._allowed()) + "\n")
+        allowed = {"pid": os.getpid(), **serve_record._allowed()}
+        sink.write(json.dumps(allowed) + "\n")
         schedule, post_step = self.scheduler.schedule, self.post_step
         update = self.scheduler.update_from_output
         steps, lens, asks = collections.deque(), {}, {}

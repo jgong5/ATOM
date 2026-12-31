@@ -344,6 +344,10 @@ core runs on, with its sibling thread's busy time. A reading of more than 30 bus
 The host law leaves out each free step that met one, `record` warns where bursts take over 3% of the
 serve, and `split` prints the real serve's. The laws hold for the state they were recorded in.
 
+`record` of either engine fails as it stops, and writes no `node.json`, where the CPUs an engine core,
+a scheduler or a worker may run on are not those it stated at its start: something on the host, such
+as `numad`, moved it. A move before that statement, or away and back since, is not seen.
+
 The recorded serve, the operators and the fit run in `<MVP_CONTAINER>_rec`, which
 `mvp_env.sh` makes when it is absent. `MODEL`, `TRACES`, `DURATION_S`, `WAIT_S`,
 `MVP_CONTAINER` and `MVP_RUN_ARGS` are `mvp_compare.sh`'s. Give `DURATION_S` a value at which

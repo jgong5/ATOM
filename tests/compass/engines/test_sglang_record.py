@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import itertools
 import json
+import os
 import sys
 from types import SimpleNamespace as NS
 
@@ -184,8 +185,11 @@ LOAD += [None, step(6), step(6), step(6, evicted_ms=40), step(6), step(prompt=2)
 
 
 @pytest.mark.parametrize("overlap", [True, False])
-def test_a_recorded_serve_reads_back_pass_by_pass(serve, overlap):
+def test_a_recorded_serve_reads_back_pass_by_pass(serve, tmp_path, overlap):
     recorded = serve(LOAD, overlap)
+    files = [tmp_path / f"{name}.jsonl" for name in recorded["node"]["processes"]]
+    heads = [json.loads(file.read_text().splitlines()[0]) for file in files]
+    assert [head["pid"] for head in heads] == [os.getpid()] * 2
     steps = recorded["steps"]
     # The second of the two idle passes comes too soon after the first to be kept.
     sizes = {s["step"]: s["graph_rows"] for s in steps if "graph_rows" in s}

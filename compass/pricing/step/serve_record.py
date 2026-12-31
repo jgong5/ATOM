@@ -71,11 +71,15 @@ def _cpu_quota() -> float | str:
     return "unknown"
 
 
+def _status(process: Path) -> dict[str, str]:
+    lines = (process / "status").read_text().splitlines()
+    return dict(line.split(":\t", 1) for line in lines)
+
+
 def _allowed() -> dict:
     """The CPUs and memory nodes this process may run on and allocate from, its
     `_cpu_quota`, and its main thread's memory policy, as Linux writes it."""
-    lines = (PROC / "status").read_text().splitlines()
-    status = dict(line.split(":\t", 1) for line in lines)
+    status = _status(PROC)
     told = {n: status[f"{n.title()}_allowed_list"] for n in ("cpus", "mems")}
     told |= {"cpu_quota": _cpu_quota(), "mem_policy": "unknown"}
     with suppress(OSError, ValueError, LookupError):
@@ -83,6 +87,25 @@ def _allowed() -> dict:
         # A range `mbind` was called on shows its own policy; the stack, the thread's.
         told["mem_policy"] = re.findall(r" (.*) stack\b", maps)[0]
     return told
+
+
+def _refuse_moved(out: Path) -> None:
+    """Refuse a serve one of whose processes may now run on other CPUs than it stated in
+    the first line of its file in `out`."""
+    for file in sorted(out.glob("*-dp*.jsonl")):
+        with file.open() as lines:
+            line = lines.readline()
+        if not line:  # stopped as it started
+            continue
+        told = json.loads(line)
+        was = told.get("allowed", told)["cpus"]
+        now = _status(PROC.parent / str(told["pid"]))["Cpus_allowed_list"]
+        if now != was:
+            raise ValueError(
+                f"the serve is no record: {file.stem}'s process {told['pid']} might run "
+                f"on CPUs {was} at its start and {now} at its end, so something on the "
+                "host moved it, as numad does"
+            )
 
 
 def _blocked() -> Callable:
@@ -286,6 +309,8 @@ def read(out) -> dict:
         heads.append(head)
         ran = _lines(out / f"engine-dp{dp}.jsonl")
         core = None if not ran or "step" in ran[0] else ran.pop(0)  # an older record's
+        if core:
+            core.pop("pid", None)  # two runs of one node differ in it
         processes[f"engine-dp{dp}"] = core
         processes |= {f.stem: r.get("allowed") for f, r in zip(files, (head, *others))}
         free_at = -math.inf
@@ -369,6 +394,8 @@ def serve(args, command: Sequence[str], variable: str) -> None:
                     for gpu, samples in zip(cards, clocks):
                         with suppress(OSError):  # the driver answers none now and then
                             samples.append(_core_mhz(gpu))
+            if stopped:
+                _refuse_moved(out)
         finally:
             node._stop(server.pid, kfd)
             server.wait()
