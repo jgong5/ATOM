@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""What the step law and host law of a real serve share between engines: the kinds
+of step and the segments the host law prices, when a step launches and ends, and what
+a run that prices by the two refuses of them. An engine gives its own kinds."""
+
+from collections.abc import Mapping, Sequence
+
+from compass.cost.artifacts.keys import differ
+from compass.cost.json_file import finite
+from compass.cost.registry import priced_key
+
+#: The run-file key of the step law, which prices a run with the host laws.
+STEP_LAW = "step_linear"
+
+#: The kinds of step the host law prices, each by its own coefficients.
+KINDS = ("decode", "prefill")
+#: A step's host time before its launch, over it and from when its output is taken.
+SEGMENTS = ("E", "W_launch", "W_post")
+#: The rest of the engine core's loop, which a law may leave out: from a launch's end to
+#: when an output is taken, and from its hand-over to the next schedule.
+LOOP = "W_loop"
+#: The part of `W_launch` before the step's first kernel, which a law may leave out.
+GRAPH = "W_graph"
+
+
+def step_kind(tokens: list[int]) -> str:
+    """The one of `KINDS` a step of requests of `tokens` tokens each is."""
+    return "prefill" if max(tokens) > 1 else "decode"
+
+
+def launch(now: float, E: float, launch_end_before: float) -> float:
+    """When a step scheduled at `now` launches, which is when its KV reads start:
+    the host launches one step at a time."""
+    return max(now + E, launch_end_before)
+
+
+def charge(
+    read_end: float,
+    W_launch: float,
+    D: float,
+    end_before: float,
+    W_graph: float = 0.0,
+) -> tuple[float, float]:
+    """A step's launch end and its end. Its KV reads end at `read_end`, its launch
+    where it reads none; the device runs it for `D` once its first kernel is launched,
+    `W_graph` later, and the step before ended, at `end_before`, and it cannot end
+    before its last kernel is launched. Its `W_post` starts when the host takes its
+    output, later than its end where the next step's launch holds the host."""
+    launch_end = read_end + W_launch
+    return launch_end, max(max(read_end + W_graph, end_before) + D, launch_end)
+
+
+def seconds(host: Mapping, kind: str, tokens: int, rows: int) -> dict[str, float]:
+    """Each segment the host laws `host` price a step of `kind` by, of `tokens` in
+    `rows`."""
+    if kind not in host:
+        raise ValueError(f"the run file's host laws price no {kind} step")
+    x = (1, tokens, rows)
+    return {s: sum(c * n for c, n in zip(law, x)) for s, law in host[kind].items()}
+
+
+def without_laws(run: Mapping) -> dict:
+    """The run file `run` less the host laws, whose ``host`` entry then states the
+    API server's terms alone."""
+    host = run.get("host")
+    if isinstance(host, dict) and "laws" in host:
+        host = {k: v for k, v in host.items() if k not in ("laws", "node")}
+    return {**run, "host": host}
+
+
+def priced_by_laws(run: Mapping, who: str, image: str) -> bool:
+    """Whether the run file `run` prices its steps by the two laws. Raises where it
+    states one of them alone, another price, the step roofline beside them, or no
+    digest under `image`, for the adapter's worker `who`."""
+    priced = priced_key(run)
+    if priced not in (None, STEP_LAW):
+        raise ValueError(
+            f"the run file prices its steps from {priced}; the {who} prices "
+            f"them by the step roofline, or by {STEP_LAW} and the host laws"
+        )
+    if (priced is None) == bool((run.get("host") or {}).get("laws")):
+        raise ValueError(
+            f"the run file states one of {STEP_LAW} and host.laws without the "
+            f"other; the {who} prices a step by both"
+        )
+    if priced and run.get("step_roofline"):
+        raise ValueError(
+            f"the run file states step_roofline beside {STEP_LAW}, and would price "
+            "by it each step the law refuses; state one of them"
+        )
+    if priced and not run.get(image):
+        raise ValueError(
+            f"the run file states no {image}, the digest of this container's "
+            "image, which its laws' keys are compared with"
+        )
+    return priced is not None
+
+
+def refuse_key(name: str, theirs: Mapping, ours: Mapping) -> None:
+    """Raise unless `theirs`, the key in the run file's field `name`, is `ours`."""
+    if fields := differ(ours, theirs):
+        raise ValueError(
+            f"{name} is another engine's: "
+            + ", ".join(
+                f"{f} {theirs.get(f)!r}, this run's {ours.get(f)!r}" for f in fields
+            )
+        )
+
+
+def refuse_unfitted(
+    node: Mapping, host: Mapping, kinds: Sequence[str], passes: Sequence[str] = ()
+) -> None:
+    """Raise unless `node`, a step law's, names the one node the host law `host` was
+    fitted on too, and `host` prices steps of `kinds` alone, each segment whole, and
+    `LOOP` and `GRAPH` or not; those of `passes`, which launch nothing, by `E` alone."""
+    if not (node.get("host") and node.get("cards")) or node != host.get("node"):
+        raise ValueError(
+            f"step_linear.node is {node!r} and host.node {host.get('node')!r}: both "
+            "laws state the one node they were measured on, its host and its cards"
+        )
+    for kind, segments in host["laws"].items():
+        if (
+            kind not in kinds
+            or not isinstance(segments, dict)
+            or set(segments) - {LOOP, GRAPH}
+            != set(SEGMENTS[: 1 if kind in passes else None])
+            or not all(
+                isinstance(law, list)
+                and len(law) == 3
+                and all(finite(c) and c >= 0 for c in law)
+                for law in segments.values()
+            )
+        ):
+            raise ValueError(
+                f"host.laws.{kind} is {segments!r}: state {' and '.join(kinds)}, "
+                f"each {', '.join(SEGMENTS)} as three finite coefficients of at "
+                "least 0, on the step, its tokens and its rows"
+                + (f"; {' and '.join(passes)}, E alone" if passes else "")
+            )

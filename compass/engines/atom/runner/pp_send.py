@@ -70,6 +70,11 @@ PP_IPC = "COMPASS_PP_IPC"
 SLOTS = 3
 #: The leading tensor parts the receiver's forward waits for (pp_ipc._KEYS).
 IPC_LEAD = 2
+#: Set to 1 (opt-in, a check; unset or 0, the stage loop answers it), a stage
+#: loop's idle ``flush_pp_send`` still goes to its worker, which must hold no PP
+#: send before it (`PipelineFrames.compass_pp_pending`) and answer ATOM's
+#: ``True``; otherwise the run raises (`StageSends.__call__`).
+FLUSH_CHECK = "COMPASS_PP_FLUSH_CHECK"
 
 
 def switch_on(name: str) -> bool:
@@ -421,6 +426,7 @@ class StageSends:
         self.held = -math.inf  # the rccl parts' end of the send last waited for
         self.acked = -math.inf  # the gloo parts' end of the send last acked
         self.ipc = ipc_on()
+        self.flush_check = switch_on(FLUSH_CHECK)
         self.copy_free = -math.inf  # under PP_IPC: the copy stream's last copy's end
         self.slot_free = [-math.inf] * SLOTS  # each slot's release, device side
         self.acks = 0  # the acks read
@@ -457,7 +463,22 @@ class StageSends:
             return self.call(name, *args, wait_out=wait_out)
         if name == "flush_pp_send":
             self.settle()
-            return self.call(name, *args, wait_out=wait_out)
+            if not self.flush_check:
+                # The flush's simulated wait is `settle`'s. The worker would run
+                # ATOM's `ModelRunner.flush_pp_send`, which commits
+                # `_pp_pending_send` and answers True; a simulated runner's
+                # forward never fills that list (its sends are this loop's), so
+                # the answer is True and nothing the run reads changes.
+                return True if wait_out else None
+            held = self.call("compass_pp_pending", wait_out=True)
+            out = self.call(name, *args, wait_out=wait_out)
+            if held or (wait_out and out is not True):
+                raise RuntimeError(
+                    f"{FLUSH_CHECK}: the worker answered flush_pp_send with {out!r}, "
+                    f"holding {held} PP sends before it; a simulated runner answers "
+                    "True and holds none"
+                )
+            return out
         if self.ipc:
             return self._ipc_forward(name, *args, wait_out=wait_out)
         if self.held is None:  # an eager send's rendezvous rccl part

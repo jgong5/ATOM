@@ -25,6 +25,9 @@
 # feature/atomcompass_new's two-engine duplicate-reply test of collective_rpc
 # (#2436) under a name of its own, beside the one-engine test that main 012f4b4a4
 # holds under the old name.
+# The nine cases of four more files, at the end, are the tree's additions since:
+# each passed on one MI355X card at d17ed21c9, by itself and not in gate_gpu.sh,
+# in the image nightly_202611240650, older than the gate's.
 tests/model_ops/test_prewarm_native_a8.py::test_each_shape_once_at_each_tuned_m_up_to_the_budget
 tests/model_ops/test_prewarm_native_a8.py::test_an_unshuffled_weight_takes_the_ladder
 tests/model_ops/test_v41_router_compiled.py::test_router_logits_goes_through_run_compiled
@@ -41,3 +44,12 @@ tests/test_scheduler.py::TestPostprocess::test_an_idle_scheduler_builds_one_empt
 tests/test_scheduler.py::TestPostprocess::test_an_abort_before_finish_asks_no_connector_to_drop_a_send
 tests/gpu/attentions/deepseek_v41/test_packed_cache.py::test_gather_prefix_stores_rows_past_the_int32_element_offset
 tests/test_collective_rpc_dp.py::test_a_duplicate_reply_while_another_dp_rank_is_awaited_is_ignored
+tests/benchmarks/results/test_results.py::test_forced_acceptance_rates_are_synthetic
+tests/test_atomesh_held_submit.py::HeldSubmitTest::test_a_killed_test_leaves_no_process
+tests/test_atomesh_held_submit.py::HeldSubmitTest::test_a_wait_that_raises_leaves_no_process
+tests/test_atomesh_held_submit.py::HeldSubmitTest::test_a_worker_whose_log_is_gone_ends
+tests/test_lmcache_mp_native_scheduler.py::test_a_report_ends_its_sessions_in_one_order_whatever_its_sets_order[connector_completions]
+tests/test_lmcache_mp_native_scheduler.py::test_a_report_ends_its_sessions_in_one_order_whatever_its_sets_order[failed_loading]
+tests/test_lmcache_mp_native_scheduler.py::test_a_report_ends_its_sessions_in_one_order_whatever_its_sets_order[finished_loading]
+tests/test_lmcache_mp_native_scheduler.py::test_a_report_ends_its_sessions_in_one_order_whatever_its_sets_order[finished_saving]
+tests/test_state_offload_index.py::TestIndexTouches::test_touches_go_out_in_one_order_whatever_the_votes_order

@@ -195,10 +195,12 @@ jq -r '(.memory.readings[][], .memory.predicts[]?) | [.name, .method, .nbytes] |
 - **`treatments`** names what the steps assume: `uniform routing`, every step's MoE
   priced as if routing spread tokens evenly over the experts, and the treatments the
   table below names.
-- **Refusals.** A host call outside the range its law was fitted on, such as an HTTP
-  body larger than any the calibration sent, is charged 0 s and named in the report's
-  refusal table, as is a step at a rung its law has no vector for. Any refusal makes
-  the run a coverage report (`coverage_report: true`).
+- **Refusals.** A host call outside the range its law was fitted on, such as a
+  tokenizer decode of more tokens than any the calibration timed, is charged 0 s and
+  named in the report's refusal table, as is a step at a rung its law has no vector for.
+  Any refusal makes the run a coverage report (`coverage_report: true`). An HTTP body
+  outside the bytes its intake law was fitted on is not refused: it is charged by the
+  law and listed under `extrapolated_intakes` ([Ruling on #5286](https://github.com/jgong5/ATOM/issues/5286#issuecomment-8120019922)).
 
 ### What the run reports `declared`, and why
 

@@ -16,6 +16,8 @@ memory reader. The HTTP server's module is SGLang's own where it is installed.
 import asyncio
 import functools
 import importlib.util
+import select
+import socket
 import sys
 import types
 from unittest import mock
@@ -27,7 +29,7 @@ import zmq
 import compass.engines
 from compass.core import clock_transport, hooks, loop, runfile
 from compass.core import runtime as clock
-from compass.core.clock import LpId
+from compass.core.clock import NER, ClockAbort, ClockAuthority, LpId
 from compass.core.runtime import LPRuntime
 from compass.engines.sglang import plugin
 from tests.compass.clock.test_lp_runtime import FakeConn
@@ -150,6 +152,76 @@ def registered(monkeypatch):
     monkeypatch.setattr(runfile, "spec", lambda: _run(1))
     plugin.general()
     return registered
+
+
+@pytest.mark.parametrize(
+    "loop",
+    [
+        "scheduler.Scheduler.run_event_loop",
+        "detokenizer_manager.DetokenizerManager.event_loop",
+        "data_parallel_controller.DataParallelController.event_loop",
+    ],
+)
+@pytest.mark.parametrize(
+    "error, told",
+    [
+        (ValueError("logprob_start_len 0"), ["ValueError: logprob_start_len 0"]),
+        (SystemExit(1), []),
+        (KeyboardInterrupt(), []),
+    ],
+)
+def test_an_error_out_of_a_loop_is_told_to_the_clock(
+    registered, monkeypatch, loop, error, told
+):
+    conn = FakeConn()
+    table, _ = compass.engines.topology(_run(1))
+    rt = LPRuntime(LpId("scheduler"), table, conn)
+    monkeypatch.setattr(clock, "_installed", rt)
+    broken = mock.Mock(side_effect=error)
+    # The controller's loop is Compass's own, which first idles on the clock.
+    monkeypatch.setattr(clock, "idle", broken)
+    hook = registered[plugin.MANAGERS + loop]
+    with pytest.raises(type(error)) as left:
+        hook(*([] if "DataParallel" in loop else [broken]), mock.Mock())
+    assert left.value is error
+    assert conn.sent == [("FAILED", text) for text in told]
+
+
+@pytest.mark.parametrize("hung", [False, True])
+def test_a_scheduler_past_tp_rank_0_tells_the_clock_its_error(
+    registered, sglang, monkeypatch, hung
+):
+    # Plain TP has no DP rank; the ranks of the other case differ.
+    dp, sglang.tp_rank, sglang.dp_rank = (1, 1, None) if hung else (2, 2, 1)
+    table, _ = compass.engines.topology(_run(dp))
+    server = clock_transport.serve(ClockAuthority(table), "tcp://127.0.0.1:0")
+    silent = socket.create_server(("127.0.0.1", 0))  # accepts, and never answers
+    end = f"tcp://127.0.0.1:{silent.getsockname()[1]}" if hung else server.endpoint
+    monkeypatch.setattr(runfile, "spec", lambda: _run(dp, clock_endpoint=end))
+    monkeypatch.setattr(clock, "_installed", None)
+    limit = socket.setdefaulttimeout
+    if hung:
+        monkeypatch.setattr(plugin, "setdefaulttimeout", lambda s: limit(s / 100))
+    frontend = clock_transport.connect(LpId("frontend"), server.endpoint)
+    frontend.send((NER, float("inf"), [], float("inf")))
+    error = ValueError("no price")
+    try:
+        with pytest.raises(ValueError) as left:
+            registered[plugin.MANAGERS + "scheduler.Scheduler.run_event_loop"](
+                mock.Mock(side_effect=error), mock.Mock()
+            )
+        assert left.value is error
+        if not hung:
+            assert select.select([frontend], [], [], 10)[0], "the clock was not told"
+            named = (
+                "^scheduler-dp1 member TP rank 2 ended the run: ValueError: no price"
+            )
+            with pytest.raises(ClockAbort, match=named):
+                frontend.recv()
+    finally:
+        limit(None)
+        silent.close()
+        server.close()
 
 
 def test_a_scheduler_refuses_a_beam_search_by_name(registered):
@@ -293,6 +365,26 @@ def test_the_frontend_sends_its_requests_to_the_lp_that_takes_them(
         "detokenizer->frontend:output",
         *(f"{lp}->frontend:reply#dp{r}" for r, lp in enumerate(ranks)),
     }
+
+
+@pytest.mark.parametrize("stated", [True, False])
+def test_the_frontend_charges_a_requests_intake_as_the_run_file_states_it(
+    http_server, runtimes, caplog, stated
+):
+    term = {"fixed_s": 1e-3, "per_byte_s": 2e-9, "idle_s": 3e-3, "bytes": [10, 90]}
+    run = _run(1) | ({"host": {"http_intake": term}} if stated else {})
+    manager = types.SimpleNamespace(recv_from_detokenizer=Socket())
+    init = mock.create_autospec(http_server.TokenizerManager.__init__)
+    plugin._frontend(run)(init, manager, None, PORTS)
+    channel = loop.HttpChannel(None, None)
+    assert channel.per_event is None and channel.relay is None
+    if not stated:
+        assert channel.intake is channel.hull is channel.intake_b is None
+        return
+    assert channel.intake == (1e-3, 2e-9, 3e-3) and channel.hull == (10, 90)
+    assert channel.intake_b(50) == pytest.approx(1e-7)
+    channel.extrapolated("frontend", 100, (10, 90), 0.0, 3e-3)
+    assert "a request body of 100 B, outside the 10 to 90 B" in caplog.text
 
 
 LOADS = {f"scheduler-dp{r}->controller:load#dp{r}" for r in (0, 1)}

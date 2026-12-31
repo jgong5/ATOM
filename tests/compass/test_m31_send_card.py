@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import atom_config_double
+from test_kv_note_projection import reprojected
 from test_kv_remote_prefill import L, Script
 from test_m31_contention import (  # noqa: F401  (clean and law_at are fixtures)
     CALLS,
@@ -44,7 +45,7 @@ from compass.engines.atom.kv.helper_host import HELPER_HOST
 from compass.engines.atom.kv.mooncake_store import StoreShell
 from compass.engines.atom.kv.send_card import SEND_CARD, CardLaw, Played
 from compass.engines.atom.kv.stage_stream import Copy
-from compass.engines.atom.kv.transfer import PSLaw, first_done
+from compass.engines.atom.kv.transfer import PSLaw, Wire, first_done
 from compass.engines.atom.topology import prefill_decode_table
 
 INF = math.inf
@@ -147,7 +148,15 @@ def carded(monkeypatch, law, card, stage=1):
     st = serving(law, cap=64, stage_no=stage)
     monkeypatch.setattr(connector, "_SERVING", [st])
     connector.send_card_check(st)
+    st._nic.done, st._nic.done_new = Wire(), []  # it tells the head of its calls
     return st
+
+
+def noted(st, now):
+    """The calls ahead that a note told now tells: those a projection made now gives."""
+    afresh = reprojected(st, now)
+    assert connector.pd_note(now)[1] == afresh
+    return afresh
 
 
 def spans(wire):
@@ -232,7 +241,8 @@ def test_each_call_and_copy_is_on_the_card_as_an_event_loop_has_it(
     """Every call's post and return and every write's end, beside a thread that waits
     for the device and the copies as the card played them: a kind's for as long as
     copies of it are on their workers, and never two at once. The stage hears of a
-    piece up to 40 ms late, and each stop is the one a projection made there gives."""
+    piece up to 40 ms late, and each stop is the one a projection made there gives,
+    as each note is, told before the stage decides and after."""
     clean.setattr(connector, "SERIAL_WORKERS", {0})  # no two waits end together
     law, rank = Contention.load(law_at(), stage, 2), 2 * stage
     beside = waited = 0
@@ -274,7 +284,9 @@ def test_each_call_and_copy_is_on_the_card_as_an_event_loop_has_it(
                 calls, last = transfers[a := due.popleft()]
                 nbytes = 4 * ((calls - 1) * CHUNK + last)
                 st._pending.append(("A", (a, nbytes, a, 0)))
+            noted(st, now)
             st._at_stop(now)
+            noted(st, now)
             jobs = [job for job, *_ in st._jobs if job.done is None]
             again = first_done(jobs, now, CALLS, True, st._wspans, 64, ps=st._nic)
             assert st._next_stop() == (pytest.approx(again, abs=1e-9) if jobs else INF)
@@ -305,22 +317,26 @@ def test_a_copy_that_joins_moves_the_stop_projected_without_it(
 ):
     """A save beside a load leaves the calls more of the card, 0.75 for 0.7: the
     transfer ends sooner than projected, also where the stage forgets another save
-    at that very stop and its state reads as before."""
+    at that very stop and its state reads as before. A second note there tells the
+    calls beside it."""
     st = carded(clean, Contention.load(law_at(), 1, 2), card_at())
     start = connector.SERVE_HORIZON_S
     st._pending.append(("A", (1, 16 * CHUNK, start, 0)))
-    stops = []
+    stops, notes = [], []
     for t, copies in (
         (start + 0.0105, [("get", 0.0, 9.0), ("put", 0.0, 0.010505)]),
         (start + 0.01051, [("put", start, 9.0)]),
     ):
         st._rt.now, card = t, st._nic.tl
+        told = noted(st, t)
         connector.add_store_windows(copies)
+        notes.append((told, noted(st, t)))
         st._at_stop(t)
         stops.append((st._next_stop(), st._state()))
     (before, state), (after, same) = stops
     jobs, args = [job for job, *_ in st._jobs], (t, CALLS, True, st._wspans, 64)
     assert state == same and start < card < t
+    assert notes[0] == ((), ()) and notes[1][0] != notes[1][1]
     assert after == first_done(jobs, *args, ps=st._nic) < before - 1e-5
     # Told once the card had passed its start: from where that stands, in full.
     assert spans(st._nic.puts) == [(card, pytest.approx(card + 9.0 - start))]

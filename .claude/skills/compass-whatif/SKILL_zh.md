@@ -12,7 +12,7 @@
 - 手工 P/D：[PD_CONFIG_SEARCH.md](../../../scripts/compass/PD_CONFIG_SEARCH.md)；
 - 搜索：[ADVICE.md](../../../scripts/compass/ADVICE.md) 加 [`compass-advice`](../compass-advice/SKILL.md) skill。
 
-入口 skill [`compass`](../compass/SKILL.md) 负责问用户选哪个后端；用户还没选就先问。本 skill、指南和代码不一致时，以代码为准，并告诉用户。
+what-if 由入口 skill [`compass`](../compass/SKILL_zh.md) 转到这里。不是从它过来的，先加载它：它负责问用户选哪个后端，读以前的任务留下的经验，并记下这次学到的。本 skill、指南和代码不一致时，以代码为准，并告诉用户。
 
 ## what-if 的前提
 
@@ -29,7 +29,7 @@
 | **calibration**（校准） | 录制加拟合：几个小时 | TP、DP、EP、DP attention、PP、DCP、PCP、TBO、KV dtype、block size、量化、投机方法或 K、扩大的 capture 列表、`--enforce-eager`、`--level`、MoE 后端、EPLB、键控环境变量（含 `AITER_LOG_LEVEL`、`OMP_NUM_THREADS`）、会改动 DeepSeek-V4.1 mono 条目的设置（见下）、换 ATOM 树、换平台或 host CPU |
 | **refused**（拒绝） | 当前 head 上做不了 | mixed prefill-decode、dynamic chunking、SP > 1、decode 侧 PP、MoRI-IO 或 UMBP 传输、`power_of_two` 路由、router 限流器、前向中途发起 Store 加载、异步 Store 续租、保存模型逐请求状态的 Store（Kimi-K3；开了 `draft_window_state` 的 MiniMax-M3）、DSpark 的 confidence schedule（与强制接受长度互斥）；ATOM 自身还按模型拒绝某些设置（DeepSeek-V4.1：PP、PCP、DCP、decode TBO、不开 DP attention 的 DP、level 3 下的 TR_HYBRID 图模式、K 不等于 5 的 DSpark、relaxed MTP、`--spec-decode-kv-cache-dtype`；见 `reference/parallel.md` 的 "Model support"） |
 
-  **DeepSeek-V4.1 的 mono 条目跨越各档。** 只有 ATOM 自己的 mono decode（不是 hi monokernels）生效时，它的键里才有这个条目；所以一个设置只要启用或停掉这条 decode 路径，或者改动条目里的某个字段，就会改变键，不管它在别处是哪一档：EPLB 下冗余专家大于 0 或 `ATOM_EPLB_DECODE_STATS=1`、`ATOM_DSV41_SIDE_STREAMS`、`ATOM_DSV41_MONO_HI`、KV connector（例如单个 server 上的 offload 层）、`ATOM_MONO_POLL_SLEEP_UNITS`、`ATOM_USE_CUSTOM_ALL_GATHER`、`--dspark-config` 的 `draft_kv_dtype`。改动了条目，就是 calibration；在哪些情况下会改动条目，见 `reference/coverage.md` 第 1 节。
+  **DeepSeek-V4.1 的 mono 条目跨越各档。** 只有 ATOM 自己的 mono decode 生效时（单独生效，或与 hi monokernels 并存），它的键里才有这个条目；所以一个设置只要启用或停掉其中任何一条 decode 路径，或者改动条目里的某个字段，就会改变键，不管它在别处是哪一档：EPLB 下冗余专家大于 0 或 `ATOM_EPLB_DECODE_STATS=1`、`ATOM_DSV41_SIDE_STREAMS`、`ATOM_DSV41_MONO_HI`、KV connector（例如单个 server 上的 offload 层）、`ATOM_MONO_POLL_SLEEP_UNITS`、`ATOM_USE_CUSTOM_ALL_GATHER`、`--dspark-config` 的 `draft_kv_dtype`。改动了条目，就是 calibration；在哪些情况下会改动条目，见 `reference/coverage.md` 第 1 节。
 
   在 step roofline 后端下：凡是 calibration 档的改动都降为 readings 档；host 侧的改动完全不计价。
 
@@ -68,10 +68,10 @@ what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某
 另外：
 
 1. **先给每个改动定档，再承诺任何事。** 用 `compass run --check` 证明档位：它会列出每个缺的输入和每个变了的键字段。开关没有档位：检查它的基线。
-2. **"unpriced"要明说。** 跑起来不等于有答案。不计价设置上跑出"没变化"，不能报告成"这个设置不重要"。
+2. **"unpriced"要明说。** 跑起来不等于有答案。不计价设置上跑出"没变化"，不能报告成"这个设置不重要"。用户的真实部署能跑、而这里被拒绝或不计价的设置，按入口 skill 的[表](../compass/SKILL_zh.md#拒绝以及-compass-还不支持的特性)里它的类别先支持，不用别的设置代替。
 3. **一次只改一处。** 对照基线时，law、代码树、负载和 seed 都相同，每次都用全新的 server。交互作用单独跑一次。
 4. **开跑前先说预期方向**（来自参数目录）。结果和预期相反，就是要用逐请求拆分去解释的发现，不能丢掉。
-5. **注意代码树。** 只有 ROCm/ATOM main 才有的设置，在这里仿真不了。两棵树默认值不同的设置会改变 law 的键，例如 `ATOM_TOKEN_GRAPH_SIZES`。
+5. **注意代码树。** 只有 ROCm/ATOM main 才有的设置，要先对齐代码树（入口 skill 的[第 1 步](../compass/SKILL_zh.md#第-1-步和用户实际运行的对齐)）才能在这里仿真。两棵树默认值不同的设置会改变 law 的键，例如 `ATOM_TOKEN_GRAPH_SIZES`。
 
 ## 第 0 步：阅读
 
@@ -136,7 +136,7 @@ what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某
 
 - **先跑基线。** 仿真录制时的配置和负载，再和它的实测比较：
   `PYTHONPATH=$T python3 scripts/compass/one_real.py REAL SIM`
-  如果基线在要回答的指标上就对不上，先说清楚，再做任何 what-if。
+  按入口 skill 的[基准检查](../compass/SKILL_zh.md#先检查基准)做。如果基线在要回答的指标上就对不上，先找到原因，再做任何 what-if；只有用户能决定带着误差继续，这时每个差值旁边都要写明。
 - **除改动外一切相同**：law、代码树、负载、并发、时长、seed 都不变，每次都用全新的 server。
 - **seed。** 看尾延迟，或者做任何路由 what-if，都要跑成对的 seed（4 到 5 个），比较均值。只有同时满足以下条件才算有变化：
   - 每一对的方向一致；
@@ -162,7 +162,8 @@ what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某
 1. 每个指标列出基线、变体和 Δ，标明后端和它能说什么。
 2. 把每个 Δ 和第 2 步的预期方向对比。
 3. 做归因：
-   - 两次运行都跑 `python -m compass.engines.atom.report.split OUT`，得到每个请求的 queue、prefill、kv_transfer、decode；
+   - 两次运行都跑 `python -m compass.engines.atom.report.split OUT`，得到每个请求的 queue、prefill、kv_transfer、decode；P/D 运行再跑
+     `python -m compass.tools.report.bottleneck OUT`，它把这些合成一个会话的一轮；
    - 路由改动按 `reference/router.md` 的"How to attribute a routing change"：总命中、HBM 与 Store 的命中拆分、排队、各 rank 的均衡。
 4. 读每次运行的信任表（`summary.json`、`report.html`）：
    - 覆盖报告；
@@ -186,10 +187,10 @@ what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某
 
 | 情况 | 怎么做 |
 |---|---|
-| "我的部署里哪些设置重要？" | 按用户的模型和部署形态读目录的 Summary 表。先列有实测效果的设置，再列 free 的，最后列只能靠校准的，每个都标档位。先提议对 free 的做 what-if |
+| "我的部署里哪些设置重要？" | 按用户的模型和部署形态读目录的 Summary 表。先列有实测效果的设置，再列 free 的，最后列只能靠校准的，每个都标档位。先提议对 free 的做 what-if。P/D 部署已有仿真时，先看是什么限制了它：`python -m compass.tools.report.bottleneck OUT` 会给出每个部分，以及能检验它的开关（有的部分没有开关）。它没有判为 `ruled out` 的相邻 xPyD 只是候选：先仿真，再考虑真跑 |
 | `--check` 对一个用户没打算改的变量报 `stale (env.X)` | 某个键控变量和 law 的录制值不同，常见的是 `AITER_LOG_LEVEL`。改成录制时的值，否则这个改动就算 calibration |
 | 对 `--cudagraph-mode`（或其他 unpriced 设置）做 what-if，没有变化 | 正常：law 计的是录制时跑的 kernel。不在新值下校准，Compass 给不出答案 |
-| 用户要的设置当前 head 没有：`git grep` 只在 ROCm/ATOM main、某个分支或未合入的 PR 里找到它（`--engine-decode-rank`，未合入的 ROCm/ATOM#4174） | 当前 head 仿真不了，要说清楚。可以提议最接近的、能仿真的设置，并标明它是另一个设置 |
+| 用户要的设置当前 head 没有：`git grep` 只在 ROCm/ATOM main、某个分支或未合入的 PR 里找到它（`--engine-decode-rank`，未合入的 ROCm/ATOM#4174） | 当前 head 仿真不了，要说清楚。和有它的那棵树对齐（路线 5），或者先开发支持（[入口 skill](../compass/SKILL_zh.md#拒绝以及-compass-还不支持的特性)）。相近的设置不能代替它的答案 |
 | `reference/router.md` 标为未验证的 router 设置（`agentic`、`least_load`、`--dp-aware-pools`、session 相关参数、`--kv-events`、gRPC worker） | 开跑前说明：没有任何东西拒绝它，但当前 head 上还没有仿真用过它，或者它的路径仍走墙钟时间。结果按未验证报告 |
 | 只有一个 seed 的尾延迟（p90/p99）变了 | 不算结果。跑成对 seed、比较均值，并引用实测自身的区间 |
 | 变体更快，但拆分显示收益落在这个改动碰不到的阶段 | 检查两次运行是否只差这一个改动：全新 server、相同 seed、相同的负载片段。否则前缀缓存状态和预热会不同 |

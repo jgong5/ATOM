@@ -10,6 +10,7 @@ samples the fit adopts both columns and a run prices them.
 """
 
 import json
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
@@ -20,21 +21,26 @@ from torch import nn
 pytest.importorskip("triton")  # the decoder's tail gather is a Triton kernel
 
 import test_parity_device_window
+from test_backend_step_linear_fit import _timed_record
+from test_dp_step_max import decode, dp_group, runner
 from test_parity_device_window import _recorded
-from test_parity_record import _config, _drive
+from test_parity_record import _config, _drive, _prompt
 from test_parity_recurrence import _labelled, _law, record
 
+from atom.model_engine.scheduler import ScheduledBatch
 from atom.models.deepseek_v41 import decoder_graph
+from atom.models.deepseek_v41.bounded_replay import decoder_runs
 from atom.models.deepseek_v41.decoder_graph import DecoderGraph
 from atom.utils.forward_context import ForwardMode
 from atom.utils.region_graph import ReqGraph, TokenGraph
 from compass.cost.records import read
 from compass.cost.shape import BatchView, RequestShape
 from compass.engines.atom.features import GRAPHS, REGISTRY, stated
-from compass.engines.atom.parity import ENV, recorded_graphs
+from compass.engines.atom.parity import ENV, StepRecord, recorded_graphs
 from compass.engines.atom.runner.overrides import HostDeviceRecurrence
 from compass.engines.atom.runner.projection import batch_view, forward_mode
-from compass.pricing.step.step_labels import Sample, label
+from compass.pricing.step.step_labels import Sample, label, label_run
+from compass.pricing.step.step_linear import tail_peers
 from compass.pricing.step.step_linear_fit import fit_host
 from compass.tools.parity import recurrence
 
@@ -66,20 +72,22 @@ class _ReqGraph:
         return "replayed"
 
 
-def _decoder(monkeypatch, recorded):
-    """ATOM's `DecoderGraph`, its tail gather and eager decode stood in for."""
+def _decoder(monkeypatch, recorded, own=(True,)):
+    """ATOM's `DecoderGraph`, its tail gather and eager decode stood in for. A
+    DP group records each graph for a rank with a tail of its `own` and one
+    without."""
     monkeypatch.setattr(
         decoder_graph, "gather_rows", lambda rows, *t, dim, out=None: out or t
     )
     graph = DecoderGraph(SimpleNamespace(decoder_specs=(), parallel_config=None))
-    graph.graph = _ReqGraph({(n, True) for n in recorded})
+    graph.graph = _ReqGraph({(n, x) for n in recorded for x in own})
     graph._decode = lambda *args: "decoded"
     return graph
 
 
-def _run_decoder(decoder, mode):
+def _run_decoder(decoder, mode, own=True):
     """`DecoderGraph.run` on a replayed prefill's tail, which `lay_out_tail`
-    lays out for the step's `running_bs` requests."""
+    lays out for the step's `running_bs` requests, `own` some of this rank's."""
     forward = SimpleNamespace(
         tr_graph="replay" if mode.token_graph else None,
         context=SimpleNamespace(forward_mode=mode),
@@ -89,7 +97,7 @@ def _run_decoder(decoder, mode):
         ),
     )
     plan = SimpleNamespace(
-        tail=SimpleNamespace(running_tokens=1, requests=(object(),)),
+        tail=SimpleNamespace(running_tokens=1, requests=(object(),) * own),
         tail_rows=None,
         last=torch.zeros(mode.running_bs),
     )
@@ -194,6 +202,164 @@ def test_a_step_its_group_needs_eager_runs_body_and_tail_eagerly(
     }
     assert atom == {"eager_body": 1.0, "eager_tail": float(output)}
     assert V41.predict(batch_view(batch, mode, runner), _graphs()) == atom
+
+
+def _beside(monkeypatch, own, *peers, recorded=DECODER):
+    """Rank 0, a prefill of 192 tokens or a dummy, beside `peers`: `decide` on
+    the group's own gather, then `decoder_runs` and the decoder. Returns its
+    tail, its view and what ATOM launched."""
+    idle = ScheduledBatch(seqs={}, num_scheduled_tokens=[], total_tokens_num=0)
+    mine = idle if own == "dummy" else _prefill([192], own == "finishing")
+    size = 1 + len(peers)
+
+    def rank(r, batch):
+        run = runner(None, dp_size=size, dp_rank=r)
+        run.capture_sizes_np, run.enforce_eager = LADDER, False
+        mode = forward_mode(batch, run)
+        return mode, batch_view(batch, mode, run)
+
+    with dp_group(monkeypatch, size) as ranks:
+        group = enumerate((mine, *peers))
+        mode, view = ranks(*(partial(rank, *x) for x in group))[0]
+    runs = decoder_runs(SimpleNamespace(context=SimpleNamespace(forward_mode=mode)))
+    decoder = _decoder(monkeypatch, recorded, own=(True, False))
+    tail = runs and _run_decoder(decoder, mode, own == "finishing")
+    return (
+        tail,
+        view,
+        {
+            "eager_body": float(not mode.prefill_token_graph),
+            "eager_tail": float(tail == "decoded"),
+        },
+    )
+
+
+@pytest.mark.parametrize("decodes", [True, False])
+@pytest.mark.parametrize("own", ["finishing", "middle", "dummy"])
+def test_beside_a_decoding_rank_a_group_s_prefills_run_their_tails_eagerly(
+    monkeypatch, buckets, own, decodes
+):
+    """Rank 0 beside a middle chunk of 192 tokens and a third rank that decodes
+    or runs another."""
+    middle = _prefill([192], output=False)
+    peers = (middle, decode(40) if decodes else middle)
+    tail, view, atom = _beside(monkeypatch, own, *peers)
+    assert tail == ("decoded" if decodes else own == "finishing" and "replayed")
+    assert V41.predict(view, _graphs()) == atom
+
+
+@pytest.mark.parametrize("prompts, tail", [(9, "replayed"), (17, "decoded")])
+@pytest.mark.parametrize("own", ["finishing", "middle", "dummy"])
+def test_every_rank_s_tail_runs_at_the_requests_of_the_group(
+    monkeypatch, buckets, own, prompts, tail
+):
+    """Rank 0 beside a rank that finishes 9 prompts, which run at 16 requests,
+    the decoder's largest graph, or 17, which run at 32."""
+    graphs, peer = (1, 2, 4, 8, 16), _prefill([192] * prompts)
+    ran, view, atom = _beside(monkeypatch, own, peer, recorded=graphs)
+    assert ran == tail
+    assert V41.predict(view, _graphs(graphs)) == atom
+
+
+@pytest.mark.parametrize("decodes", [True, False])
+def test_a_record_with_a_prefill_beside_an_eager_peer_fits(tmp_path, decodes):
+    """Rank 0 prefills 192 tokens at every step, a middle chunk at each fourth,
+    and rank 2 runs a dummy at three of four. Rank 1 decodes at the even steps
+    or finishes 9 prompts there, which run at 16 requests, or 3, both past the
+    decoder's graphs: every tail launched eagerly. At the odd ones it prefills."""
+    prompt, token = ([(192, 192, False)], None, 0.02), ([(1, 900, True)], None, 0.01)
+    nine, three = (([(192, 192, False)] * n, None, 0.02) for n in (9, 3))
+    key = {"engine": {GRAPHS: _graphs((1, 2, 4, 8))}}
+    records = [tmp_path / f"dp{r}.jsonl" for r in range(3)]
+    for r, path in enumerate(records):
+        # Rank 1's record starts a step late: its middle chunks are not rank 0's.
+        steps = [prompt] * (12 + (r == 1))
+        if r == 1:
+            steps[1::4] = [token if decodes else three] * 3
+            steps[3::4] = [token if decodes else nine] * 3
+        _timed_record(path, steps, key=key)
+        lines = [json.loads(x) for x in path.open()][r == 1 :]
+        for i, line in enumerate(lines):
+            line.update(step=i, dp_rank=r, moe_rows=1)
+            line["launch"] = dict.fromkeys(V41.features, 0.0)
+            eager = i % 2 == 0 and not (decodes and r == 1)
+            line["launch"]["eager_tail"] = float(eager)
+            if r == 2 and i % 4 < 3:
+                line.update(is_dummy_run=True, batch=[], rows=[[1, 1, False]])
+            elif line["produces_output"] and not line["rows"][0][2]:
+                line["named"] = [[r, "digest", f"req-{r}-{i}"]]
+                bs = 16 if i % 4 else 3
+                if eager and not decodes and len(line["rows"]) < bs:
+                    line["target_bs"] = bs
+        path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+
+    samples = [s for held, _ in label_run(records) for s in held]
+    held = [h[0] for h in next(s for s in samples if s.rank == 2).dummy_host]
+    assert held == [i for i in range(12) if i % 4 < 3]
+    fit_host(samples)  # every step and dummy predicted as it launched
+    views = {s.step: s.view for s in label(records[0])[0]}
+    alone = [step for step, view in views.items() if view.group_decodes]
+    assert alone == (list(range(0, 12, 2)) if decodes else [])
+    # Rank 1's 3 rows, which state no `target_bs`, and 16 for its 9 rows; beside
+    # its decodes, rank 0's own.
+    tails = [views[i].group_tail_bs for i in (0, 2)]
+    assert tails == ([None, 1] if decodes else [3, 16])
+
+
+@pytest.mark.parametrize(
+    "mixed, blocks, length, tokens, tails",
+    [
+        (False, 17, 200, 8, [4, 1, 1]),
+        (True, 4096, 200, 8, [4, 8]),
+        # Preempted twice: its prompt finishes again beside decodes, then alone.
+        (True, 17, 60, 24, [4, 8, 8, 1]),
+    ],
+)
+def test_each_time_a_request_finishes_its_prompt_its_peer_runs_a_tail(
+    tmp_path, monkeypatch, mixed, blocks, length, tokens, tails
+):
+    """Rank 0 runs a middle chunk at every step. Rank 1 runs what ATOM's
+    scheduler builds of four short prompts and a long one, which few `blocks`
+    preempt after its final chunk so that it prefills to its end again; under
+    `mixed` its chunks run beside decodes, a middle one no tail. The record
+    not `mixed` is one made before a line stated `finishes_prompt`."""
+    drive = partial(_drive, tmp_path / "atom", monkeypatch)
+    batches = drive(
+        {1: range(5)},
+        lambda i: _prompt(i)[: 16 if i < 4 else length],
+        blocks=blocks,
+        delayer=not mixed,
+        max_tokens=tokens,
+        enable_mixed_prefill_decode=mixed,
+    )[1][0]
+    middle = drive({0: [5]})[0][0][0]
+    decoding = [b for b in batches if b.total_seqs_num > b.total_seqs_num_prefill > 0]
+    assert mixed == any(not b.final_prefill_requests() for b in decoding)
+
+    def rank(r, ran):
+        run, record = runner(None, dp_size=2, dp_rank=r), StepRecord(tmp_path, r)
+        run.capture_sizes_np, run.enforce_eager = np.array(DECODER), False
+        return [record.add(batch, run)[1] for batch in ran]
+
+    with dp_group(monkeypatch, 2) as ranks:
+        group = [middle] * len(batches), batches
+        ran = ranks(*(partial(rank, *x) for x in enumerate(group)))
+    records = [tmp_path / f"dp{r}.jsonl" for r in range(2)]
+    for path in records:
+        lines = path.read_text().splitlines()
+        _timed_record(path, [([(64, 64, False)], None, 0.02)] * len(batches))
+        timed = [json.loads(x) | json.loads(y) for x, y in zip(path.open(), lines)]
+        for line in timed:
+            if not mixed:
+                line.pop("finishes_prompt", None)
+        path.write_text("".join(json.dumps(x) + "\n" for x in timed))
+
+    def told(view):
+        return view.group_tail, view.group_tail_bs, tail_peers(view, 2)
+
+    labelled = [[told(s.view) for s in held] for held, _ in label_run(records)]
+    assert [bs for _, bs, _ in labelled[0] if bs] == tails
+    assert labelled == [[told(view) for view in views] for views in ran]
 
 
 def test_a_decode_and_a_model_that_does_not_replay_its_decoder_run_no_tail():

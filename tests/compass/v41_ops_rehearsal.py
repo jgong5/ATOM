@@ -309,6 +309,7 @@ def main(out, argv) -> None:
         argv = argv[:at] + argv[at + 2 :]
     else:
         driverless.install(tempfile.mkdtemp(), A0["arch"], A0)
+        driverless.card = {0: A0}.get  # `ops.graph` reads a card graph only on its card
 
     import torch
     from torch._subclasses.fake_tensor import FakeTensor, unset_fake_temporarily

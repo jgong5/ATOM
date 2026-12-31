@@ -927,6 +927,15 @@ the last layer. With the unfused layer 0, no two hash-routed layers are the same
 block: a prologue (Way 1) before a period-2 interleave (Way 2), in which a flat
 run-length scan finds nothing to group.
 
+### A DP group's step meets at its exchanges
+
+A rank's prices come in run order, so an op-level step states its target seconds cut
+at its DP group's exchanges, `StepCost.segments`: before the first exchange, the
+exchange's own price, up to the next, and so on past the last. A group that prefills
+then costs, on every rank, the sum over segments of the largest rank's seconds, as the
+lockstep Ruling on #5075 asks: the slowest rank changes between exchanges, so the
+slowest rank's own sum is short (`22` D183).
+
 ### Open issues
 
 - ~~Whether `resource_bound`'s `peak` should come from the device spec's derated compute or
@@ -1174,7 +1183,7 @@ leaf: `try_mrope_qk_fused` launches mrope's tiled kernel at B >= 128.
 
 Owner's [ruling on #1811](https://github.com/jgong5/ATOM/issues/1811), 2026-10-20, as
 [#1867](https://github.com/jgong5/ATOM/pull/1867) built it. An `op_graph` is keyed by its
-structure, its shape, the torch it was traced under, and the digest of the files its trace ran and read (`07` D41); a DP prefill's graph that holds G (D18) by the shape
+structure, its shape, the torch it was traced under, the digest of the files its trace ran and read, and the device properties it declared (`07` D41); a DP prefill's graph that holds G (D18) by the shape
 `prefill T=<T> B=<B> G=G`, ` W=<W>` before G where its LM head pads, its hints and guards in its graph member. The structure (`capture.forward.structure`) is the
 model's architecture, the device arch, the config.json digest, the engine config the
 step law is keyed by less its ladder and its compilation level

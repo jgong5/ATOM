@@ -311,11 +311,13 @@ def test_each_rank_asks_for_its_write_and_a_stage_tells_decode_after_the_last(
     leaves one notice a transfer, with its last write; decode runs a request once both
     are in, and prefill then frees its blocks. The fourth request prefill has aborted,
     which decode does not learn: it is served and told as the others."""
-    caplog.set_level(logging.INFO, connector.logger.name)
+    caplog.set_level(logging.DEBUG, connector.logger.name)
     law = None if late is None else tasks_at(late=late, slow_share=0)
     pd = asked(half, seq_factory, law, law)
     d = pd.d.kv_connector
-    assert d.has_pending_work() and d.owes_own_event() == bool(late and sum(late))
+    waits = bool(late and sum(late))
+    assert d.has_pending_work() and d.owes_own_event() == waits
+    assert (d.quiet_until(0.03) == 0.03) == waits  # an idle loop passes no poll then
     idled(pd, 0.032)
     pd.ys += queued(pd, pd.xs[2:3], seq_factory, 0.032)
     idled(pd, 0.035)
@@ -382,7 +384,8 @@ def test_each_rank_asks_for_its_write_and_a_stage_tells_decode_after_the_last(
 
 def test_a_stage_polls_on_for_a_request_its_listener_has_not_come_to(half, tasks_at):
     """Two transfers of no blocks, whose writes end as they start: between the first
-    one's last request and the second one's first nothing else is pending."""
+    one's last request and the second one's first nothing else is pending, and an
+    idle loop passes no poll."""
     law = tasks_at()
     d, _, p = (half(lp, law) for lp in ("engine-D", "engine-P-pp0", "engine-P-pp1"))
     for n, a in enumerate((0.03, 0.0301)):
@@ -391,7 +394,7 @@ def test_a_stage_polls_on_for_a_request_its_listener_has_not_come_to(half, tasks
     for t, pending in ((0.03 + 3.5 * RECEIPT_S, True), (0.03 + 7.5 * RECEIPT_S, False)):
         while p._rt.now < t:
             p._rt.next_event(t)
-        assert p.has_pending_work() is pending
+        assert (p.has_pending_work(), p.quiet_until(t) == t) == (pending, pending)
 
 
 # -- a stage on random requests --------------------------------------------------------
@@ -516,7 +519,7 @@ def test_each_write_is_taken_starts_and_ends_where_an_event_loop_has_it(
     writes end where they would have, and a notice leaves no later than that stop."""
     clean.setattr(connector, "SERIAL_WORKERS", {0})  # no two waits end together
     clean.setenv(WRITE_TASKS, tasks_at())
-    caplog.set_level(logging.INFO, connector.logger.name)
+    caplog.set_level(logging.DEBUG, connector.logger.name)
     lock = Contention.load(law_at(), 1, 2)
     table = single_engine_table(admission_s=1e-3, ipc_s=1e-3, stream_s=1e-3)
     waited, late = 0, 0
@@ -595,7 +598,7 @@ def test_each_write_pauses_a_launch_at_its_own_start(
     clock ran."""
     clean.setenv(WRITE_TASKS, tasks_at())
     clean.setattr(test_m31_contention, "Authority", Asks)
-    caplog.set_level(logging.INFO, connector.logger.name)
+    caplog.set_level(logging.DEBUG, connector.logger.name)
     lock, met, early = Contention.load(law_at(), 1, 2), 0, 0
     pre = [batch for batch in streak if batch.total_seqs_num_prefill]
     for seed in range(12):

@@ -34,8 +34,11 @@
 # a server has to start, aiperf has past DURATION_S, and each process to leave
 # once aiperf has, default 600) and OUT (default a new temporary directory), which gets each run's
 # directory, run1 and run2, and clock_scan.txt.
-# `vllm tp1` also takes LAWS, a directory of a step law and a host law, step_linear.json
-# and host.json of `python -m compass.engines.vllm.fit`, which then price each step.
+# `tp1` also takes LAWS, a directory of a step law and a host law, step_linear.json
+# and host.json of `python -m compass.engines.<engine>.fit`, which then price each step, and the
+# tokenizer by the term <engine>_laws.sh adds to host.json. The engine then serves the closed
+# loops of sglang_laws.py after aiperf, whose requests are in streams.jsonl, and those no
+# comparison grades in streams.jsonl.apart.
 # Prints MVP_RC=<rc> DIGESTS_EQUAL=<0/1> UNHOOKED_TIME_READS=<n> and exits
 # with <rc>: DIGESTS_EQUAL is 1 when both runs wrote the same step table, n is
 # clock_scan's count, `?` when the scan did not finish.
@@ -65,10 +68,10 @@ for side in "${sides[@]}"; do
     mvp_width "$engine" "$side"
     dps+=("$dp")
 done
-: "${MODEL:?MODEL names Qwen3-8B's directory}" "${TRACES:?TRACES names cc-traces-256k's traces.jsonl}"
+: "${MODEL:?MODEL names the directory of Qwen3-8B}" "${TRACES:?TRACES names traces.jsonl of cc-traces-256k}"
 out=${OUT:-$(mktemp -d)}
 mkdir -p "$out"
-[ -z "${LAWS:-}" ] || [ "$engine $config" = "vllm tp1" ] || { echo "mvp: LAWS are of vllm tp1, not of $engine $config" >&2; exit 2; }
+[ -z "${LAWS:-}" ] || [ "$config" = tp1 ] || { echo "mvp: LAWS are of tp1, not of $config" >&2; exit 2; }
 name=${MVP_CONTAINER:-compass_mvp_$engine}
 if [ "$config" = pd ]; then
     : "${ATOMESH:?ATOMESH names an atomesh executable on this host}"
@@ -166,10 +169,12 @@ if image:
     # refuses them for a run at others. This image is the run's own, so its stack is.
     work = os.path.dirname(out)
     step, host = (json.load(open(f"{work}/laws/{n}.json")) for n in ("step_linear", "host"))
-    for key in (step["vllm_key"], host["key"]):
+    if "tokenizer" not in host:
+        sys.exit(f"mvp: host.json has no tokenizer term, run {engine}_laws.sh tokenizer after fit")
+    for key in (step[f"{engine}_key"], host["key"]):
         key |= {f: platform[f] for f in ("software_stack", "torch")}
     del spec["step_roofline"]
-    spec |= {"step_linear": step, "host": host, "vllm_image": image}
+    spec |= {"step_linear": step, "host": host, f"{engine}_image": image}
 if len(dps) == 2:
     # The hops are stated, not measured.
     spec |= {
@@ -203,13 +208,16 @@ if (($# == 2)); then
     for config; do mvp_width "$engine" "$config" && pairs=$((pairs * dp)); done
     [ "$engine" != vllm ] || kv=("tcp://127.0.0.1:$(compass_held_port $pairs)")
 fi
-# The run is one client run: its end is the run's finish, where the step table
-# is written and every process leaves.
+loops=0
+[ ! -d "$work/laws" ] || loops=1
+# aiperf is one client run and the loops another: the end of the last is the run's
+# finish, where the step table is written and every process leaves.
 python3 -c 'import json, sys
 run = json.load(open(sys.argv[1]))
-run |= {"out_dir": sys.argv[2], "clock_endpoint": sys.argv[3], "client_runs": 1}
-run |= zip(["kv_read_done_address"], sys.argv[4:])
-json.dump(run, open(sys.argv[2] + "/run.json", "w"))' "$work/run.json" "$dir" "$ATOM_COMPASS_CLOCK_ENDPOINT" "${kv[@]}"
+run |= {"out_dir": sys.argv[2], "clock_endpoint": sys.argv[3], "client_runs": int(sys.argv[4])}
+run |= zip(["kv_read_done_address"], sys.argv[5:])
+json.dump(run, open(sys.argv[2] + "/run.json", "w"))' "$work/run.json" "$dir" "$ATOM_COMPASS_CLOCK_ENDPOINT" \
+    "$((1 + loops))" "${kv[@]}"
 declare -A pid
 python3 -m compass.tools.authority --compass-run "$ATOM_COMPASS_RUN" \
     --compass-clock-endpoint "$ATOM_COMPASS_CLOCK_ENDPOINT" >authority.log 2>&1 &
@@ -253,6 +261,9 @@ ended=$(grep -o 'Phase profiling .* complete | completed=[0-9,]*, cancelled=[0-9
 if [[ $ended != *', cancelled=0' ]]; then
     echo "mvp: aiperf's load ended with ${ended:-no count of its requests}, see $dir/aiperf.log" >&2
     rc=$((rc ? rc : 1))
+fi
+if ((loops && rc == 0)); then
+    mvp_loops "$work/model" "$port" 1 streams.jsonl >loops.log 2>&1 || { rc=$?; echo "mvp: the loops exited $rc, see $dir/loops.log" >&2; }
 fi
 # The router serves until this script stops it.
 if (($# == 2)) && ! kill -0 "${pid[router]}" >>kill.log 2>&1; then

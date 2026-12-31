@@ -27,6 +27,7 @@ from types import SimpleNamespace
 import pytest
 import test_pp_stage_laws
 from test_host_device_recurrence import streak  # noqa: F401
+from test_kv_note_projection import reprojected
 from test_m31_kv_serve import (
     BASE,
     ENVS,
@@ -56,6 +57,7 @@ from compass.engines.atom.kv.transfer import (
     CALL_NIC_PS,
     CallLaw,
     PSLaw,
+    Wire,
     first_done,
 )
 from compass.engines.atom.runner.overrides import LAUNCH_POOL, HostDeviceRecurrence
@@ -291,7 +293,7 @@ def test_each_write_ends_where_an_event_loop_ends_it(clean, law_at, caplog, late
     their writes end where they would have."""
     clean.setenv(connector.HOST_LAUNCH_POOL, "1")  # the stage keeps its writes' spans
     clean.setattr(connector, "SERIAL_WORKERS", {0})  # no two waits end together
-    caplog.set_level(logging.INFO, connector.logger.name)
+    caplog.set_level(logging.DEBUG, connector.logger.name)
     law, waits = Contention.load(law_at(), 1, 2), 0
     # At 15 and 24 a write's tail is all B, and its end less B rounds to before its
     # last call's end.
@@ -428,7 +430,7 @@ def test_every_stop_and_launch_reads_the_writes_and_launches_as_decided(
     forward's call, run again from its log line on the writes the stage decided in
     the end, takes the seconds the clock ran."""
     law = Contention.load(law_at(scatter=scatter), 1, 2)
-    caplog.set_level(logging.INFO, connector.logger.name)
+    caplog.set_level(logging.DEBUG, connector.logger.name)
     pre = [b for b in streak if b.total_seqs_num_prefill]
     cls, asked, met, early = connector.SimulatedKVConnectorScheduler, 0, 0, 0
     next_stop = cls._next_stop
@@ -498,6 +500,67 @@ def test_every_stop_and_launch_reads_the_writes_and_launches_as_decided(
             met += m > 0
         assert len(writes) == 96 and len(lines("compass: launch run")) == 12
     assert asked > 10000 and met > 200 and early > 200
+
+
+def test_every_note_beside_a_launch_tells_the_reprojected_calls(
+    clean, law_at, streak  # noqa: F811
+):
+    """A note at each stop of the clock, once more there after the launch began, moved
+    or ended, and at each forward's price before and after its launch ran: none kept
+    is one projected with the launch as it was."""
+    law = Contention.load(law_at(), 1, 2)
+    pre = [b for b in streak if b.total_seqs_num_prefill]
+    cls, made, told = connector.SimulatedKVConnectorScheduler, 0, 0
+    next_stop, at_stop, project = cls._next_stop, cls._at_stop, connector.project_ps
+    pauses, relaunch = cls.launch_pauses, _Runner.compass_relaunch
+
+    def counted(*args, **kw):
+        nonlocal made
+        made += 1
+        return project(*args, **kw)
+
+    def note(st):
+        nonlocal told
+        want = reprojected(st, st._rt.now)
+        assert connector.pd_note(st._rt.now)[1] == want
+        told += any(job.done is None for job, *_ in st._jobs)
+
+    def next_noted(self):
+        at = next_stop(self)
+        note(self)
+        return at
+
+    def stop_noted(self, now):
+        at_stop(self, now)
+        note(self)
+
+    def pauses_noted(self, t):  # the first a launch that began asks of its stage
+        note(self)
+        return pauses(self, t)
+
+    def relaunch_noted(self, *args):  # the first of the engine's after it ended
+        note(st)
+        return relaunch(self, *args)
+
+    clean.setattr(connector, "project_ps", counted)
+    clean.setattr(cls, "_next_stop", next_noted)
+    clean.setattr(cls, "_at_stop", stop_noted)
+    clean.setattr(cls, "launch_pauses", pauses_noted)
+    clean.setattr(_Runner, "compass_relaunch", relaunch_noted)
+    for seed in range(12):
+        rng = random.Random(seed)
+        arrivals = {rng.uniform(0, 0.8): 12 * CHUNK for _ in range(24)}
+        st, rt, forward = launching(clean, law, arrivals)
+        st._nic.done, st._nic.done_new = Wire(), []
+        told_now = functools.partial(lambda st, reply: note(st), st)
+        stage_stream.PRICE_HOOKS[1:1] = [told_now]
+        stage_stream.PRICE_HOOKS.append(told_now)
+        for _ in range(8):
+            host = rt.now
+            rt.advance_to(host + rng.uniform(0, 0.02))
+            forward(called(rng.choice(pre), compass_pp_host=(host, rt.now)))
+        rt.advance_to(rt.now + 1.0)
+    assert 500 < made < told
 
 
 def test_a_launch_s_line_tells_of_a_pause_that_it_ran_on_through(

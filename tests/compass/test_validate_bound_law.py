@@ -173,6 +173,7 @@ GROUP = (
     "group_needs_eager",
     "group_tail",
     "group_prefills",
+    "group_decodes",
     "prefill_duty",
 )
 
@@ -206,6 +207,18 @@ def test_a_dp_step_states_the_group_fields_a_fit_s_sample_of_it_does(tmp_path):
     one = dp_record(tmp_path / "one", ranks=1)
     for _, v, _ in bound.steps(one):
         assert group(v) | {"group_needs_eager": False} == group(BatchView(v.requests))
+
+
+def test_a_dp_prefill_beside_a_decoding_rank_states_that_it_does(tmp_path, monkeypatch):
+    idle, prompt, token = None, [[300, 300, False]], [[1, 301, True]]
+    steps = [(0.0, 0.1, prompt, token), (0.2, 0.3, prompt, prompt)]
+    steps += [(0.4, 0.5, token, token), (0.6, 0.7, prompt, idle)]
+    steps += [(0.8, 0.9, prompt, prompt + token)]  # its decode row beside a prefill
+    monkeypatch.setattr(f"{__name__}.DP_STEPS", steps)
+
+    views = {n.split()[-1]: v for n, v, _ in bound.steps(dp_record(tmp_path))}
+
+    assert [at for at, v in views.items() if v.group_decodes] == ["0"]
 
 
 def dp_law(columns):
@@ -262,7 +275,8 @@ def keyed_record(path, lines=LINES, atom=ATOM, **more):
     """`record`, with the key a recording runner writes beside its steps,
     its graph sets among the engine config's fields."""
     rec = record(path, lines, **more)
-    engine = ENGINE | {GRAPHS: {"architecture": "AnyForCausalLM"}}
+    graphs = {"architecture": "AnyForCausalLM", "token": {"prefill": [], "decode": []}}
+    engine = ENGINE | {GRAPHS: graphs}
     key = {"host_cpu": "a cpu", "atom": atom, "model": MODEL, "engine": engine}
     (rec / "steps" / "dp0.key.json").write_text(json.dumps(key))
     return str(rec)

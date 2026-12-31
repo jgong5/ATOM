@@ -294,7 +294,7 @@ def test_an_early_source_aborted_before_its_write_request_fails_decode_s_read(
     [(_, _, arrival)] = [e for e in pd.rt_p.send_log if e[0] == DONE]
     _at(pd.rt_d, arrival, **{DONE: [(0, arrival)]})
     pd.d._update_from_kv_xfer_finished(KVConnectorOutput())
-    assert tid not in pd.d.kv_connector._listening
+    assert not pd.d.kv_connector._listening
     assert y.id in pd.d.kv_connector._failed
 
 

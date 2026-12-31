@@ -1697,6 +1697,14 @@ async fn cli_http_mode_keeps_inference_routes_without_ext_proc() {
 }
 
 async fn verify_cli_mode(ext_proc: bool) {
+    // Held but never listening: atomesh binds beside these, and nothing else is
+    // given either port once atomesh has left it.
+    let [http, grpc] = [(); 2].map(|()| {
+        let holder = tokio::net::TcpSocket::new_v4().unwrap();
+        holder.set_reuseaddr(true).unwrap();
+        holder.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        holder
+    });
     let logs = tempfile::NamedTempFile::new().unwrap();
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_atomesh"));
     command.env("RUST_LOG", "info");
@@ -1705,7 +1713,7 @@ async fn verify_cli_mode(ext_proc: bool) {
         "--host",
         "127.0.0.1",
         "--port",
-        "0",
+        &http.local_addr().unwrap().port().to_string(),
         "--policy",
         "round_robin",
         "--prometheus-port",
@@ -1714,7 +1722,7 @@ async fn verify_cli_mode(ext_proc: bool) {
         "info",
         "--json-log",
         "--ext-proc-listen",
-        "127.0.0.1:0",
+        &grpc.local_addr().unwrap().to_string(),
         "--ext-proc-drain-timeout-secs",
         "1",
         "--shutdown-grace-period-secs",

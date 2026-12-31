@@ -118,6 +118,8 @@ def test_the_dsa_layer_is_sparse_mla_over_the_top_k_with_a_k_pool_indexer(built)
     assert layer[".kv_b_proj"] == ("mla_up", (16, 256, 256, 512), "bf16")
     sparse = {m.name: m.sparse for m in built["modules"] if m.kind.startswith("mla")}
     assert sparse[f"{DSA}.mla_attn"] == sparse[f"{DSA}.kv_b_proj"] == (2048,)
+    up = next(m for m in built["modules"] if m.name == f"{DSA}.kv_b_proj")
+    assert (up.rope, up.zero_rope) == (64, True)
     # 32 index heads of 128, a pooled key a 4 tokens, scoring past the top
     # 2048; the query rotated and written in fp8; the key norm a pass over
     # the index head.
@@ -152,8 +154,8 @@ def _sparse_attention(rows) -> Work:
 def _kpool(rows) -> Work:
     """The k-pool indexer over `rows`, by hand: 32 heads of 128 score each
     query against the pooled keys before it, a key a 4 tokens, at fp8; each
-    token's fp8 query and bf16 key and gate read, each request's pooled keys
-    read and the pools the step completes written, at fp8."""
+    token's fp8 query and bf16 key and gate read, and each request's pooled keys
+    read, or written where the step completes them, at fp8."""
     scored = sum(
         x // 4
         for r in rows
@@ -161,10 +163,7 @@ def _kpool(rows) -> Work:
     )
     q = sum(r.query_tokens for r in rows)
     pools = sum(r.context_tokens // 4 for r in rows)
-    made = sum(
-        r.context_tokens // 4 - (r.context_tokens - r.query_tokens) // 4 for r in rows
-    )
-    moved = pools * 128 + q * (32 * 128 + 2 * 128 * 2) + made * 128
+    moved = pools * 128 + q * (32 * 128 + 2 * 128 * 2)
     return Work({"fp8": 2 * 32 * 128 * scored}, moved)
 
 

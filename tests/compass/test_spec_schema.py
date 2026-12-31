@@ -773,7 +773,7 @@ def test_no_derate_is_declared_by_hand():
     assert not [f for f in FIELDS if f.kind is Kind.DERATE]
     derated = {f.path for f in SCHEMA if f.kind is Kind.DERATE}
     assert derated == {f.derate for f in SCHEMA if f.peak}
-    assert len(derated) == 6
+    assert len(derated) == 7
 
 
 @pytest.mark.parametrize("block", ["memory", "compute"])

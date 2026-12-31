@@ -469,6 +469,31 @@ def keep_switch_interval():
     sys.setswitchinterval(interval)
 
 
+#: The modules whose `yield_gil` a simulated engine makes a no-op; the second
+#: imports the first's by name.
+_GIL_YIELDS = ("atom.model_engine.engine_core", "atom.model_engine.pp_engine_core")
+
+
+@pytest.fixture(autouse=True)
+def keep_gil_yields():
+    """Undo the no-op a simulated engine LP makes of ATOM's `yield_gil`.
+
+    An engine LP started in-process under a run file (`run.engine`) makes
+    `yield_gil` a no-op in `engine_core` and `pp_engine_core` for the rest of
+    the process, as a real run needs; a later test that runs ATOM's busy loop
+    would then not yield. Both go back to what `engine_core` held before the
+    test. Nothing is imported here, so a process whose first import of
+    `engine_core` is a simulated engine's has no ATOM function to put back.
+    """
+    module = sys.modules.get(_GIL_YIELDS[0])
+    own = None if module is None else vars(module).get("yield_gil")
+    yield
+    if own is not None:
+        for name in _GIL_YIELDS:
+            if (module := sys.modules.get(name)) is not None:
+                module.yield_gil = own
+
+
 _SHIM_SWAPPED = ("Context", "Poller", "Socket")
 
 

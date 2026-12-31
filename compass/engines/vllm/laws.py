@@ -2,8 +2,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """vLLM's step law and host law: the key a recorded serve and a run that prices
-by its laws are matched by, and how a step's device and host seconds add up. It
-imports vLLM only through `memory.environment`."""
+by its laws are matched by. It imports vLLM only through `memory`."""
 
 import json
 import os
@@ -13,11 +12,16 @@ from compass.cost.artifacts import Kind, keyed_platform
 from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.records import _file_digest
 from compass.engines.vllm import memory
+from compass.pricing.step.serve_laws import (  # noqa: F401  # read as this module's
+    KINDS,
+    LOOP,
+    SEGMENTS,
+    charge,
+    launch,
+    seconds,
+    step_kind,
+)
 
-#: The kinds of step the host law prices, each by its own coefficients.
-KINDS = ("decode", "prefill")
-#: A step's host time before its launch, over it and after its end (`charge`).
-SEGMENTS = ("E", "W_launch", "W_post")
 #: The variable that holds, as JSON, what ``vllm serve`` was asked and a worker's
 #: config does not tell (`asked`); `plugin._serve` sets it.
 ASKED = "COMPASS_VLLM_ASKED"
@@ -123,11 +127,6 @@ def asked() -> dict:
     return json.loads(os.environ[ASKED])
 
 
-def step_kind(tokens: list[int]) -> str:
-    """The one of `KINDS` a step of requests of `tokens` tokens each is."""
-    return "prefill" if max(tokens) > 1 else "decode"
-
-
 def key(kind: Kind, vllm_config, platform: dict, widths, image: str, model) -> dict:
     """The key of the law `kind`, ``STEP_LINEAR_LAW`` or ``HOST_LAWS``, of the
     built `model` under `vllm_config`, at `widths` on `platform` in the image of
@@ -175,21 +174,3 @@ def key(kind: Kind, vllm_config, platform: dict, widths, image: str, model) -> d
             "disable_log_stats": asked()["disable_log_stats"],
         }
     return json.loads(json.dumps(stated, sort_keys=True, default=str))
-
-
-def launch(now: float, E: float, launch_end_before: float) -> float:
-    """When a step scheduled at `now` launches, which is when its KV reads start:
-    the host launches one step at a time."""
-    return max(now + E, launch_end_before)
-
-
-def charge(
-    read_end: float, W_launch: float, D: float, W_post: float, end_before: float
-) -> tuple[float, float, float]:
-    """A step's launch end, its end and when its output is handed over. Its KV
-    reads end at `read_end`, its launch where it reads none; the device runs it
-    for `D` once the step before ended, at `end_before`, and it cannot end before
-    its last kernel is launched."""
-    launch_end = read_end + W_launch
-    end = max(max(read_end, end_before) + D, launch_end)
-    return launch_end, end, end + W_post

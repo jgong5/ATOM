@@ -10,11 +10,14 @@ once memory-bound and once compute-bound. MiniMax-M3's config at TP4 under
 its DSpark draft of 7 builds on the meta device with the draft, every module
 classified; a verify step prices the draft's block apart and its KV pass over
 the target's rows in the target's time; a P/D producer keeps that pass alone,
-and a pipeline stage but the last builds no drafter. The build owns its
+and a pipeline stage but the last builds no drafter. An MXFP8 draft's KV pass
+is one GEMM and one cache write over its layers. A GQA draft's attention
+multiplies in fp8 where ATOM casts Q to an fp8 pool. The build owns its
 process because the driverless declarations are process-global.
 """
 
 import collections
+import dataclasses
 import json
 import os
 import pathlib
@@ -23,8 +26,10 @@ import sys
 
 import pytest
 from test_backend_step_roofline_v4 import BOUND, _module, view
+from test_run_modules_refused_modes import MXFP8
 
-from compass.cost.work import Work, allgather, gemm
+from compass.cost.spec import MachineSpec
+from compass.cost.work import Work, allgather, elementwise, gemm
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.roofline.step_roofline import (
     CONTEXT,
@@ -76,6 +81,8 @@ M3 = {
 #: vocabulary of 32; and its KV pass's projection of the target's rows.
 WHOLE = Module("draft.attn", "block_attention", (4, 8, 0, 2), "fp8", draft=3)
 WINDOW = Module("draft.attn", "block_attention", (4, 8, 5, 2), "fp8", draft=3)
+#: The same read where ATOM casts Q to the pool's fp8.
+CAST = dataclasses.replace(WHOLE, act="fp8")
 DRAFTER = [
     Module("draft.head", "lm_head", (16, 8), ranks=2, draft=3),
     Module("draft.markov", "markov", (32, 4, 3), draft=3),
@@ -92,15 +99,15 @@ def _sides(modules, step, spec):
     ]
 
 
-def _attention(contexts, window):
+def _attention(contexts, window, fmt):
     """The block attention by hand, one block of 3 for each context: 4 heads
-    score each key at 8 and sum values at 8, in bf16 over the fp8 cache; Q
+    score each key at 8 and sum values at 8, in `fmt` over the fp8 cache; Q
     read and O written in bf16, and K and V of each attended key, the block's
     3 and the context's, read once at each of 2 KV heads in fp8."""
     held = [min(c, window) if window else c for c in contexts]
     keys = sum(3 * (h + 3) for h in held)
     q = 3 * len(contexts)
-    return Work({"bf16": 4 * 4 * 8 * keys}, q * 2 * 4 * 8 * 2 + (sum(held) + q) * 32)
+    return Work({fmt: 4 * 4 * 8 * keys}, q * 2 * 4 * 8 * 2 + (sum(held) + q) * 32)
 
 
 @BOUND
@@ -108,7 +115,11 @@ def test_a_decode_drafts_a_block_at_each_kv_head_on_the_targets_head(spec):
     # Two decode rows of 2, at contexts 3 and 9: the target and the KV pass on
     # their 4 tokens, a block of 3 for each row, every row of it sampling.
     step = view((2, 3, True), (2, 9, True))
-    for attention, window in (WHOLE, 0), (WINDOW, 5):
+    for attention, window, fmt in (
+        (WHOLE, 0, "bf16"),
+        (WINDOW, 5, "bf16"),
+        (CAST, 0, "fp8"),
+    ):
         target, draft = _sides([TARGET, attention, *DRAFTER], step, spec)
 
         assert target == pytest.approx(
@@ -124,7 +135,7 @@ def test_a_decode_drafts_a_block_at_each_kv_head_on_the_targets_head(spec):
         assert draft == pytest.approx(
             {
                 "draft roofline.block_attention": _module(
-                    _attention([3, 9], window), spec
+                    _attention([3, 9], window, fmt), spec
                 ),
                 "draft roofline.lm_head": _module(head, spec),
                 "draft roofline.markov": _module(position + position + position, spec),
@@ -220,14 +231,49 @@ print(json.dumps({"kept": kept, "modules": listed(built), "priced": priced,
 """
 
 
-@pytest.fixture(scope="module")
-def built(tmp_path_factory):
-    root = tmp_path_factory.mktemp("m31_dspark")
-    for name, config in ("model", M3), ("draft", DRAFT):
+#: The Kimi-K3 GQA DSpark draft RadixArk publishes, cut to one layer.
+GQA = {
+    "architectures": ["DSparkDraftModel"],
+    "model_type": "qwen3",
+    "dflash_config": {"mask_token_id": 163824, "target_layer_ids": [0, 1]},
+    "head_dim": 64,
+    "hidden_size": 7168,
+    "intermediate_size": 14336,
+    "num_attention_heads": 64,
+    "num_hidden_layers": 1,
+    "num_key_value_heads": 16,
+    "markov_rank": 256,
+    "markov_head_type": "vanilla",
+    "vocab_size": 163840,
+    "max_position_embeddings": 1048576,
+    "rms_norm_eps": 1e-5,
+    "torch_dtype": "bfloat16",
+}
+#: Its block attention's products' format, then with the sliding-window read of
+#: Kimi-K3.1's draft in its read's place.
+READS = """
+import json, sys
+root, gfx = sys.argv[1:]
+from compass.engines.atom.run.modules import _build, drafter, walk
+args = ["--kv_cache_dtype", "fp8", "--method", "dspark", "--draft-model",
+        root + "/draft", "--num-speculative-tokens", "7"]
+config, tree = _build(root + "/model", 4, args, gfx, root)
+draft = drafter(config)
+def acts():
+    return [m.act for m in walk(tree, draft) if m.kind == "block_attention"]
+found = acts()
+from atom.model_ops.attentions.dspark_block_attn import DSparkGQAWindowBlockAttention
+draft.layers[0].self_attn.block_attn = object.__new__(DSparkGQAWindowBlockAttention)
+print(json.dumps(found + acts()))
+"""
+
+
+def _built(root, build, draft, *argv):
+    for name, config in ("model", M3), ("draft", draft):
         (root / name).mkdir()
         (root / name / "config.json").write_text(json.dumps(config))
     done = subprocess.run(
-        [sys.executable, "-c", BUILD, str(root), str(MI355X)],
+        [sys.executable, "-c", build, str(root), *argv],
         capture_output=True,
         text=True,
         check=False,
@@ -239,11 +285,57 @@ def built(tmp_path_factory):
     return json.loads(done.stdout.splitlines()[-1])
 
 
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    root = tmp_path_factory.mktemp("m31_dspark")
+    return _built(root, BUILD, DRAFT, str(MI355X))
+
+
+@pytest.mark.parametrize("gfx, act", [("gfx950", "fp8"), ("gfx942", "bf16")])
+def test_a_gqa_draft_multiplies_in_fp8_where_atom_casts_q_to_its_pool(
+    gfx, act, tmp_path
+):
+    # The sliding-window read never casts Q.
+    assert _built(tmp_path, READS, GQA, gfx) == [act, "bf16"]
+
+
+@pytest.mark.parametrize("gfx", ["gfx950", "gfx942", "gfx1250"])
+def test_the_m3_draft_multiplies_in_fp8_over_an_fp8_cache_on_every_arch(gfx, tmp_path):
+    script = READS.split("from atom.model_ops")[0] + "print(json.dumps(found))"
+    assert _built(tmp_path, script, DRAFT, gfx) == ["fp8", "fp8"]
+
+
 def _counted(modules):
     return collections.Counter(
         (draft, kind, tuple(dims), fmt, ranks)
         for _, draft, kind, dims, fmt, ranks in modules
     )
+
+
+def test_an_mxfp8_m31_draft_writes_every_layers_k_and_v_in_one_launch(tmp_path):
+    fp8 = {**DRAFT, "quantization_config": MXFP8}
+    built = _built(tmp_path, BUILD, fp8, str(MI355X))
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    context = {k: n for k, n in _counted(built["modules"]).items() if k[0] == CONTEXT}
+
+    # Past `fc` and its norm, which writes the fp8 the next reads, one GEMM over
+    # two layers' K and V rows, 256 a layer, and one launch that norms each
+    # K, rotates and writes them.
+    assert context == {
+        (CONTEXT, "gemm", (1536, 12288), "bf16", 1): 1,
+        (CONTEXT, "norm", (6144, 6144), "bf16", 1): 1,
+        (CONTEXT, "gemm", (512, 6144), "fp8", 1): 1,
+        (CONTEXT, "rotary", (2 * (64 + 128),), "bf16", 1): 1,
+    }
+    target, _ = built["priced"]["prefill"]
+    kv = gemm(4096, 512, 6144, a="fp8", b="fp8")
+    write = Work({}, elementwise(4096 * 384).bytes + 4096 * 512 * 3)
+    assert target["draft_kv roofline.gemm"] == pytest.approx(
+        _module(gemm(4096, 1536, 12288), spec) + _module(kv, spec)
+    )
+    assert target["draft_kv roofline.rotary"] == pytest.approx(_module(write, spec))
+    # The block still runs each layer's whole projection, in fp8.
+    assert _counted(built["modules"])[7, "gemm", (2304, 6144), "fp8", 1] == 2
 
 
 def test_the_m31_dspark_draft_at_tp4_classifies_every_module(built):
@@ -255,19 +347,19 @@ def test_the_m31_dspark_draft_at_tp4_classifies_every_module(built):
     assert not [m for m in built["modules"] if m[2] == "unclassified"]
     # The pass over the target's rows: fc over the two joined taps and its
     # norm, then each layer's QKV projection (16 heads and one KV head of 128
-    # a rank), K norm and rotation. fc is column-parallel since upstream PR
+    # a rank), and one launch of its K norm and rotation. fc is column-parallel since upstream PR
     # 4300: a rank computes 6144 / 4 of its output columns, which
     # `context_fc_out` all-gathers outside any module.
     assert context == {
         (CONTEXT, "gemm", (1536, 12288), "bf16", 1): 1,
         (CONTEXT, "norm", (6144,), "bf16", 1): 1,
         (CONTEXT, "gemm", (2304, 6144), "bf16", 1): 2,
-        (CONTEXT, "norm", (128,), "bf16", 1): 2,
-        (CONTEXT, "rotary", (64,), "bf16", 1): 2,
+        (CONTEXT, "rotary", (64 + 128,), "bf16", 1): 2,
     }
     # The block of 7: each layer's attention over the whole context at its
     # one KV head, its QKV, output and MLP linears, the output and down
-    # projections all-reduced over TP4, its norms, rotation and SwiGLU; the
+    # projections all-reduced over TP4, its two input norms, the one launch of
+    # its Q and K norms and rotation, and SwiGLU; the
     # final norm; the target's embedding and LM head, a quarter of the
     # vocabulary a rank; the sampler over all of it; the confidence head.
     assert draft[7, "block_attention", (16, 128, 0, 1), "fp8", 1] == 2
@@ -277,13 +369,12 @@ def test_the_m31_dspark_draft_at_tp4_classifies_every_module(built):
     assert draft[7, "gemm", (6144, 768), "bf16", 4] == 2
     assert draft[7, "act", (768,), "bf16", 1] == 2
     assert draft[7, "norm", (6144,), "bf16", 1] == 5
-    assert draft[7, "norm", (128,), "bf16", 1] == 4
-    assert draft[7, "rotary", (64,), "bf16", 1] == 2
+    assert draft[7, "rotary", (64 + 2 * 128,), "bf16", 1] == 2
     assert draft[7, "embedding", (6144,), "bf16", 4] == 1
     assert draft[7, "lm_head", (50016, 6144), "bf16", 4] == 1
     assert draft[7, "markov", (200064, 256, 7), "bf16", 1] == 1
     assert draft[7, "gemm", (1, 6400), "bf16", 1] == 1
-    assert sum(draft.values()) == 27
+    assert sum(draft.values()) == 23
 
 
 def test_a_verify_step_prices_the_block_apart_and_the_kv_pass_in_the_targets_time(
@@ -317,6 +408,20 @@ def test_a_verify_step_prices_the_block_apart_and_the_kv_pass_in_the_targets_tim
         "draft roofline.rotary",
     }
     assert target["middle"] < target["prefill"]
+
+
+def test_the_m3_drafts_rotary_embedding_writes_k_and_v_on_both_passes(built):
+    # Each layer norms, rotates 64 dims and writes K and V of 128 at the rank's
+    # one KV head, read in bf16 and stored in fp8, in one launch: the target's 8
+    # rows, their K normed alone, then the block's 7.
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    target, draft = built["priced"]["verify-1"]
+    for terms, name, rows, normed in (target, "draft_kv", 8, 1), (draft, "draft", 7, 2):
+        write = Work({}, rows * ((64 + normed * 128) * 4 + 2 * 128 * 3))
+        assert terms[f"{name} roofline.rotary"] == pytest.approx(
+            2 * _module(write, spec)
+        )
+        assert f"{name} roofline.kv_write" not in terms
 
 
 @BOUND
