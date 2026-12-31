@@ -228,6 +228,7 @@ device:
     capacity_bytes:            288.0e9
     bandwidth_bytes_per_s:     8.0e12
   compute:
+    fp32_flops:                1.573e14  # optional
     bf16_flops:                2.5e15
     fp8_flops:                 5.0e15
     fp4_flops:                 10.0e15  # optional: absent where there is no FP4 matrix core
@@ -246,6 +247,7 @@ device:
       - [4294967296,  6.4e12]
   compute:
     attainable_flops:          # the best large-GEMM rate, one per format
+      fp32:                    1.1e14   # optional
       bf16:                    1.75e15
       fp8:                     3.25e15
       fp4:                     6.0e15
@@ -351,6 +353,7 @@ mapping so a reader can follow the term into ATOM's code without guessing. The
 | host laws' `tokenizer.*` | admission queue | cc-traces p50 input is **88,768 tokens**; at 2 M tok/s that is ~44 ms, **3x take2's entire admission constant**, and it scales with prompt length while a constant does not |
 | host laws' `http_intake.*` | the frontend event loop's charge per request taken in (`06` D33) | at c=256 first turn the real loop takes a burst in one request at a time over 744 ms; taken in at one instant, step 1 admits 225 against the real 109 ([#1103](https://github.com/jgong5/ATOM/issues/1103)); a lone request waits for its own path alone, and at the burst's `fixed` two of #1328's lone requests join one step late ([#1775](https://github.com/jgong5/ATOM/issues/1775)) |
 | `interconnect.*_latency_s` | **Clock Authority lookahead floors** (doc 01 D3) | a zero lookahead serializes the whole simulation |
+| `compute.fp32_flops` | the roofline (`10` D64) for a product in fp32 | on MI455X SGLang's Triton attention casts part of its products to fp32 ([#6081](https://github.com/jgong5/ATOM/issues/6081)); at the bf16 rate, 16 times the fp32 one there, that part would read as free |
 | `compute.fp4_flops` | the roofline (`10` D64) for an FP4 leaf | DeepSeek-V4-Pro's routed experts are FP4 (`16` D95), and MI455X's dense FP4 peak is twice its FP8 peak ([#504](https://github.com/jgong5/ATOM/issues/504#issuecomment-6080974531)); priced at the FP8 rate they would read twice as slow |
 | `intra_node.domain_devices` | the link a collective group rides (`10` D66) | MI455X's UALoE fabric joins 72 GPUs across compute trays of 4 (#504), so a TP8 or EP8 group spans two trays without touching the NICs; `count_per_node` alone would send it over `inter_node` |
 | `memory.bandwidth_curve` | `BW(M)` in the analytical price (`10` D64) | the attainable bandwidth depends on the bytes moved; one rate would price a small transfer at the large-transfer rate (#1392) |
@@ -368,9 +371,10 @@ run (D26). It is not ATOM's implementation efficiency, which is never an input (
 
 **Precisions and links.** Each `*_flops` is the dense matrix-core peak at one operand
 precision, never a structured-sparsity figure: `fp8_flops` covers OCP FP8 and MXFP8,
-`fp4_flops` is OCP MXFP4. `fp4_flops` is the one optional rate. A device with no FP4
-matrix-core path (gfx942) omits it, and a law asked to price an FP4 leaf on that spec
-refuses by name rather than borrowing another precision's rate. `intra_node` is the
+`fp4_flops` is OCP MXFP4. `fp4_flops` and `fp32_flops` are the optional rates. A device
+with no FP4 matrix-core path (gfx942) omits the one, a device whose fp32 GEMM no probe
+has read the other, and a law asked to price such a leaf on that spec refuses by name
+rather than borrowing another precision's rate. `intra_node` is the
 scale-up fabric: it carries TP collectives, the DP group's gather and MORI's all-to-all,
 and `topology` says how it joins its `domain_devices`, `fully_connected` (a link per pair)
 or `switched` (MI455X's UALoE). `inter_node` is the scale-out network, a network file's:
@@ -535,7 +539,7 @@ intake the same way (`07` D38, Phase 1c).
 | Probe | Fills | Notes |
 |---|---|---|
 | `device-memory`, at TP1 | the datasheet's `capacity_bytes` | the device's capacity, `probed` and exact (D25 rule 5); the readings of an engine start are `measure memory`'s |
-| `device-compute` | `compute.attainable_flops`, one per format | per format (BF16, FP8, FP4 where the device has it), the best large-GEMM rate the vendor library reaches, recorded as a rate, which a run divides by the datasheet's `*_flops` (#1392) |
+| `device-compute` | `compute.attainable_flops`, one per format | per format (FP32, BF16, FP8, FP4 where the device has it), the best large-GEMM rate the vendor library reaches, recorded as a rate, which a run divides by the datasheet's `*_flops` (#1392) |
 | `device-bandwidth` | `memory.bandwidth_curve` | read-only, write-only and STREAM copy sweeps over transfer sizes; the curve is the per-size maximum of the three, so it bounds any mix of reads and writes ([#1575](https://github.com/jgong5/ATOM/issues/1575)); `memory.derate` is derived from it (schema rule 2) |
 | `kernel-floor` | `kernel_floor_s` | an empty kernel replayed in a graph, so the host's launch time is not in it |
 | `profiler-floor` | `profiler_floor_s` | empty kernels queued behind a spin under ATOM's kineto profiler as a trace run runs it, the length it records for each |

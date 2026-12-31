@@ -35,14 +35,14 @@ PID = 2**22 + 7  # a probe's, above any pid_max, so no live process is in its gr
 
 def samples(card: int, formats) -> dict:
     """A probe's samples on visible cards 0 and 1 of process `card`: card 2 is
-    half as fast as the others, card 0 copies twice as fast as card 1, and
-    every GEMM shape but one runs slower."""
+    half as fast as the others, card 0 copies twice as fast as card 1, every
+    GEMM shape but one runs slower, and FP32 a tenth as fast as the rest."""
     slow = 2 if card == 2 else 1
     copy = {0: 0.5}.get(card, slow)
-    gemm = {
-        f: {"8192x8192x8192": [slow * 1e-3, slow * 1.2e-3], "8192x8192x16384": [9.0]}
-        for f in formats
-    }
+    gemm = {}
+    for f in formats:
+        took = slow * (1e-2 if f == "fp32" else 1e-3)
+        gemm[f] = {"8192x8192x8192": [took, 1.2 * took], "8192x8192x16384": [9.0]}
     return {
         "gemm": gemm,
         "aiter": {},

@@ -109,7 +109,7 @@ measure with the environment the run stands for, and SGLang's own variables as i
 Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
 `compass/engines/vllm/README.md` describes. Its `tp1_mi455-b0.json` is for a run file on the machine of
 `tests/compass/machines/mi455-b0.json`, where no engine has started: MI308X's readings, `assumed`,
-for `--attention-backend triton`, whose prefills are refused there for want of an fp32 rate.
+for `--attention-backend triton`, whose prefills multiply in fp32 there.
 
 ## The simulated serve
 

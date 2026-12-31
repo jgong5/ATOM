@@ -1,6 +1,8 @@
 """The attainable-peak probes: what their samples read, and the cards they
 refuse."""
 
+import types
+
 import pytest
 
 from compass.cost.spec import SpecRefusal
@@ -141,6 +143,28 @@ def test_fp4_is_timed_through_the_library_that_runs_and_names_the_one_that_faile
     gemm = RECORD["gemm"] | {"fp4": hipblaslt}
     found = device_probe.readings(RECORD | {"gemm": gemm, "aiter": {"fp4": aiter}})
     assert found["fp4"] == 2 * 16384 * 8192**2 / 2e-3
+
+
+def test_each_format_multiplies_operands_of_its_own(monkeypatch):
+    import torch
+
+    def on_cpu(make):
+        return lambda *shape, device, **k: make(*shape, **k)
+
+    for name in "randn", "ones":
+        monkeypatch.setattr(torch, name, on_cpu(getattr(torch, name)))
+    card = types.SimpleNamespace(gcnArchName="gfx950")
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _: card)
+    monkeypatch.setattr(device_probe, "SHAPES", ((4, 4, 4),))
+    monkeypatch.setattr(device_probe, "_tile", lambda torch, ops, *_: ops[0].dtype)
+    monkeypatch.setattr(device_probe, "_triton", lambda torch, ops, _: (ops[1].t, 0))
+    monkeypatch.setattr(device_probe, "_timed", lambda torch, call: call().dtype)
+    monkeypatch.setattr(device_probe.time, "sleep", lambda _: None)
+    found = device_probe.gemms(torch, ("fp32", "bf16"))
+    held = {"fp32": torch.float32, "bf16": torch.bfloat16}
+    assert found["tiles"] == held
+    timed = {f: {"4x4x4": dtype} for f, dtype in held.items()}
+    assert found["gemm"] == found["triton"] == timed
 
 
 def test_the_triton_tile_is_the_fastest_within_one_percent_of_torch(monkeypatch):
