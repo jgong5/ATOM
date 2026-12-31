@@ -377,6 +377,7 @@ def test_the_worker_refuses_a_decode_kernel_the_card_or_the_cache_name_rules_out
     worker = runner.Worker()
     worker.vllm_config = config = _engine("NONE")
     config.compilation_config.__dict__.update(mode=0, backend="eager")
+    config.kernel_config = NS(ir_op_priority=NS())
     # vLLM's own 64 until the engine has loaded the model.
     config.cache_config = NS(
         block_size=block or 64, user_specified_block_size=block is not None
@@ -413,6 +414,7 @@ def _decode(ids, skip_special_tokens):
 
 #: Two of the ops vLLM's default mode cuts a graph at.
 READERS = ["vllm::unified_attention_with_output", "vllm::unified_kv_cache_update"]
+NATIVE = "^ir_op_priority .*--enforce-eager$"
 
 
 @pytest.mark.parametrize(
@@ -425,7 +427,6 @@ READERS = ["vllm::unified_attention_with_output", "vllm::unified_kv_cache_update
         (True, 3, "inductor", False, {"splitting_ops": READERS[1:]}, False),
         (True, 3, "inductor", False, {"use_inductor_graph_partition": True}, True),
         (True, 3, "eager", True, {}, False),
-        (False, 3, "inductor", True, {}, False),
         (False, 1, "inductor", False, {}, True),
         (False, 1, "eager", True, {}, False),
         (True, 2, "inductor", False, {}, True),
@@ -439,6 +440,10 @@ READERS = ["vllm::unified_attention_with_output", "vllm::unified_kv_cache_update
         (True, 2, "inductor", None, {"rotary_embedding": ["vllm_c", "native"]}, None),
         (True, 3, "inductor", None, {"rotary_embedding": ["vllm_c", "native"]}, None),
         (True, 3, "inductor", None, {"rms_norm": ["vllm_c", "native"]}, None),
+        # vLLM compiles nothing, and its default for Inductor stays.
+        (False, 3, "inductor", None, {}, NATIVE),
+        (False, 0, "inductor", None, {"rms_norm": ["native"]}, NATIVE),
+        (True, 3, "eager", None, {"rotary_embedding": ["native"]}, NATIVE),
     ],
 )
 def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
@@ -469,8 +474,9 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     default = {"splitting_ops": READERS, "use_inductor_graph_partition": False}
     default |= {"ir_enable_torch_wrap": mode == 3 and compiler == "inductor"}
     given = default | cuts
-    first = ["vllm_c"] * (compiler != "inductor") + ["native"]
+    first = ["vllm_c"] * (compiler != "inductor" or mode == 0) + ["native"]
     ops = NS(**{n: given.pop(n, first) for n in ("rms_norm", "rotary_embedding")})
+    ops.gelu_and_mul_sparse = ["native"]
     config.kernel_config = NS(ir_op_priority=ops)
     config.compilation_config.__dict__.update(mode=mode, backend=compiler, **given)
     worker.model_config = config.model_config
@@ -490,7 +496,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
             message = (
                 f"^compile mode {mode} with ir_enable_torch_wrap .* vLLM's default$"
             )
-        with pytest.raises(ValueError, match=message):
+        with pytest.raises(ValueError, match=whole or message):
             worker.load_model()
         return
     worker.load_model()

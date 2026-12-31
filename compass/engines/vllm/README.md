@@ -90,13 +90,14 @@ launch floor in every mode, eager too, and is a view where one row is sampled.
 LongRoPE's rotary embedding costs a launch floor a kernel where vLLM runs
 eagerly or its compile backend is `eager`. It joins the rotated Q and K each with the part of
 the head left as it was, which is empty where the whole head rotates. vLLM could skip these
-two joins there, so they are not priced. Compiled in any mode it costs one where a rank
-has as many heads of K as of Q, else two, as read off the code Inductor generates for
-MiniCPM3-4B and for MiniCPM4.1-8B.
+two joins there, and the read of its table in every layer but one, so none is priced.
+Compiled in any mode it costs one where a rank has as many heads of K as of Q, else two, as
+read off the code Inductor generates for MiniCPM3-4B and for MiniCPM4.1-8B.
 Compiled in any mode one kernel turns Q and another K, each with its norm inside, so the
 rope and these norms cost two launch floors together. They cost one where a rank has as
-many heads of K as of Q. A norm that follows the rope (Llama 4) or takes several groups
-(K2 Horizon) costs its own floor beside those. Muse Glimmer's rope and norms cost three.
+many heads of K as of Q. A norm that takes several groups (K2 Horizon) or follows the
+rope (Llama 4) costs its own floor beside those, but the latter none at one row in
+`mode` 1. Muse Glimmer's rope and norms cost three.
 In `mode` 1 and 2 on one TP rank Inductor makes one kernel more a layer for its K, which is
 reshaped twice there and once in the default mode. vLLM could spare it, so it is not priced.
 The worker refuses that model.
@@ -115,13 +116,13 @@ Inductor fuses. An `ir_op_priority` that does not start with `native` makes an o
 that it fuses nothing into. `+rotary_embedding` in `custom_ops`, `all` there without
 `-rotary_embedding` and each `pass_config` that fuses the rope do so to the rope. A set
 `ir_enable_torch_wrap` does so to both ops in `mode` 1 and 2. The worker refuses all of
-these, by name.
+these, by name, and where eager one that starts with `native`, which runs a norm or a
+rope a kernel an operator.
 Where eager these cost at least a launch floor each, and compiled Inductor fuses them:
 
 - Muse Glimmer's scaling of Q, and its copies of Q and K. A step of one row copies neither.
   A compiled layer with no rope launches the scaling too, except on a step of one row in
-  `mode` 1. There it is also charged, though not launched, at the first row count compiled,
-  until a second one compiles.
+  `mode` 1.
 - InternLM2's copies of Q and K.
 - Mistral's scaling of Q, with a `llama_4_scaling` whose `beta` is not 0: 8 floors.
 - A Gemma norm's cast of its weight and the addition of 1, which are 2 floors.

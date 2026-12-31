@@ -26,16 +26,14 @@ TYPES = engines.LayerTypes(
     norms=tuple(LAYERS + "layernorm." + n for n in ("RMSNorm", "GemmaRMSNorm")),
     # LongRoPE's class is no subclass of the plain one. It too reads one table row a
     # token, of the long or the short table, whose scale the build multiplied in.
-    # Its kernels are gt, any, float, full_like, mul, long and add on the positions,
-    # index_select, 2 repeat, and for each of Q and K 2 mul, neg, add and 2 cat.
-    # DeepSeek's, a subclass of the plain one, never takes aiter's kernel: index, 2 repeat,
-    # and for each of Q and K 2 mul, neg, cat, add and a cast.
+    # For each of Q and K its kernels are 2 mul, neg, cat and add.
+    # DeepSeek's, a subclass of the plain one, never takes aiter's kernel: those and a cast.
     rotary={
         LAYERS + "rotary_embedding.rope_variant"
-        ".DeepseekScalingRotaryEmbedding": lambda rope: 15,
+        ".DeepseekScalingRotaryEmbedding": lambda rope: 12,
         LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
         LAYERS + "rotary_embedding.rope_variant"
-        ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: 22 - _spared(rope),
+        ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: _turns(rope, 10),
     },
     attention=LAYERS + "radix_attention.RadixAttention",
     acts=(LAYERS + "activation.SiluAndMul",),
@@ -78,10 +76,6 @@ MROPE = LAYERS + "rotary_embedding.mrope.MRotaryEmbedding"
 FIRST = "input_layernorm", "attention_norm", "ln_1"
 SUMS = *FIRST, "post_attention_layernorm", "ffn_norm", "ln_2", "norm", "ln_f"
 LOGIT_SCALE = "logit_scale"
-ONE_POSITION = 21  # an M-RoPE's: an index into its table, and ten for each of Q and K
-# The kernels Inductor fuses a rotation's own into: one for Q and one for K, a cast to
-# bf16 of each where a Qwen3 rotates in fp32, and an M-RoPE's read of its table.
-ROTATIONS = {5: 2, 7: 4, 15: 2, ONE_POSITION - 2: 5, ONE_POSITION: 3}
 
 
 def _norm_copies(layer, q, k, kind="fused copy") -> list:
@@ -122,9 +116,13 @@ AROUND = {f"{MODELS}{n}Attention": _norm_copies for n in (*NORMED, "qwen3.Qwen3"
     OLMO2: lambda layer, q, k: (
         [("fused copy",)] * 2 + [("copy", q, q), ("copy", k, k)] * (layer.tp_size > 1)
     ),
-    # The casts of Q and K to fp32, in which it rotates them, and back.
+    # The casts of Q and K to fp32, in which it rotates them, and back. A rotation
+    # SGLang compiles could do them: any in a compiled decode, and in an eager step a
+    # plain one's under `--rl-on-policy-target`.
     MINICPM: lambda layer, q, k: [
-        ("launch", *d) for d in ((q, 2 * q), (k, 2 * k), (2 * q, q), (2 * k, k))
+        ("fused launch", *d)
+        for d in ((q, 2 * q), (k, 2 * k), (2 * q, q), (2 * k, k))
+        if not getattr(layer.rotary_emb, "_force_native", False)
     ],
     # A scale a token by a helper's div, floor, add, log, mul and add, its cast, and Q times
     # it. At 0.0 all eight are work SGLang could skip.
@@ -136,11 +134,11 @@ AROUND = {f"{MODELS}{n}Attention": _norm_copies for n in (*NORMED, "qwen3.Qwen3"
 }
 
 
-def _spared(rope, native=False, qwen3=False) -> int:
-    """The launches `rope` could spare: the joins of Q and of K with an empty part, where
-    it rotates the whole head, and under `--rl-on-policy-target` (`native`) the table's
-    read, the same in every layer, and a Qwen3's casts, which the rotation could do."""
-    return 2 * (rope.rotary_dim == rope.head_size) + native + 2 * qwen3
+def _turns(rope, own) -> int:
+    """The launches of `rope` in PyTorch: the `own` that turn Q and K, and a join of each
+    with the part of the head it leaves. SGLang could spare the rest: what it derives from
+    the positions, the same in every layer, and a Qwen3's casts, which turning could do."""
+    return own + 2 * (rope.rotary_dim != rope.head_size)
 
 
 def _is_mrope(rope) -> bool:
@@ -216,14 +214,12 @@ def compiled(modules, rows) -> list[Module]:
     `rows`. The routing of its KV cache, a plain object, leaves the `forward`s of the model,
     the layers and the attentions uncompiled: what one of those writes it launches as ever,
     and each module, stage and helper it calls is a graph of its own.
-    Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past two rows,
-    one ahead of them for the test of the positions both read (from the code it generates
-    at 1 to 5, 7, 8, 32 and 64 rows). An fp8 KV write keeps one cast.
+    An fp8 KV write keeps one cast.
     A compiled decode runs its norms, activations and rotary embeddings in PyTorch, but
     where a kernel that writes the cache rotates. Inductor fuses a norm into one, and an
-    activation (at 1 and 8 rows), and a rotation into `ROTATIONS`, a plain or an M-RoPE's
-    into one fewer where K is as wide as Q (at 1, 2, 3, 8 and 32 rows), but for a Qwen3's
-    in fp32. A tied head's cast of its weight stays one."""
+    activation (at 1 and 8 rows), and any rotary embedding into one for Q and one for K,
+    or one for both where K is as wide (at 1, 2, 3, 8 and 32 rows), given the table's rows
+    and the casts around it. A tied head's cast of its weight stays one."""
     even = {m.layer: m.dims[0] == m.dims[1] for m in modules if m.kind == "attention"}
 
     def fused(m):
@@ -233,12 +229,9 @@ def compiled(modules, rows) -> list[Module]:
         if not m.launches and inf not in m.quantized[1:]:
             m = dataclasses.replace(m, quantized=(0,) * len(m.quantized))
         rotary = m.kind == "rotary"
-        plain = rotary and m.kernels == 1 and not m.launches and not m.write[0]
-        own = 5 if plain else m.kernels
-        most = ROTATIONS.get(own, 2 + (rows > 2)) if rotary else 1
-        joint = own in (5, ONE_POSITION)
-        most += (m.kind == "lm_head") - (joint and even.get(m.layer, False))
-        return dataclasses.replace(m, launches=past, kernels=min(own, most))
+        split = rotary and m.kernels == 1 and not m.launches and not m.write[0]
+        most = 1 + (m.kind in ("rotary", "lm_head")) - (rotary and even.get(m.layer, 0))
+        return dataclasses.replace(m, launches=past, kernels=min(m.kernels + split, most))
 
     alone = rows == 1  # one row's product is Inductor's own in fp32 too
     ran = [fused(m) for m in modules]
@@ -402,7 +395,6 @@ def walk(
             m = dataclasses.replace(m, write=_fused_write(layer, kv_dtype))
             # None in a layer that rotates nothing, as some of Muse Glimmer's.
             rope = getattr(layer, "rotary_emb", False)
-            qwen3 = native and engines._is(layer, QWEN3)
         if m.kind == "rotary" or (m.kind == "attention" and rope is None):
             at = m.name.rpartition(".")[0]
             # The kernel that norms Q and K too: a prefill's is off by the option or
@@ -411,7 +403,6 @@ def walk(
             off = off or _is_mrope(rope)
             # A model passes an M-RoPE one position a token unless it says otherwise.
             one = _is_mrope(rope) and not getattr(tree, "is_mrope_enabled", False)
-            spared = _spared(rope, native, qwen3) if _is_mrope(rope) else 0
             around = next((f for c, f in AROUND.items() if engines._is(layer, c)), None)
             if around and (off or not m.write[0]):
                 heads = layer.attn.tp_q_head_num, layer.attn.tp_k_head_num
@@ -421,26 +412,23 @@ def walk(
                     eager, kind = kind.startswith("fused"), kind.split()[-1]
                     own = Module(f"{at}.{kind}", kind, tuple(dims), eager=eager)
                     found.append(dataclasses.replace(own, layer=m.layer, write=m.write))
-            if engines._is(layer, MINICPM):
-                m = dataclasses.replace(m, fmt="fp32")
+            if engines._is(layer, MINICPM) and not native:
+                m = dataclasses.replace(m, fmt="fp32", other=m)
             if m.write[0]:
                 norms = [n for n in found if n.name in (f"{at}.q_norm", f"{at}.k_norm")]
                 found = [n for n in found if n not in norms]
                 dims = (sum(n.dims[0] for n in (m, *norms)),)
-                past = 2 * off + (ONE_POSITION - 1 - spared) * one
+                past = 2 * off + (one and _turns(rope, 14) - 1)
                 m = dataclasses.replace(m, dims=dims, launches=(0, past, past))
-            elif _is_mrope(rope):  # one kernel for three positions, but in PyTorch
-                own = dataclasses.replace(m, kernels=ONE_POSITION - 2 * qwen3)
-                if one or native:
-                    m = dataclasses.replace(own, kernels=own.kernels - spared)
-                m = dataclasses.replace(m, other=own)
-            elif joined and (m.kernels == 15 or m.kernels == 1 and not native):
+            elif (one or native) and (m.kind, m.kernels) == ("rotary", 1):
+                # An M-RoPE's 4 mul, sub, add and cat for each of Q and K, where no kernel
+                # takes one position a token, or a plain one's, which SGLang compiles.
+                own = tree.get_submodule(m.name)
+                own = _turns(own, 14 if _is_mrope(own) else 2)
+                m = dataclasses.replace(m, kernels=own)
+            elif joined and m.kernels in (1, 12):
                 past = m.kernels - 1
                 m = dataclasses.replace(m, kernels=1, launches=(0, past, past))
-            elif native and (m.kind, m.kernels) == ("rotary", 1):
-                own = dataclasses.replace(m, kernels=5 + 2 * qwen3)
-                spared = _spared(tree.get_submodule(m.name), native, qwen3)
-                m = dataclasses.replace(own, kernels=own.kernels - spared, other=own)
         if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
         if m.kind == "attention":  # its kernels cast Q to the cache's format

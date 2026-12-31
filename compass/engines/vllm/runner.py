@@ -236,9 +236,9 @@ class Worker(WorkerBase):
                 "know the kernels it runs; give the backend inductor, vLLM's default, "
                 "or eager"
             )
+        ops = vars(self.vllm_config.kernel_config.ir_op_priority)
         if compiler == "inductor":
             # Inductor gets what a norm or a rope calls, by default code it fuses.
-            ops = vars(self.vllm_config.kernel_config.ir_op_priority)
             # The default mode turns a wrapped call back into that code.
             wrap = cc.ir_enable_torch_wrap and cc.mode != CompilationMode.VLLM_COMPILE
             if wrap or any(p[0] != "native" for p in ops.values()):
@@ -249,6 +249,13 @@ class Worker(WorkerBase):
                     "both, and the custom_ops and pass_config that choose a rope's, at "
                     "vLLM's default"
                 )
+        # vLLM's default there leaves this one native.
+        elif any(ops[n][0] == "native" for n in ops if n != "gelu_and_mul_sparse"):
+            raise ValueError(
+                f"ir_op_priority {ops}: where vLLM compiles nothing, its native norms "
+                "and ropes run a kernel an operator, which the vLLM worker does not "
+                "price; put vllm_c first, vLLM's default with --enforce-eager"
+            )
         deployment = Deployment(
             machine=self.machine,
             modules=modules,

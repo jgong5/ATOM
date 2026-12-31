@@ -170,10 +170,10 @@ def test_an_embedding_that_is_the_head_is_priced_as_both(named):
 
 
 @pytest.mark.parametrize("head", [HEAD_DIM, HEAD_DIM + 32])
-@pytest.mark.parametrize("offsets, kernels", [(False, 15), (True, 17)])
-def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels, head):
+@pytest.mark.parametrize("offsets", [False, True])
+def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, head):
     # Where the whole head rotates, vLLM joins Q and K each with nothing.
-    kernels -= 2 * (head == HEAD_DIM)
+    kernels = 10 + 2 * (head != HEAD_DIM)
     tree = _qwen3_8b()
     for layer in tree.model.layers:
         rope = _with(LongRoPE, rotary_dim=HEAD_DIM, head_size=head)
@@ -362,7 +362,7 @@ def test_inductor_turns_q_and_k_in_a_kernel_each_unless_of_one_size(
     modules = [
         m
         for m in walk.walk(layer, *GRAPHS[graph])
-        if m.name.startswith("self_attn.") and m.kind in ("norm", "rotary")
+        if m.name.startswith("self_attn.") and m.name.endswith(("norm", "rotary_emb"))
     ]
     qk = [HEADS * HEAD_DIM, kv_heads * HEAD_DIM] if norms else []
     if low_rank := "_a_" in norms:  # norms between the two halves of a projection
@@ -374,10 +374,13 @@ def test_inductor_turns_q_and_k_in_a_kernel_each_unless_of_one_size(
         want = [HEAD_DIM + q + k] if kv_heads == HEADS else [HEAD_DIM + q, k]
         want += [] if folds else qk
     assert [m.dims[0] for m in modules] == want
-    decode = BatchView((RequestShape(1, 512, decode=True),))
-    price = sum(_terms(StepRooflineBackend(MACHINE, modules), decode).values())
-    # A floor each, and their few bytes.
-    assert round(price / MACHINE.value("device.kernel_floor_s")) == len(want)
+    for rows in 1, 2:
+        decode = BatchView((RequestShape(1, 512, decode=True),) * rows)
+        price = sum(_terms(StepRooflineBackend(MACHINE, modules), decode).values())
+        # A floor each, and their few bytes, but for one row's norm behind the rope in a
+        # graph made for that one row, which the rope's kernels take.
+        left = len(want) - 2 * ((graph, rows) == ("stock", 1) and "llama4" in model)
+        assert round(price / MACHINE.value("device.kernel_floor_s")) == left
 
 
 @pytest.mark.parametrize("kv_heads", [KV_HEADS, HEADS])
@@ -400,7 +403,7 @@ def test_a_longrope_is_a_kernel_for_q_and_one_for_k_unless_of_one_size(graph, kv
     attn.rotary_emb.head_size = HEAD_DIM
     long, still = priced()
     # Inductor makes as many of a plain rope.
-    floors = 12 * (graph == "eager") * MACHINE.value("device.kernel_floor_s")
+    floors = 9 * (graph == "eager") * MACHINE.value("device.kernel_floor_s")
     rope = plain.pop("roofline.rotary") + floors
     assert long.pop("roofline.rotary") == pytest.approx(rope)
     assert (long, still) == (plain, moved)
