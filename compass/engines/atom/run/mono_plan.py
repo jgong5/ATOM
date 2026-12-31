@@ -36,6 +36,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+import torch
 
 from compass.cost.work import ANY, CONTEXT, UNCLASSIFIED, UNPLACED, Module
 
@@ -58,12 +59,14 @@ HI = "the hi monokernels serve it"
 def ratio_rule(config) -> bool:
     """Whether `config`'s DSpark drafter, of a draft that can sample, arms the sampled
     block and the probability-ratio verify `ATOM_SPEC_LOSSLESS_SAMPLING` asks for, as
-    `DSparkLossless.arm` decides."""
+    `DSparkLossless.arm` decides. The draft's Markov weights take the config's dtype.
+    A draft narrower than the verify needs no check: `Config` refuses one."""
     from atom.kv_transfer.disaggregation import kv_config_has_producer
     from atom.utils import envs
 
     return envs.ATOM_SPEC_LOSSLESS_SAMPLING and not (
-        config.pipeline_parallel_size > 1
+        config.torch_dtype not in (torch.bfloat16, torch.float16)
+        or config.pipeline_parallel_size > 1
         or config.prefill_context_parallel_size > 1
         or config.sequence_parallel_size > 1
         or kv_config_has_producer(config.kv_transfer_config)
