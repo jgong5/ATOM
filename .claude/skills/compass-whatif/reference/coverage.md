@@ -41,12 +41,13 @@ and, off their defaults, `moe_backend`, `moe_all2all_backend`, `eplb_enable`,
 `sequence_parallel_size`.
 
 DeepSeek-V4.1's mono-decode entry (`compass/engines/atom/run/mono_plan.py` `keyed_entry`) is keyed only where
-ATOM's mono decode serves the deployment, that is where `mono_plan.refusal` names no refusal: its poll spacing
-(`ATOM_MONO_POLL_SLEEP_UNITS`; unset, 16 beside a KV connector and 4 without one), under TP whether aiter's
-custom all-gather is on (`ATOM_USE_CUSTOM_ALL_GATHER`), and a DSpark draft's fp8 KV (`--dspark-config`
-`draft_kv_dtype`). Where the hi monokernels serve instead (`ATOM_DSV41_MONO_HI`, on by default on MI355X at TP2,
-TP4 or TP8 without DP attention, with a bf16 KV cache, an fp4 index cache, DSpark and no KV connector), the key
-holds no entry, so switching them with `ATOM_DSV41_MONO_HI` there moves the key.
+ATOM's mono decode serves the deployment, alone (`mono_plan.refusal` names no refusal) or beside the hi
+monokernels (it names `HI`): its poll spacing (`ATOM_MONO_POLL_SLEEP_UNITS`; unset, 16 beside a KV
+connector and 4 without one), under TP whether aiter's custom all-gather is on (`ATOM_USE_CUSTOM_ALL_GATHER`),
+a DSpark draft's fp8 KV (`--dspark-config` `draft_kv_dtype`), and `hi` where the hi monokernels serve the verifies of up to 8 requests and mono the other
+decodes (`ATOM_DSV41_MONO_HI`, on by default on MI355X at TP2, TP4 or TP8 without DP attention, with a bf16 KV
+cache, an fp4 index cache, DSpark and no KV connector), so switching them with `ATOM_DSV41_MONO_HI` there moves
+the key.
 
 On V4.1, then, a setting those refusals read moves the key wherever it starts or stops mono, whether or not a
 list below holds it. The refusals are `config_refusal` and `atom_refusal` in
@@ -54,10 +55,9 @@ list below holds it. The refusals are `config_refusal` and `atom_refusal` in
 settings they read that no other field of the key holds:
 - under `--enable-eplb`, redundant experts above 0 (`--eplb-config` `num_redundant_experts`) and
   `ATOM_EPLB_DECODE_STATS=1` stop mono;
-- `ATOM_DSV41_SIDE_STREAMS` above 0 stops mono and the hi monokernels alike: where the hi monokernels served, the
-  key holds no entry either way, so there the change is unpriced;
+- `ATOM_DSV41_SIDE_STREAMS` above 0 stops mono and the hi monokernels alike;
 - a KV connector, an offload tier on one server among them (a P/D side already holds one), stops the hi
-  monokernels, so mono serves in their place, and where mono serves sets its poll spacing to 16 unless
+  monokernels, so mono serves every decode, and where mono serves sets its poll spacing to 16 unless
   `ATOM_MONO_POLL_SLEEP_UNITS` is set.
 
 Where the key holds the entry neither before nor after a change, as at DP attention over 4 ranks or with an fp4
@@ -175,7 +175,7 @@ Under the roofline, every keyed or readings change is **readings**; host-side ch
 | Other `--dspark-config` knobs (e.g. `draft_window_state`), `--spec-decode-kv-cache-dtype`, `ATOM_ENABLE_RELAXED_MTP` | **unpriced**; on DeepSeek-V4.1, `draft_kv_dtype` is calibration where mono serves (section 1), and ATOM refuses relaxed MTP and `--spec-decode-kv-cache-dtype` beside its DSpark | **unpriced**; readings where `draft_kv_dtype` moves V4.1's mono entry | not in `keyed` (open item T59) |
 | Speculative K on DeepSeek-V4.1 | refused unless 5 ("requires native DSpark with five draft tokens") | refused | the model's own check |
 | KV link: `--network` file (latency, bandwidth, derate, NIC bandwidth, link setup), `--kv-over-network` | free | free | `compass/cost/networks/*.json` |
-| Early handoff (`ATOM_PD_EARLY_HANDOFF`, on unless 0) | free in `deploy.sh run`, with a router LP (`--dp-aware`, or more than one instance a side): a 1P1D without `--dp-aware` hangs (jgong5/ATOM#4426, open); its hit column misreports cached tokens (#4430, open); refused beside a PP prefill; ADVICE.md leaves it out of a search: set it 0 there (section 5) | same | `compass/engines/atom/drive/runfile.py` `answers_early`, `compass/engines/atom/topology.py` |
+| Early handoff (`ATOM_PD_EARLY_HANDOFF`, on unless 0) | free in `deploy.sh run`, with a router LP (`--dp-aware`, or more than one instance a side): a 1P1D without `--dp-aware` hangs (jgong5/ATOM#4426, open); its hit column misreports cached tokens (#4430, open); refused beside a PP prefill; ADVICE.md leaves it out of a search, so a deployment that runs it waits for that support (section 5) | same | `compass/engines/atom/drive/runfile.py` `answers_early`, `compass/engines/atom/topology.py` |
 | Chunked transfer (`enable_chunked_transfer` in `PREFILL_KV_EXTRA`) | free | free | `deploy.sh` `SIM_KV_KEYS`; not beside early handoff |
 | `pd_admission` (in `DECODE_KV_EXTRA`) | free | free | `SIM_KV_KEYS` |
 | Other Mooncake settings: protocol, `num_worker_threads`, NICs and rails, `ATOM_MOONCAKE_MATCHED_RAILS`, `ATOM_PD_WRITE_EVENT_FENCE`, `MC_*` | **unpriced** | **unpriced** | a simulated instance takes only `SIM_KV_KEYS` and names the rest on stderr; the link is the `--network` file |
@@ -285,8 +285,10 @@ optionally `commit`, `calibration_config`, `backend`, `slo`, `common`. Blocks ho
 `per_concurrency`, `basis`, `departures`, `deployment` (`single`, `<x>p<y>d`, or `pd` for counts advice
 sizes), `prefill`/`decode`, `mooncake_store`, `lmcache_offload`, `lmcache_server`, `topology`, `router`
 (`compass/tools/advice/space.py`); `router` is a P/D candidate's `atomesh launch` words after advice's own
-flags. ADVICE.md leaves early-handoff points out of a search: set `ATOM_PD_EARLY_HANDOFF=0` in
-each prefill side's `env`, since nothing in `compass advice` refuses one.
+flags. ADVICE.md leaves early-handoff points out of a search, though nothing in `compass advice` refuses one
+and ATOM runs it unless `ATOM_PD_EARLY_HANDOFF` is 0, the prefill's `enable_chunked_transfer` is on, or the
+decode TP is no multiple of the prefill TP: a deployment that runs it waits for that support, as the `compass`
+skill says, and one that turns it off states `ATOM_PD_EARLY_HANDOFF=0` in each prefill side's `env`.
 `per_concurrency` is refused above one instance a side and on `pd`, and advice runs only at the head's ATOM
 digest.
 

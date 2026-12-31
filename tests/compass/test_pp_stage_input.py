@@ -152,9 +152,54 @@ def test_a_middle_stage_receives_then_sends_and_acks_both_ways():
         ("forward", batch),
         ("send_pp_frame", "pp_data", sent),
         ("recv_pp_frame", "pp_ack"),
-        ("flush_pp_send",),
     ]
     assert rt.now == acked
+
+
+#: The switch's name, as a run's environment sets it (`pp_send.FLUSH_CHECK`).
+FLUSH_CHECK = "COMPASS_PP_FLUSH_CHECK"
+
+
+def test_an_idle_flush_is_answered_by_the_stage_loop_and_by_the_worker_under_the_check(
+    monkeypatch,
+):
+    """An idle `flush_pp_send` waits for the previous send in the stage loop,
+    then answers ATOM's `True` there, a simulated runner's answer always: no
+    worker call. Under the check it goes to the worker, after a read of the
+    sends the worker holds, at the same clock calls; any other answer, or a
+    held send, raises."""
+    parts = [("gloo", 8), ("rccl", 512)]  # both eager: the flush waits for the size
+
+    def stage(check, flushed=True, pending=0):
+        """A stage that has sent, its idle flush, and its runner calls from then."""
+        if check is None:
+            monkeypatch.delenv(FLUSH_CHECK, raising=False)
+        else:
+            monkeypatch.setenv(FLUSH_CHECK, check)
+        rt, run, calls = _stage(0, (C, {}), (C + SIZE, {}), ready=4 * C, parts=parts)
+        run("forward", SimpleNamespace())
+        sends, worker = run.args[0], run.args[0].call
+        said = {"flush_pp_send": flushed, "compass_pp_pending": pending}
+
+        def call(name, *args, wait_out=False):
+            out = worker(name, *args, wait_out=wait_out)  # recorded in `calls`
+            return said.get(name, out)
+
+        sends.call = call
+        calls.clear()
+        flush = partial(run.func, partial(sends, wait_out=True), "flush_pp_send")
+        return rt, flush, calls
+
+    checked = ["compass_pp_pending", "flush_pp_send"]
+    for check, asked in ((None, []), ("1", checked)):
+        rt, flush, calls = stage(check)
+        assert flush() is True
+        assert [c[0] for c in calls] == asked
+        assert [m[:2] for m in rt.conn.sent] == [("TAR", C), ("TAR", C + SIZE)]
+    for flushed, pending in ((False, 0), (True, 1)):
+        _, flush, _ = stage("1", flushed, pending)
+        with pytest.raises(RuntimeError, match=f"{FLUSH_CHECK}: the worker answered"):
+            flush()
 
 
 @pytest.mark.parametrize("pp", [2, 4])

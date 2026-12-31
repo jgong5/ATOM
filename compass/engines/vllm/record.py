@@ -11,92 +11,58 @@ rank, under `Worker`, and serves until it is stopped. `H` is the node's name and
 `DIGEST` the image's, which a container cannot read itself. The environment names
 in ``ROCP_TOOL_LIBRARIES`` the tool ``python -m compass.tools.parity.blocked DIR``
 builds. `D`, a new directory, gets the server's log, a file of each DP rank's
-engine core (`stamp`) and one of each of its workers', and ``node.json`` once the
-serve has ended; `read` joins them.
+engine core (`stamp`) and one of each of its workers', the host's state
+(`serve_record.watch_host`), and ``node.json`` once the serve has ended;
+`serve_record.read` joins them.
 
-Steps go in threes, the same on every rank. A long kernel is queued ahead of a
+Steps go in fours, the same on every rank. A long kernel is queued ahead of a
 held step, whose own kernels so wait until all are launched and then run back to
 back: it gives the step's device seconds, unless a rank's launch outlasts its long
 kernel or KFD stops a rank's queues meanwhile. The step behind it gives none, since it
-waits for the kernel too. A free step gives the host's: from the start of its
-schedule to its launch (`E`), its launch (`W_launch`), and from its output's
-arrival to its hand-over (`W_post`). A step that waits for KV reads is not held.
+waits for the kernel too. Nor does the step after: the host launches it straight from
+a wait for the held one that no decode of a plain serve has, and is more often slow
+to. A free step gives the host's: from the start of its schedule to its launch (`E`),
+its launch (`W_launch`), and from its output's arrival to its hand-over (`W_post`). It
+also gives the engine core's loop around `W_post`: from its last launch to the arrival
+(`W_take`), where the device needs no wait and the worker is the engine core's own, and
+from the hand-over to the next schedule (`W_loop_before`, on the next step's line),
+where work is left. The recorder writes outside every span. A step that waits for KV
+reads is not held.
+
+Two serves also ran stretches with no hold; other jobs' bursts are left out of both.
+On a host with 2 busy CPUs at the median, a free launch took as long as theirs, within
+0.5%, and one behind a held step 0.7% less. On another host, with 34, a free launch
+took 2.9% longer; why is not known.
 """
 
 import argparse
 import collections
 import json
-import math
 import os
-import re
-import statistics
-import subprocess
 import time
-from contextlib import suppress
 from pathlib import Path
 
-import torch
 from vllm.distributed import get_tp_group
 from vllm.v1.worker import gpu_worker
 
-from compass.core import runfile
-from compass.core.recording import write_whole
-from compass.cost import measure, node
+from compass.cost import node
 from compass.cost.artifacts import Kind
-from compass.cost.artifacts.keys import differ
-from compass.cost.shape import RequestShape
 from compass.engines.vllm import laws, memory, project
 from compass.engines.vllm.plugin import RECORD
+from compass.pricing.step import serve_record
+from compass.pricing.step.serve_record import KINDS, _blocked_s, _event, _evicted_s
 
 WORKER = "compass.engines.vllm.record.Worker"
-KINDS = ("held", "behind", "free")
-#: The long kernel's seconds, over any step's launch, and the most it is sized to.
-HOLD_S, HOLD_MOST_S = 0.1, 0.13
-#: The busy percentage a card's core clock is read at.
-BUSY = 50
-PROC, CGROUP = Path("/proc/self"), Path("/sys/fs/cgroup")
-
-
-def _event():
-    event = torch.cuda.Event(enable_timing=True)
-    event.record()
-    return event
-
-
-def _cpu_quota() -> float | str:
-    """The CPUs' worth of time this process's cgroup may use, "none" where it states no
-    limit, else "unknown": the top of the cgroup mount is another cgroup, or unread."""
-    with suppress(OSError):
-        v1 = (CGROUP / "cpu").is_dir()
-        top = CGROUP / "cpu" if v1 else CGROUP
-        if str(os.getpid()) in (top / "cgroup.procs").read_text().split():
-            files = ("cpu.cfs_quota_us", "cpu.cfs_period_us") if v1 else ("cpu.max",)
-            quota, period = " ".join((top / f).read_text() for f in files).split()
-            return "none" if quota in ("max", "-1") else int(quota) / int(period)
-    return "unknown"
-
-
-def _allowed() -> dict:
-    """The CPUs and memory nodes this process may run on and allocate from, its
-    `_cpu_quota`, and its main thread's memory policy, as Linux writes it."""
-    lines = (PROC / "status").read_text().splitlines()
-    status = dict(line.split(":\t", 1) for line in lines)
-    told = {n: status[f"{n.title()}_allowed_list"] for n in ("cpus", "mems")}
-    told |= {"cpu_quota": _cpu_quota(), "mem_policy": "unknown"}
-    with suppress(OSError, ValueError, LookupError):
-        maps = (PROC / "numa_maps").read_text()
-        # A range `mbind` was called on shows its own policy; the stack, the thread's.
-        told["mem_policy"] = re.findall(r" (.*) stack\b", maps)[0]
-    return told
 
 
 class Worker(gpu_worker.Worker):
-    """vLLM's GPU worker, holding every third step it is asked for once it has
+    """vLLM's GPU worker, holding every fourth step it is asked for once it has
     warmed up, and timing each."""
 
     rows = None  # until vLLM's own warmup steps are over
     step = None
     reading = False
+    left = None  # when the last launch gave way, and the first step not yet ended
 
     def init_device(self):
         # vLLM states the DP width to the ranks of an MoE model alone.
@@ -108,13 +74,7 @@ class Worker(gpu_worker.Worker):
         self.kfd = node.KFD / "proc" / node.kfd_pid()
         super().init_device()
         self.limits = laws.settings(self.vllm_config)
-        self.blocked = node.loaded()
-        if self.blocked is None:
-            raise ValueError(
-                "the blocking-call tool is not loaded, so a launch's time would "
-                "hold its waits unseen; build it with python -m "
-                "compass.tools.parity.blocked DIR and name it in ROCP_TOOL_LIBRARIES"
-            )
+        self.blocked = serve_record._blocked()
 
     def compile_or_warm_up_model(self):
         times = super().compile_or_warm_up_model()
@@ -133,8 +93,12 @@ class Worker(gpu_worker.Worker):
             )
             for kind in (Kind.STEP_LINEAR_LAW, Kind.HOST_LAWS)
         }
-        head = {"keys": keys, "settings": self.limits, "hold_s": self._size()}
-        head["allowed"] = _allowed()
+        group = None
+        if self.parallel_config.tensor_parallel_size > 1:
+            group = get_tp_group().device_group
+        self.hold, hold_s = serve_record._size(self.kfd, group)
+        head = {"keys": keys, "settings": self.limits, "hold_s": hold_s}
+        head["allowed"] = serve_record._allowed()
         file = Path(told["out"], f"worker-dp{coords.dp}-{self.rank}.jsonl")
         self.sink = file.open("w", buffering=1)
         self.sink.write(json.dumps(head) + "\n")
@@ -144,56 +108,15 @@ class Worker(gpu_worker.Worker):
         self.pending, self.rows = collections.deque(), 0
         return times
 
-    @torch.inference_mode()
-    def _size(self) -> float:
-        """Size the long kernel, a matrix product, to `HOLD_S`; its seconds."""
-        n = 8192
-        self.one = torch.ones(1, device="cuda")
-        for _ in range(8):
-            evicted = self._evicted_s()
-            self.a = torch.ones(n, n, device="cuda") / n
-            self.product = torch.empty_like(self.a)
-            for _ in range(3):  # the first runs cold
-                start = _event()
-                self._hold()
-                end = _event()
-                end.synchronize()
-            took = start.elapsed_time(end) / 1e3
-            if self._evicted_s() > evicted:
-                continue
-            if 0.95 * HOLD_S <= took <= HOLD_MOST_S:
-                return took
-            n = int(n * (1.03 * HOLD_S / took) ** (1 / 3)) // 64 * 64
-        raise ValueError(
-            f"no kernel was sized to {HOLD_S} s; the last took {took} s, and KFD "
-            f"has stopped this process's queues for {self._evicted_s()} s"
-        )
-
-    @torch.inference_mode()
-    def _hold(self) -> None:
-        torch.mm(self.a, self.a, out=self.product)
-        if self.parallel_config.tensor_parallel_size > 1:
-            # The ranks' kernels end apart; the step's start together.
-            torch.distributed.all_reduce(self.one, group=get_tp_group().device_group)
-
-    def _blocked_s(self) -> float:
-        return sum(self.blocked()) / 1e9
-
-    def _evicted_s(self) -> float:
-        """The seconds KFD has kept this process's queues off its GPU, which a
-        kernel's own time then holds."""
-        stops = self.kfd.glob("stats_*/evicted_ms")
-        return max((int(ms.read_text()) for ms in stops), default=0) / 1e3
-
     def _read(self, load):
         """The connector's `load`, its seconds counted in a step that waits for it."""
 
         def start_load_kv(*args, **kwargs):
-            began, blocked = time.monotonic(), self._blocked_s()
+            began, blocked = time.monotonic(), _blocked_s(self.blocked)
             load(*args, **kwargs)
             if self.reading:
                 self.read_s += time.monotonic() - began
-                self.blocked_before += self._blocked_s() - blocked
+                self.blocked_before += _blocked_s(self.blocked) - blocked
 
         return start_load_kv
 
@@ -205,12 +128,12 @@ class Worker(gpu_worker.Worker):
         self.reading = scheduler_output.has_sync_kv_loads
         kind = "free" if self.reading else KINDS[self.rows % len(KINDS)]
         if kind == "held":
-            self._hold()
+            self.hold()
         row = {"step": self.rows, "kind": kind, "tokens": tokens, "launched": launched}
-        row["evicted_s"] = -self._evicted_s()
+        row["evicted_s"] = -_evicted_s(self.kfd)
         self.step = row, _event()
         self.rows += 1
-        self.read_s, self.blocked_before = 0.0, self._blocked_s()
+        self.read_s, self.blocked_before = 0.0, _blocked_s(self.blocked)
         return super().execute_model(scheduler_output)
 
     def sample_tokens(self, grammar_output):
@@ -219,7 +142,7 @@ class Worker(gpu_worker.Worker):
             return output
         (row, start), self.step, self.reading = self.step, None, False
         row["launch_end"] = time.monotonic()
-        row["blocked_s"] = self._blocked_s() - self.blocked_before
+        row["blocked_s"] = _blocked_s(self.blocked) - self.blocked_before
         row["read_s"] = self.read_s
         # The device was at the step before its launch was over.
         row["exposed"] = start.query()
@@ -227,15 +150,17 @@ class Worker(gpu_worker.Worker):
         while self.pending and self.pending[0][2].query():
             row, start, end = self.pending.popleft()
             row["elapsed_s"] = start.elapsed_time(end) / 1e3
-            row["evicted_s"] += self._evicted_s()
+            row["evicted_s"] += _evicted_s(self.kfd)
             self.sink.write(json.dumps(row) + "\n")
+        ended = self.pending[0][0]["step"] if self.pending else self.rows
+        Worker.left = time.monotonic(), ended
         return output
 
 
 def stamp(core) -> None:
     """Have each engine core of vLLM's module `core` write what it is `_allowed`, then
     a line a step: when its schedule started, its output arrived and was handed over,
-    and its requests."""
+    its requests, and where it has them `W_take` and `W_loop_before`."""
     loop = core.EngineCoreProc.run_busy_loop
 
     def run_busy_loop(self):
@@ -243,14 +168,17 @@ def stamp(core) -> None:
         out = json.loads(os.environ[RECORD])["out"]
         file = Path(out, f"engine-dp{rank}.jsonl")
         sink = file.open("w", buffering=1)
-        sink.write(json.dumps(_allowed()) + "\n")
+        sink.write(json.dumps(serve_record._allowed()) + "\n")
         schedule, post_step = self.scheduler.schedule, self.post_step
         update = self.scheduler.update_from_output
         steps, lens, asks = collections.deque(), {}, {}
-        count, taken = 0, None
+        count, taken, resumed, loop_s = 0, None, None, None
 
         def scheduled(*args, **kwargs):
+            nonlocal resumed, loop_s
             now = time.monotonic()
+            if resumed is not None:
+                resumed, loop_s = None, now - resumed
             so = schedule(*args, **kwargs)
             if so.total_num_scheduled_tokens:
                 steps.append((now, so))
@@ -259,26 +187,35 @@ def stamp(core) -> None:
         def updated(so, *args, **kwargs):
             nonlocal taken
             if so.total_num_scheduled_tokens:
-                taken = (time.monotonic(), *steps.popleft())
-                if taken[2] is not so:
+                taken = (time.monotonic(), Worker.left, *steps.popleft())
+                if taken[3] is not so:
                     raise ValueError("vLLM took a step's output out of order")
             return update(so, *args, **kwargs)
 
-        def posted(*args, **kwargs):
-            nonlocal taken, count
+        def posted(model_executed):
+            nonlocal taken, count, resumed, loop_s
             handed = time.monotonic()
-            post_step(*args, **kwargs)
+            Worker.left = resumed = None
             if taken is None:
-                return
-            arrived, now, so = taken
+                return post_step(model_executed)
+            arrived, left, now, so = taken
             view = project.batch_view(so, lens, asks)
             row = {"step": count, "now": now, "arrived": arrived, "handed": handed}
             row["requests"] = [
                 (r.query_tokens, r.context_tokens, r.decode) for r in view.requests
             ]
             row["logprobs"] = view.logprobs is not None
+            if left and left[1] > count:
+                row["W_take"] = arrived - left[0]
+            if loop_s is not None:
+                row["W_loop_before"] = loop_s
             sink.write(json.dumps(row) + "\n")
-            count, taken = count + 1, None
+            count, taken, loop_s = count + 1, None, None
+            # Without work left the loop waits for a request, and without a step run
+            # it may sleep.
+            if model_executed and self.has_work():
+                resumed = time.monotonic()
+            post_step(model_executed)
 
         self.scheduler.schedule = scheduled
         self.scheduler.update_from_output = updated
@@ -286,103 +223,6 @@ def stamp(core) -> None:
         loop(self)
 
     core.EngineCoreProc.run_busy_loop = run_busy_loop
-
-
-def _lines(file: Path) -> list[dict]:
-    """The lines of `file` that were written whole."""
-    lines = file.read_text().splitlines(keepends=True)
-    return [json.loads(line) for line in lines if line.endswith("\n")]
-
-
-def _step(dp: int, engine: dict, ranks: tuple[dict, ...], free_at: float) -> dict:
-    """The step of its engine core's line and its workers', whose first one gives
-    its times, with the label it gives, if any. The host was free to launch it at
-    `free_at`."""
-    worker = ranks[0]
-    requests = tuple(RequestShape(*row) for row in engine["requests"])
-    tokens = sum(r.query_tokens for r in requests)
-    if (engine["step"], tokens) != (worker["step"], worker["tokens"]):
-        raise ValueError(
-            f"DP rank {dp}'s files are of different steps: {engine}, {worker}"
-        )
-    step = {"dp": dp, "step": worker["step"], "requests": requests}
-    step["logprobs"] = engine.get("logprobs", False)  # an older record says nothing
-    step |= {n: engine[n] for n in ("now", "arrived")}
-    step |= {n: worker[n] for n in ("launch_end", "read_s", "elapsed_s")}
-    step["evicted_s"] = max(rank["evicted_s"] for rank in ranks)
-    # A rank whose kernels waited for its launch kept the others' waiting too.
-    exposed = any(rank["exposed"] for rank in ranks)
-    if worker["kind"] == "held" and not (exposed or step["evicted_s"]):
-        step["device_s"] = worker["elapsed_s"]
-    elif worker["kind"] == "free" and engine["now"] >= free_at:
-        launched = worker["launched"]
-        step["E"] = launched - engine["now"]
-        launch = worker["launch_end"] - launched
-        step["W_launch"] = launch - worker["read_s"] - worker["blocked_s"]
-        step["W_post"] = engine["handed"] - engine["arrived"]
-    return step
-
-
-def read(out) -> dict:
-    """The record in the directory `out`: the two ``keys`` by law, the ``node``
-    (``host``, ``cards`` and, of the engine core and each worker, by its file's name,
-    what it is `_allowed`, ``processes``), the stated ``settings``, and the ``steps``,
-    each DP rank's in the order it ran them. Every step has its ``requests``, whether
-    it computed output ``logprobs``, ``now``, ``launch_end``, ``arrived``, ``read_s``
-    and ``elapsed_s``, on one clock, and ``evicted_s``, the most KFD stopped a rank's
-    queues for in or near it; a held one has ``device_s``, and a free one that did not
-    wait for the launch before it ``E``, ``W_launch`` and ``W_post``."""
-    out = Path(out)
-    ended = json.loads((out / "node.json").read_text())
-    heads, steps, processes = [], [], {}
-    for dp in range(len(list(out.glob("worker-dp*-0.jsonl")))):
-        files = sorted(out.glob(f"worker-dp{dp}-*.jsonl"))
-        (head, *others), *ranks = zip(*map(_lines, files))
-        tp = head["keys"][Kind.HOST_LAWS.value]["tensor_parallel_size"]
-        if len(files) != tp:
-            raise ValueError(
-                f"{out} holds {len(files)} of DP rank {dp}'s {tp} TP ranks' files"
-            )
-        heads.append(head)
-        ran = _lines(out / f"engine-dp{dp}.jsonl")
-        core = None if not ran or "step" in ran[0] else ran.pop(0)  # an older record's
-        processes[f"engine-dp{dp}"] = core
-        processes |= {f.stem: r.get("allowed") for f, r in zip(files, (head, *others))}
-        free_at = -math.inf
-        # The last steps' device seconds, or their outputs, may be of no line.
-        for engine, lines in zip(ran, ranks):
-            steps.append(_step(dp, engine, lines, free_at))
-            free_at = lines[0]["launch_end"]
-    first = heads[0]
-    for head in heads:
-        for law, key in head["keys"].items():
-            if moved := differ(first["keys"][law], key):
-                raise ValueError(f"the DP ranks' {law} keys differ in {moved}")
-    if len(heads) != first["keys"][Kind.HOST_LAWS.value]["data_parallel_size"]:
-        raise ValueError(f"{out} holds {len(heads)} DP ranks' files, not every one's")
-    settings = first["settings"] | {"hold_s": first["hold_s"], "serve": ended["serve"]}
-    at = {"host": ended["host"], "cards": ended["cards"], "processes": processes}
-    return {"keys": first["keys"], "node": at, "settings": settings, "steps": steps}
-
-
-def _card(gpu: dict) -> dict:
-    """The card `gpu`, as `node._device` lists it, with its partition modes and
-    power cap, which no law's key states."""
-    at = Path(node.PCI, gpu["bus"])
-    [cap] = at.glob("hwmon/hwmon*/power1_cap")
-    return gpu | {
-        "compute_partition": (at / "current_compute_partition").read_text().strip(),
-        "memory_partition": (at / "current_memory_partition").read_text().strip(),
-        "power_cap_w": int(cap.read_text()) / 1e6,
-    }
-
-
-def _core_mhz(gpu: dict) -> float | None:
-    """The core clock of the card `gpu` now, None where it is under `BUSY`."""
-    at = Path(node.PCI, gpu["bus"])
-    [clock] = at.glob("hwmon/hwmon*/freq1_input")
-    busy = int((at / "gpu_busy_percent").read_text())
-    return int(clock.read_text()) / 1e6 if busy >= BUSY else None
 
 
 def main(argv=None) -> None:
@@ -395,47 +235,8 @@ def main(argv=None) -> None:
     args = p.parse_args(argv)
     if not (args.host and args.image):
         p.error("--host and --image name the node and the image, and one is empty")
-    platform, cards = measure._platform(args.gpu), node._device(args.gpu)
-    cards = [_card(gpu) for gpu in cards]
-    measure._quiet(args.gpu, "before the start")
-    args.out.mkdir(parents=True)
-    out = args.out.absolute()
-    told = {"out": str(out), "cards": len(cards), "platform": platform}
-    told["image"] = args.image
-    env = {RECORD: json.dumps(told), "HIP_VISIBLE_DEVICES": node.hip_visible(args.gpu)}
-    drop = (runfile.ENV, runfile.CLOCK_ENV)
-    env = {k: v for k, v in os.environ.items() if k not in drop} | env
-    clocks = [[] for _ in cards]
-    with node._stop_signals() as stopped, (out / "server.log").open("w") as sink:
-        kfd = node._kfd()
-        server = subprocess.Popen(
-            ["vllm", "serve", *args.serve, "--worker-cls", WORKER],
-            stdout=sink,
-            stderr=subprocess.STDOUT,
-            env=env,
-            start_new_session=True,
-        )
-        try:
-            while not stopped:
-                try:
-                    server.wait(node.POLL_S)
-                    break
-                except subprocess.TimeoutExpired:
-                    for gpu, samples in zip(cards, clocks):
-                        with suppress(OSError):  # the driver answers none now and then
-                            samples.append(_core_mhz(gpu))
-        finally:
-            node._stop(server.pid, kfd)
-            server.wait()
-    if not stopped:
-        raise ValueError(f"the server ended by itself; see {out / 'server.log'}")
-    measure._quiet(args.gpu, "after the stop")
-    for gpu, samples in zip(cards, clocks):
-        loaded = [mhz for mhz in samples if mhz is not None]
-        gpu["core_mhz"] = statistics.median(loaded) if loaded else None
-    ended = {"host": args.host, "cards": cards, "serve": args.serve}
-    write_whole(out / "node.json", json.dumps(ended, indent=1) + "\n")
-    print(out)
+    command = ["vllm", "serve", *args.serve, "--worker-cls", WORKER]
+    serve_record.serve(args, command, RECORD)
 
 
 if __name__ == "__main__":

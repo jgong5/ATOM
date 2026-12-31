@@ -220,11 +220,11 @@ def test_a_dummy_s_engine_loop_leaves_out_its_rank_s_holds(tmp_path):
     and its forward's segments keep theirs."""
     lines = [_line(0, False, 0, pull=400), _line(1, True, 1000, pull=1350)]
     starts, busy = [450, 1400], [False, True]
-    [(step, _, plain, _)] = _dummy_hosts(lines, {1: 8}, frozenset(), None, starts, busy)
+    [(step, _, plain, _)] = _dummy_hosts(lines, {1: 8}, {}, None, starts, busy)
     record = tmp_path / "dp1.jsonl"
     _holds(record, [(500, 700)])
     join_holds(lines, record.with_suffix(holds.SUFFIX))
-    [(_, _, host, _)] = _dummy_hosts(lines, {1: 8}, frozenset(), None, starts, busy)
+    [(_, _, host, _)] = _dummy_hosts(lines, {1: 8}, {}, None, starts, busy)
 
     assert step == 1 and plain["E"] == pytest.approx((1000 - 450) * 1e-9)
     assert host["E"] == pytest.approx((1000 - 450 - 200) * 1e-9)

@@ -75,12 +75,12 @@ import errno
 import functools
 import itertools
 import os
-import sys
 from typing import Annotated
 
 import msgspec
 import numpy as np
 
+from compass.core import hooks
 from compass.core.carriers import JSON_DECODER, RELAYED_JSON
 
 #: The response key whose integers the prefill side writes with msgspec.
@@ -313,11 +313,7 @@ def install(side: str | None, ids_dir: str | None = None) -> None:
 def _servers() -> list:
     """ATOM's API server modules in this process: run as ``__main__``
     (``python -m``, `compass.engines.atom.drive.on_arch`), imported, or both."""
-    found = {}
-    for mod in (sys.modules.get("__main__"), sys.modules.get(SERVER)):
-        if getattr(getattr(mod, "__spec__", None), "name", None) == SERVER:
-            found[id(mod)] = mod
-    return list(found.values())
+    return hooks.modules_running(SERVER)
 
 
 def _submitting(submit):

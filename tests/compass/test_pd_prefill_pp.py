@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 import test_kv_remote_prefill
+from aiter_stub import stubbed_aiter
 from capabilities import ROOFLINE, capability, cost_overrides
 from test_dp_slice import DP_MACHINE, _deployment
 from test_kv_remote_prefill import (
@@ -55,6 +56,7 @@ from test_vertical_slice import (
 
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
 from atom.models.utils import get_pp_indices
+from atom.utils import envs
 from compass.core.clock import LpId
 from compass.core.runtime import LPRuntime
 from compass.core.step_table import StepTable
@@ -404,3 +406,10 @@ def test_the_write_ends_where_both_ends_compute_it(pipeline):
     )
     assert 1 <= len(polls("engine-D", ready, forward)) <= 2
     assert 1 <= len(polls(head, done, freed)) <= 2
+    with stubbed_aiter():
+        from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as poll
+    assert freed < done + 2 * poll, "a wake between the free and the head's end"
+    # An engine left with nothing to do waits straight to +inf: no LP's clock
+    # reaches an engine's first metrics push after the start.
+    last = max(float(r[2]) for r in rows if r[2] != "inf")
+    assert last < envs.ATOM_METRICS_UPDATE_INTERVAL_S

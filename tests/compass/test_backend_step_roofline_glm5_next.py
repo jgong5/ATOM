@@ -89,10 +89,10 @@ INDEXER = Module("indexer", "kpool_index", (2, 8, 4, TOP), "fp8")
 def test_the_k_pool_indexer_by_hand(spec):
     # A prefill past the top k scores its queries. The first request's 6 new
     # queries at 5..10 see 1, 1, 1, 2, 2, 2 pooled keys, the second's at 1..3
-    # none: 9 scores. Its 2 pooled keys are read once and the one it
-    # completes (10 // 4 - 4 // 4) written once; each of the 9 tokens reads
-    # its fp8 query and its bf16 key and pooling gate.
-    moved = 2 * 8 + 9 * (2 * 8 + 2 * 8 * 2) + 1 * 8
+    # none: 9 scores. Of its 2 pooled keys the one it completes
+    # (10 // 4 - 4 // 4) is written once and the other read once; each of the
+    # 9 tokens reads its fp8 query and its bf16 key and pooling gate.
+    moved = 1 * 8 + 1 * 8 + 9 * (2 * 8 + 2 * 8 * 2)
     by_hand = Work({"fp8": 2 * 2 * 8 * 9}, moved)
     prefill = view((6, 10, False), (3, 3, False))
     assert _price([INDEXER], prefill, spec)["roofline.kpool_index"] == pytest.approx(
@@ -104,6 +104,21 @@ def test_the_k_pool_indexer_by_hand(spec):
     assert _price([INDEXER], decode, spec)["roofline.kpool_index"] == pytest.approx(
         _module(by_hand, spec)
     )
+
+
+@BOUND
+def test_the_k_pool_indexer_moves_a_key_it_writes_and_scores_once(spec):
+    # A decode at 8 writes its second pooled key and reads its first. Beside it a
+    # prefill past the top k writes 1 and reads 1, one within it only writes its 1.
+    row, token = 2 * 8 + 2 * 8 * 2, 2 * 8 * 2
+    for rows, scores, moved in (
+        ([(1, 8, True)], 2, 2 * 8 + row),
+        ([(1, 8, True), (6, 10, False)], 2 + 9, 4 * 8 + 7 * row),
+        ([(1, 8, True), (4, 6, False)], 2, 3 * 8 + row + 4 * token),
+    ):
+        got = _price([INDEXER], view(*rows), spec)["roofline.kpool_index"]
+        by_hand = Work({"fp8": 2 * 2 * 8 * scores}, moved)
+        assert got == pytest.approx(_module(by_hand, spec))
 
 
 @BOUND

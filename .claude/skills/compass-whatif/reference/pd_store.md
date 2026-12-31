@@ -18,8 +18,8 @@ AgentX/InferenceX single runs on MI355X with forced acceptance unless stated.
   (`compass/engines/atom/drive/runfile.py`). The latest Flash-PD stack and every PD-SA point ran with it **off**:
   set 0 to reproduce them. In simulation it needs a router LP: a 1P1D without `--dp-aware` hangs
   (jgong5/ATOM#4426, open), and the hit column misreports cached tokens under it (#4430, open). A pipelined (PP)
-  prefill refuses it; ADVICE.md leaves it out of a search: set it 0 in each prefill side's `env` there
-  (`coverage.md` section 5).
+  prefill refuses it; ADVICE.md leaves it out of a search: a deployment that runs it waits for that support,
+  and one that turns it off states 0 in each prefill side's `env` (`coverage.md` section 5).
 - **An omitted `kv_connector` means MoRI-IO**, not Mooncake (`atom/kv_transfer/disaggregation/factory.py`).
   MoRI-IO is refused in simulation and by DeepSeek-V4.1.
 - **The engine's prefix-cache hit rate counts HBM only.** Read a tier's contribution from the realised hit

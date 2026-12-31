@@ -33,6 +33,9 @@ vllm)
 sglang)
     image=lmsysorg/sglang:v1.0.0-rocm724-mi30x@sha256:b1284dbf87da3bbdc38937d84d19e4dbe8d2da1247496ccc9ee3d7401b17ed9b
     upstream=https://github.com/sgl-project/sglang tag=v1.0.0 src=python/sglang/
+    # At each start the image tries for 10 s to install the Rust prefix cache's toolchain; a
+    # start that finds it half installed can fail. Python's needs none.
+    MVP_RUN_ARGS="-e SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND=python ${MVP_RUN_ARGS:-}"
     ;;
 *)
     echo "usage: $0 vllm|sglang" >&2

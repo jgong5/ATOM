@@ -216,10 +216,9 @@ the characters its stored-prefix search compared, and a ``decode`` in their plac
 ``fixed_s`` alone over ``tokens``, the ``[lo, hi]``
 token counts outside which a decode is refused and charged 0 s; ``http_intake``,
 ``fixed_s`` and ``per_byte_s``, with ``idle_s`` optional and ``bytes``, the
-``[lo, hi]`` body bytes it was fitted over, outside which an intake is refused
-and charged 0 s, but for a body above ``hi`` and at most ``hi`` times the
-factor `INTAKE_EXTRAP_ENV` states, which is priced by the term and handed in
-as extrapolated (`http_intake_extrap`); a prefill-decode run's prefill entry's ``relay``,
+``[lo, hi]`` body bytes it was fitted over, outside which an intake is priced
+by the term all the same and handed in as extrapolated
+(`intake_extrapolated`); a prefill-decode run's prefill entry's ``relay``,
 ``fixed_s`` and ``per_byte_s``, with ``bytes`` optional, the time a response
 takes from prefill's server to decode's app call through the router, whose
 part past ``router_s`` decode's API server loop serves each relayed response,
@@ -545,7 +544,6 @@ RUN_SWITCHES = (
     "COMPASS_KV_SEND_CARD",
     "COMPASS_PREFILL_PHASE_MAX",
     "COMPASS_PREFILL_WAITS_PREVIOUS",
-    "COMPASS_INTAKE_HULL_EXTRAP",
     "COMPASS_DP_DUMMY_NO_DRAFT",
     "COMPASS_REPLAY_STALLS",
     "COMPASS_TOKENIZER_GIL",
@@ -557,6 +555,7 @@ RUN_SWITCHES = (
     "COMPASS_HTTP_INTAKE_UVLOOP",
     "COMPASS_HTTP_INTAKE_UVLOOP_CONN",
     "COMPASS_HTTP_INTAKE_UVLOOP_STEPS",
+    "COMPASS_HTTP_TURN_SIZE_WEIGHT",
     "COMPASS_HTTP_ADMIT",
     "COMPASS_LP_PLACE",
     "COMPASS_ROUTER_POOL",
@@ -1653,15 +1652,18 @@ def publish_transfer(
     slot_after_blocks: bool = False,
     image_bytes: int = 0,
     heads_tp: int | None = None,
+    draft_bytes: int = 0,
 ) -> None:
     """Write one paged KV block's bytes, the state slot a transfer moves beside
     a request's blocks, or after them, the staging row it moves in a second
     write, and the state image an lmcache save carries, as a runner at TP `tp`
     planned them, where `_planned_transfer` and `_lmcache_plan` read them.
     `heads_tp`, `tp` when None, is the width its attention splits KV heads
-    over: 1 under DP attention."""
+    over: 1 under DP attention. `draft_bytes` is the draft's part of the
+    block's bytes."""
     planned = {
         "block_bytes": int(block_bytes),
+        "draft_bytes": int(draft_bytes),
         "tp": tp,
         "heads_tp": tp if heads_tp is None else int(heads_tp),
         "slot_bytes": int(slot_bytes),
@@ -1719,6 +1721,38 @@ def _rank_writes(planned: dict, prefill: list[str]) -> dict:
     return out
 
 
+def landed_blocks(planned: dict, p: str, d: str) -> dict[int, int]:
+    """By stage of prefill `p`, the bytes one of its blocks lands on the ranks
+    of `d`, a decode at a wider TP, between them, where ATOM lands the write.
+    Each rank takes its heads of a region split by head and the whole of any
+    other, so a region lands at `d`'s TP times what one rank holds of it. The
+    target's layers and the draft, which the last stage alone holds, mix the
+    two kinds differently, so each lands by a factor of its own; the target's
+    is its layers' mean, exact where all are alike (MiniMax-M3.1). Refused,
+    naming both, where one side alone holds a draft: ATOM lands no region the
+    other side lacks (`pair_units`)."""
+
+    def held(u: str, key: str) -> int:
+        return sum(s[key] for s in planned[u].values())
+
+    draft, d_draft = held(p, "draft_bytes"), held(d, "draft_bytes")
+    if bool(draft) != bool(d_draft):
+        raise ValueError(
+            f"{p} plans {draft} B of a draft's KV in a block and {d} {d_draft} B: "
+            "ATOM lands a draft's KV only where both sides hold it"
+        )
+    tp, target = planned[d][0]["tp"], held(p, "block_bytes") - draft
+    target_lands = tp * (held(d, "block_bytes") - d_draft) / target
+    draft_lands = tp * d_draft / draft if draft else 0.0
+    return {
+        k: round(
+            (s["block_bytes"] - s["draft_bytes"]) * target_lands
+            + s["draft_bytes"] * draft_lands
+        )
+        for k, s in planned[p].items()
+    }
+
+
 def _planned_transfer(config) -> tuple:
     """One transfer model per prefill stage, each pricing the block, the state
     slot and the staging row that stage's runner planned, once every engine of
@@ -1739,7 +1773,8 @@ def _planned_transfer(config) -> tuple:
     (`staging_config.minimax_landing_admitted`: its MiniMax landing switch
     ``ATOM_PD_MINIMAX_LANDING``, opt-in, on MiniMax-M3 without decode context
     parallelism), a decode at a wider TP than the prefill's lands it instead,
-    its TP times its block per prefill block, each stage's write rounded to
+    its TP times its block per prefill block, each stage's write what its own
+    layers and a draft on it land (`landed_blocks`), rounded to
     the byte. A prefill above TP1 into a decode at another TP is refused
     after those checks: a write between TP sizes is priced only from a TP1
     prefill, the one producer ATOM's connector cuts KV heads from."""
@@ -1766,7 +1801,7 @@ def _planned_transfer(config) -> tuple:
     # ATOM's own MiniMax P/D landing, where the engine's Mooncake connector
     # admits it for this engine's config: it, not the rank-by-rank writes,
     # prices a wider decode's block.
-    landing, lands = 1.0, minimax_landing_admitted(config)
+    landed, lands = None, minimax_landing_admitted(config)
     received = {} if lands else _rank_writes(planned, prefill)
     for key, what in (
         ("block_bytes", "KV block"),
@@ -1784,6 +1819,8 @@ def _planned_transfer(config) -> tuple:
                 and key == "block_bytes"
                 and u not in prefill
                 and tp_u > tp_p
+                # Refuses a draft on one side by name, whatever the blocks' bytes.
+                and (own := landed_blocks(planned, prefill[0], u))
                 and tp_u * sum(b) >= sum(first) > sum(b)
             ):
                 # Where ATOM lands: a decode at a wider TP than
@@ -1791,16 +1828,15 @@ def _planned_transfer(config) -> tuple:
                 # decodes, as ATOM's landing does): each decode rank takes its own
                 # block, its head slice of each sharded region and each
                 # replicated region whole, so the wire carries the decode's TP
-                # times its block per prefill block, each prefill stage its
-                # share of it.
-                scale = tp_u * sum(b) / sum(first)
-                if landing not in (1.0, scale):
+                # times its block per prefill block, each prefill stage what
+                # its own layers and draft land of it.
+                if landed not in (None, own):
                     raise ValueError(
-                        f"{u} lands a prefill block at {scale:.4f} its bytes and "
-                        f"another decode at {landing:.4f}: one prefill prices one "
+                        f"{u} lands a prefill block at {own} B by stage and "
+                        f"another decode at {landed} B: one prefill prices one "
                         "write"
                     )
-                landing = scale
+                landed = own
                 continue
             if b != first if u in prefill else sum(b) != sum(first):
                 (a, x), (c, y) = (
@@ -1843,19 +1879,15 @@ def _planned_transfer(config) -> tuple:
             # Written rank by rank, each stage's write carries its block's
             # share of what the decode ranks receive (`_rank_writes`): a stage
             # whose split and whole regions stand in another ratio than the
-            # others' is priced at the mean. Where ATOM lands, its block at the
-            # landing's scale. Its whole block otherwise.
-            (
-                round(s["block_bytes"] * landing)
-                if lands
-                else s["block_bytes"] * wire // whole
-            ),
+            # others' is priced at the mean. Where ATOM lands, what its own
+            # layers and draft land. Its whole block otherwise.
+            landed[k] if landed else s["block_bytes"] * wire // whole,
             scope,
             s["slot_bytes"],
             s["staging_bytes"],
             s["slot_after_blocks"],
         )
-        for _, s in sorted(stages.items())
+        for k, s in sorted(stages.items())
     )
     if (models[0].serve is not None) != bool(run.get(KV_SERVE, False)):
         raise ValueError(
@@ -2794,6 +2826,7 @@ def engine(config):
             holds.install(record / f"dp{rank}{holds.SUFFIX}")
         return contextlib.nullcontext()
     hooks.install(compass.engines.adapter("atom").clock_modules)
+    _no_gil_yields()
     from compass.engines.atom.kv.connector import serial_slots_on
     from compass.engines.atom.kv.stage_stream import note_at_price
 
@@ -2834,6 +2867,7 @@ def engine(config):
     _store_shell(config, run)
     _hand_copies()
     utils.LP_OF_RANK = dict.fromkeys(range(pc.data_parallel_size), lp)
+    _answer_kv_aggregation(config)
     _member = f"dp{pc.data_parallel_rank}" if pc.data_parallel_size > 1 else None
     if _member is not None:
         # Under the clock's wrap, so a call settles before it waits on its peers.
@@ -2866,6 +2900,37 @@ def engine(config):
     if _member is not None:
         inner = shm_collectives.attaching_engine_group(inner)
     return sleeping_workers(inner)
+
+
+#: ``1``: a simulated engine's loop keeps ATOM's `yield_gil`, to check that a
+#: run's bytes do not depend on `_no_gil_yields`, which otherwise makes it a
+#: no-op. Unset, empty or ``0``: the no-op.
+GIL_YIELD_CHECK_ENV = "COMPASS_GIL_YIELD_CHECK"
+
+
+def _no_gil_yields() -> None:
+    """Make ATOM's `yield_gil` (``time.sleep(0)``, after a step's outputs and on
+    an idle pass of the engine loop and of the pipeline head's) a no-op in this
+    engine process, unless `GIL_YIELD_CHECK_ENV` keeps it (`switch_on`).
+
+    In a run the yield orders wall time alone. The loop's other threads carry
+    only what the clock stamps or releases: the output thread sends what
+    `clock.RelayQueue` stamped at its put, and the loop waits, blocked, for a
+    receiving thread to handle each message a grant releases to it. A thread
+    ready to run gets the GIL at the loop's next blocking call, or at CPython's
+    forced switch. `pp_engine_core` imports the name, so both modules' names
+    are replaced."""
+    from compass.core.switches import switch_on
+
+    if switch_on(GIL_YIELD_CHECK_ENV):
+        return
+    from atom.model_engine import engine_core, pp_engine_core
+
+    def yield_gil() -> None:
+        """A simulated engine's loop yields nothing (`_no_gil_yields`)."""
+
+    for module in (engine_core, pp_engine_core):
+        module.yield_gil = yield_gil
 
 
 @contextlib.contextmanager
@@ -3449,6 +3514,136 @@ def _hand_copies() -> None:
     AsyncIOProcManager.call_func = handing
 
 
+#: Set to 1 (opt-in, untimed: a check), an engine whose workers run
+#: `CompassModelRunner` still sends each KV aggregation poll to them, and every
+#: rank's reply must be an empty `KVConnectorOutput`, in by `clock.REPLY_WAIT_S`;
+#: otherwise the run raises. Unset or 0, the engine answers the poll itself
+#: (`_answer_kv_aggregation`).
+AGG_CHECK = "COMPASS_AGG_CHECK"
+#: Under `AGG_CHECK`, a line every this many polls checked, a manager.
+AGG_CHECK_EVERY = 10000
+
+
+class _CheckedAggregator:
+    """`AGG_CHECK`: the manager's aggregator, which first checks that every
+    rank's reply is the empty one a simulated worker gives."""
+
+    def __init__(self, inner, label: str) -> None:
+        self.inner, self.label, self.checked = inner, label, 0
+
+    def aggregate(self, worker_outputs):
+        from atom.kv_transfer.disaggregation.types import KVConnectorOutput
+
+        bad = [(k, o) for k, o in enumerate(worker_outputs) if o != KVConnectorOutput()]
+        if len(worker_outputs) != self.inner.world_size or bad:
+            raise RuntimeError(
+                f"{AGG_CHECK}: {self.label}: {len(worker_outputs)} replies of "
+                f"{self.inner.world_size}, not empty: {bad!r}"
+            )
+        self.checked += 1
+        if self.checked == 1 or self.checked % AGG_CHECK_EVERY == 0:
+            logging.getLogger(__name__).info(
+                "compass: KV aggregation check, %s: %d polls checked empty",
+                self.label,
+                self.checked,
+            )
+        return self.inner.aggregate(worker_outputs)
+
+
+def _simulated_leaves(config) -> str | None:
+    """Why `config`'s workers may report a finished KV transfer, or None when
+    they cannot: the worker class the connector factory builds for every leaf
+    connector (`KVConnectorFactory.leaf_connectors`, `multi` expanded) is a
+    `SimulatedKVConnector` keeping its `get_finished`, ``(set(), set())``."""
+    from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
+    from compass.engines.atom.kv.connector import SimulatedKVConnector
+
+    leaves = KVConnectorFactory.leaf_connectors(config)
+    if not leaves:
+        return f"no leaf connector ({leaves!r})"
+    for name, leaf in leaves:
+        worker = KVConnectorFactory._worker_class(name, leaf)
+        if not (
+            issubclass(worker, SimulatedKVConnector)
+            and worker.get_finished is SimulatedKVConnector.get_finished
+        ):
+            return f"leaf {name!r}'s worker is {worker!r}"
+    return None
+
+
+def _answer_kv_aggregation(config) -> None:
+    """Have an engine whose workers run `CompassModelRunner` answer its KV
+    aggregation poll (`async_proc_aggregation`) itself, once in a process,
+    where every leaf connector's worker class is a `SimulatedKVConnector`
+    keeping its `get_finished` (`_simulated_leaves`): a simulated worker that
+    reports a completion leaves every poll to the workers.
+
+    Such a worker builds every KV connector as `SimulatedKVConnector`:
+    `compass`'s, and the `lmcache_mp`, `lmcache_offload` and `mooncake_store`
+    halves its `allocate_kv_cache` substitutes (`SimulatedStoreWorker`
+    overrides no `get_finished`), or ATOM's `MultiConnector` over them; it
+    refuses any other. Each `get_finished` answers ``(set(), set())``, so
+    ATOM's `ModelRunner.async_proc_aggregation` answers every poll with an
+    empty `KVConnectorOutput`. With the clock installed each rank's reply is
+    waited for (`clock.reply_queue`), so ATOM's pipelined poll returns the
+    aggregate of empty replies at every call, never None. The replies travel
+    on plain zmq, no clock channel, and the worker's call reads no clock and
+    writes nothing the run reads. So the poll is answered here, through the
+    manager's own aggregator with one empty reply a rank, as ATOM's would
+    aggregate the workers': no ring write, no worker wake, no reply to wait
+    for. A reply's arrival also set the manager's `kv_progress_event`, which
+    ends the engine's wall-time wait for KV progress
+    (`EngineCore._wait_for_kv_progress`); the answer sets it too."""
+    from atom.kv_transfer.disaggregation.aggregator import KVOutputAggregator
+    from atom.kv_transfer.disaggregation.types import KVConnectorOutput
+    from atom.model_engine.async_proc import AsyncIOProcManager
+
+    call = AsyncIOProcManager.call_func_with_aggregation
+    if getattr(call, "compass_answered", False):
+        return
+    why = _simulated_leaves(config)
+    logging.getLogger(__name__).info(
+        "compass: KV aggregation %s",
+        "answered by the engine" if why is None else f"left to the workers: {why}",
+    )
+    if why is not None:
+        return
+    ours = COMPASS_RUNNER_QUALNAME.rsplit(".", 1)[-1]
+
+    @functools.wraps(call)
+    def answered(self, func_name, *args, **kwargs):
+        if (
+            func_name != "async_proc_aggregation"
+            or args
+            or getattr(self, "runner_label", None) != ours
+            or clock.installed() is None
+        ):
+            return call(self, func_name, *args, **kwargs)
+        if self.kv_output_aggregator is None:
+            self.kv_output_aggregator = KVOutputAggregator(world_size=self.proc_num)
+        if os.environ.get(AGG_CHECK, "0") in ("", "0"):
+            # As each rank's reply sets it on arrival (`process_kv_output_sockets`).
+            if self.kv_progress_event is not None:
+                self.kv_progress_event.set()
+            return self.kv_output_aggregator.aggregate(
+                [KVConnectorOutput() for _ in range(self.proc_num)]
+            )
+        if not isinstance(self.kv_output_aggregator, _CheckedAggregator):
+            self.kv_output_aggregator = _CheckedAggregator(
+                self.kv_output_aggregator, self.label
+            )
+        out = call(self, func_name, *args, **kwargs)
+        if out is None:
+            raise RuntimeError(
+                f"{AGG_CHECK}: {self.label}: a rank's KV aggregation reply did not "
+                f"come in {clock.REPLY_WAIT_S} s"
+            )
+        return out
+
+    answered.compass_answered = True
+    AsyncIOProcManager.call_func_with_aggregation = answered
+
+
 @contextlib.contextmanager
 def _named(inner):
     """`inner`, with `NOW_ENV` set for the processes started in it."""
@@ -3506,12 +3701,15 @@ def runner(model_runner, tree) -> None:
     run = spec()
     if run is None:
         return
+    import dataclasses
+
     from compass.cost.artifacts import machine_platform
     from compass.cost.cost import IDLE_GROUP_PERIOD
     from compass.cost.memory import ModelTerms, device_readings
     from compass.cost.memory.check import record
     from compass.cost.registry import priced_key
     from compass.engines.atom.features import architecture, provider, stated
+    from compass.engines.atom.run.mono_plan import under_pool
     from compass.engines.atom.runner.overrides import (
         ADMISSION_IN_E,
         HostDeviceRecurrence,
@@ -3599,9 +3797,15 @@ def runner(model_runner, tree) -> None:
         )
     ep = ep_width(tree) if OP_GRAPH in run else 1
     routed = provider(architecture(config)).routed(plan)
-    backend = build_backend(
-        run, deployment(run, config, machine, tree, ep, lazy, features=routed)
-    )
+    made = deployment(run, config, machine, tree, ep, lazy, features=routed)
+
+    def priced(modules):
+        backend = build_backend(run, dataclasses.replace(made, modules=modules))
+        if lazy is not None:
+            _timed(getattr(backend, "first", backend), lazy)
+        return backend
+
+    backend = priced(made.modules)
     measured = memory.load(
         run.get("store"), config, machine, model_runner.rank, carried
     )
@@ -3610,8 +3814,6 @@ def runner(model_runner, tree) -> None:
     # reading warmed up with are the ones this deployment's warmup runs.
     warmup = measured.values["warmup_tokens"]
     model = ModelTerms.from_tree(tree, activations=measured.activations())
-    if lazy is not None:
-        _timed(getattr(backend, "first", backend), lazy)
     if pp > 1 and tp > 1 and not hasattr(backend, "all_gather_s"):
         from atom.utils import envs
 
@@ -3622,6 +3824,14 @@ def runner(model_runner, tree) -> None:
                 "set ATOM_PP_SEND_ALLGATHER=0"
             )
     install_cost_backend(model_runner, backend)
+    if any(m.mono for m in made.modules):
+
+        def pooled(blocks):  # the pool is sized after the model is built
+            modules = under_pool(config, made.modules, blocks)
+            fits = modules is made.modules
+            install_cost_backend(model_runner, backend if fits else priced(modules))
+
+        model_runner.compass_pooled = pooled
     if NOW_ENV in os.environ:
         now = Path(os.environ[NOW_ENV])
         model_runner.compass_raised_file = _raised_file(now, model_runner.rank)
@@ -3780,6 +3990,7 @@ def deployment(
         "dp": config.parallel_config.data_parallel_size,
         "ep": ep,
         "padded": run.get("padding", "executed") != "none",
+        "rectangular": True,  # `ForwardMode._running_tokens`
     }
     roofline = tree is not None and (run.get(STEP_ROOFLINE) is True or STEP_GRID in run)
     if STEP_LINEAR in run or roofline:
@@ -3792,9 +4003,12 @@ def deployment(
         fields["stack_layers"] = end - start
     if roofline:
         from compass.engines.atom.run.modules import drafter, walk
+        from compass.engines.atom.runner.overrides import simulated_arch
 
-        # A stage's walk holds only its own layers; it states their share.
-        fields["modules"] = walk(tree, drafter(config))
+        # A stage's walk holds only its own layers; it states their share. It asks
+        # the modules what the build asked, of the same device.
+        with simulated_arch():
+            fields["modules"] = walk(tree, drafter(config))
         hf = config.hf_config
         fields["hidden"] = getattr(hf, "text_config", hf).hidden_size
     if roofline or DEVICE_TIME_FACTOR in run:
@@ -3899,7 +4113,8 @@ def _op_graphs(root: str, config, arch: str, atom_args=None, lazy=None, env=None
     A graph is looked up under the torch this process traces under, one whose
     files each read here as they did in its trace (`capture.lookup`), so one
     traced under another torch, or that ran a file since edited, is a miss
-    like any other. One the store holds, at a shape or holding G, is
+    like any other; graphs of two cards that differ refuse. One the store
+    holds, at a shape or holding G, is
     loaded under this process's `graph_readings` (`load_graph`)."""
     from atom.utils import envs
     from compass.cost.artifacts import ArtifactStore, Topology
@@ -4874,70 +5089,34 @@ def http_stream() -> float | None:
 
 def http_intake_hull() -> tuple[float, float] | None:
     """The body bytes, ``(lo, hi)``, the ``http_intake`` term `http_intake`
-    reads was fitted over, outside which `HttpChannel` refuses a request's
-    intake, but for a body `http_intake_extrap` allows; None on a real run,
-    with no term, or a term stating none."""
+    reads was fitted over, outside which `HttpChannel` charges a request's
+    intake by the term all the same and hands it in as extrapolated; None on
+    a real run, with no term, or a term stating none."""
     term = _intake_term() or {}
     return tuple(term["bytes"]) if "bytes" in term else None
 
 
-#: A run's switch, a factor of at least 1 (e.g. ``1.10``): a body above the
-#: ``http_intake`` term's hull, ``bytes``' ``hi``, and at most ``hi`` times the
-#: factor, is priced by the term, ``fixed_s + bytes x per_byte_s``, linear in
-#: bytes as the HTTP body read and JSON parse it prices are, and handed in as
-#: extrapolated (`intake_extrapolated`), not refused. Unset, or a body inside
-#: the hull, changes nothing; a body past the factor, or below ``lo``, is refused
-#: as before.
-INTAKE_EXTRAP_ENV = "COMPASS_INTAKE_HULL_EXTRAP"
 #: The hand-in section, and the run summary's key, that lists them.
 EXTRAPOLATED_INTAKES = "extrapolated_intakes"
 #: This frontend's extrapolated intakes, in the order they were charged.
 _extrapolated_intakes: list[dict] = []
 
 
-def http_intake_extrap() -> float | None:
-    """The factor `INTAKE_EXTRAP_ENV` states, a finite number of at least 1;
-    None unset or empty, or on a real run. Raises on any other value, so a
-    mistyped switch stops the run rather than leaving it off."""
-    value = os.environ.get(INTAKE_EXTRAP_ENV, "")
-    if not value or spec() is None:
-        return None
-    try:
-        factor = float(value)
-    except ValueError:
-        factor = math.nan
-    if not (math.isfinite(factor) and factor >= 1.0):
-        raise ValueError(
-            f"{INTAKE_EXTRAP_ENV}={value}: it takes a factor of at least 1 on the "
-            "http_intake hull's top, e.g. 1.10"
-        )
-    return factor
-
-
 def intake_extrapolated(
-    lp: str,
-    nbytes: int,
-    hull: tuple[float, float],
-    factor: float,
-    at: float,
-    charged_s: float,
+    lp: str, nbytes: int, hull: tuple[float, float], at: float, charged_s: float
 ) -> None:
-    """Note that `lp`'s frontend priced an `nbytes` body past its http_intake
-    hull `hull` by the term, under `factor`, at its LP time `at`, for
-    `charged_s` seconds; `_frontend_hand_in` hands the notes in under
+    """Note that `lp`'s frontend priced an `nbytes` body outside its
+    http_intake hull `hull` by the term, at its LP time `at`, for `charged_s`
+    seconds, with how far past the top (``overshoot_pct``) or under the bottom
+    (``undershoot_pct``) it lies; `_frontend_hand_in` hands the notes in under
     `EXTRAPOLATED_INTAKES`."""
     lo, hi = hull
-    _extrapolated_intakes.append(
-        {
-            "frontend": lp,
-            "bytes": nbytes,
-            "hull": [lo, hi],
-            "overshoot_pct": round(100.0 * (nbytes / hi - 1.0), 4),
-            "factor": factor,
-            "at": at,
-            "charged_s": charged_s,
-        }
-    )
+    note = {"frontend": lp, "bytes": nbytes, "hull": [lo, hi]}
+    if nbytes > hi:
+        note["overshoot_pct"] = round(100.0 * (nbytes / hi - 1.0), 4)
+    else:
+        note["undershoot_pct"] = round(100.0 * (1.0 - nbytes / lo), 4)
+    _extrapolated_intakes.append(note | {"at": at, "charged_s": charged_s})
 
 
 def _intake_term() -> dict | None:
@@ -4993,9 +5172,10 @@ def atom_source(digest: str | None = None) -> Reading:
 def traced_source():
     """ATOM's source here as `capture` reads it (`capture.Source`):
     `atom_source`, and its files as `atom_text` reads them."""
+    from compass.engines.atom.capture.driverless import properties
     from compass.pricing.op.capture import Source
 
-    return Source(atom_source(), atom_text)
+    return Source(atom_source(), atom_text, properties)
 
 
 def atom_digest(root: Path | None = None) -> str:
@@ -5316,6 +5496,111 @@ def idle_floor_owed(engine_core):
     return owed
 
 
+def skip_dry_polls(engine_core) -> None:
+    """Let a simulated engine's KV polls that can find nothing pass
+    (`LPRuntime.quiet`): its loop acts on its own at its next metrics push, a
+    head's throughput window and save reconcile, and at every poll while it
+    holds a request whose KV is not loading, a pipeline batch or a state pin,
+    or is held, while a prefill delayer decides or the connector looks tiers
+    up at each pass it schedules, and after a pass whose KV poll reported
+    anything, which may leave its idle drain work; a poll passed keeps the
+    drain's next time. Not
+    where a KV model cannot say when, on a DP member, or with a quiet channel
+    in, whose messages wait for a look, nor on an engine without a scheduler or
+    KV transfer, such as a test's stand-in. While its KV work waits for a
+    message, the loop's own acts end a passed wait as daemon deadlines
+    (`LPRuntime.acts`)."""
+    from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as step
+    from atom.utils import envs
+
+    rt, scheduler = clock.installed(), getattr(engine_core, "scheduler", None)
+    kv = getattr(scheduler, "kv_connector", None)
+    models = getattr(kv, "_connectors", (kv,))
+    if (
+        rt is None
+        or kv is None
+        or not getattr(engine_core, "kv_transfer_enabled", False)
+        or rt.member is not None
+        or any(rt.table.quiet(c.name) for c in rt.table.channels_into(rt.me))
+        or not all(callable(getattr(m, "quiet_until", None)) for m in models)
+    ):
+        return
+    handler, pushed = engine_core.utility_handler, []
+    push = handler.push_metrics
+
+    def pushing(*args, **kwargs):
+        pushed[:] = [rt.now + envs.ATOM_METRICS_UPDATE_INTERVAL_S]
+        return push(*args, **kwargs)
+
+    handler.push_metrics = pushing
+    update, reported = scheduler._update_from_kv_xfer_finished, []
+
+    def updating(output):
+        # Read before and after the update: the offload filter clears a
+        # milestone it consumes, and a simulated connector adds its finished
+        # transfers to the same object (`process_completions`).
+        report = output is not None and not output.is_empty()
+        result = update(output)
+        if report or (output is not None and not output.is_empty()):
+            reported.append(True)
+        return result
+
+    scheduler._update_from_kv_xfer_finished = updating
+    head = getattr(engine_core, "is_head", True)  # a later PP stage schedules nothing
+    stats, bm = scheduler.engine_stats, getattr(scheduler, "block_manager", None)
+    timed = stats.throughput_enabled and not stats.throughput_log_interval_steps
+    abandon = getattr(scheduler, "_save_abandon_timeout_s", lambda: 0.0)
+    loading = getattr(scheduler, "_still_loading", lambda seq: False)
+    reconciles = head and abandon() > 0
+
+    def until(now: float) -> float:
+        if reported:
+            reported.clear()
+            return now
+        if (
+            not pushed
+            or scheduler.running
+            or not all(map(loading, scheduler.waiting))
+            # The loop schedules at every pass while the scheduler is not
+            # finished, and each schedule() folds a decision into a prefill
+            # delayer's state (`PrefillDelayer._adapt_observe`).
+            or (
+                getattr(scheduler, "prefill_delayer", None) is not None
+                and not scheduler.is_finished()
+            )
+            # Each schedule() also looks the waiting requests up in the
+            # connector's tiers, which refreshes the tier's LRU
+            # (`Scheduler._prefetch_waiting_lookups`).
+            or (
+                getattr(kv, "prefetch_lookups", None) is not None
+                and not scheduler.is_finished()
+            )
+            or getattr(engine_core, "_in_flight", None)
+            or engine_core._is_engine_held()
+            or getattr(engine_core, "_dynamic_chunking_enabled", False)
+            or (bm is not None and bm.has_pending_state_store_pins())
+            or getattr(bm, "_orphan_load_slots", None)
+        ):
+            return now
+        return math.inf
+
+    def acts(now: float) -> float:
+        u = min(pushed, default=math.inf)
+        if head and timed:  # a poll early: it closes at `now - last >= interval`
+            window = stats._throughput_last_log_time + stats.throughput_log_interval_s
+            u = min(u, window - step)
+        if reconciles:
+            u = min(u, scheduler._next_save_reconcile_at)
+        return u
+
+    def skipped(t: float) -> None:
+        engine_core._next_idle_kv_drain = t + step
+
+    rt.poll_s = step
+    rt.quiet[:] = [(until, skipped), *((m.quiet_until, m.skipped) for m in models)]
+    rt.acts[:] = [acts]
+
+
 @contextlib.contextmanager
 def engine_loop(engine_core):
     """Around the engine's loop: `engine_done` once it leaves, which raises if
@@ -5372,6 +5657,7 @@ def engine_loop(engine_core):
             _stamp_arrivals(engine_core)
         if run is not None:
             _end_steps_at_a_stop(engine_core)
+            skip_dry_polls(engine_core)
         if run is not None and STEP_GRID in run:
             workers = engine_core.runner_mgr
             bundle = workers.call_func("step_grid_bundle", wait_out=True)
@@ -5512,7 +5798,7 @@ def frontend_done(llm_engine) -> bool:
 def _frontend_hand_in(run: dict, rt, client_run=None, stopped=None) -> None:
     """Hand in the frontend's executor's refused jobs and its refused clock
     calls, and the signal that stopped it, if one did; under
-    `EXTRAPOLATED_INTAKES` the intakes it priced past its hull, if it did
+    `EXTRAPOLATED_INTAKES` the intakes it priced outside its hull, if it did
     (`intake_extrapolated`): they are not refusals; and at the finish, under
     ``teardown``, a stop signal that came after the run's end and the requests
     it cancelled (`CompassEventLoop.stop_run`)."""
@@ -5753,8 +6039,8 @@ def _summary(
     }
     if load_wait:
         summary["load_wait"] = load_wait
-    # The intakes priced past their hull under `INTAKE_EXTRAP_ENV`, beyond those
-    # in `since`: flagged, not refusals, so they leave coverage_report alone.
+    # The intakes priced outside their hull, beyond those in `since`: flagged,
+    # not refusals, so they leave coverage_report alone.
     intakes = [
         e
         for n, h in hand_ins.items()
@@ -5763,9 +6049,12 @@ def _summary(
         ]
     ]
     if intakes:
+        above = [e["overshoot_pct"] for e in intakes if "overshoot_pct" in e]
+        below = [e["undershoot_pct"] for e in intakes if "undershoot_pct" in e]
         summary[EXTRAPOLATED_INTAKES] = {
             "count": len(intakes),
-            "max_overshoot_pct": max(e["overshoot_pct"] for e in intakes),
+            "max_overshoot_pct": max(above, default=None),
+            "max_undershoot_pct": max(below, default=None),
             "by_frontend": dict(Counter(e["frontend"] for e in intakes)),
         }
     return summary

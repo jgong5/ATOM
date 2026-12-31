@@ -111,6 +111,7 @@ from compass.cost.records import (
     RUN_JSON,
     STEPS,
     group_draft_widths,
+    group_dummies,
     group_peaks,
     group_rows,
     stated_buckets,
@@ -122,6 +123,7 @@ from compass.engines.atom.run import OP_GRAPH, STEP_GRID, step_grid
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.step.launch import ENGINE
 from compass.pricing.step.step_grid_plan import BOUNDS, coverage
+from compass.pricing.step.step_labels import empty_dummies
 
 PROG = "compass run"
 #: The engine fields that shape a step's batches: the scheduler's bounds, the
@@ -460,7 +462,8 @@ def op_coverage(backend, steps) -> dict:
     group agreed, makes the step its rank's (`dp_rank`) two micro-batches;
     its `group_max_tokens`, the most tokens a rank of the group ran, and its
     `group_rows`, the rows each rank's MoE gather sent, are the step's, as a
-    run's projection states them.
+    run's projection states them; so are its `moe_tokens`, its `group_dummies`
+    and whether those ran empty, `empty_dummies`.
     Its `target_bs`, `draft_bs`, `draft_moe_rows`, `draft_rows` and
     `draft_group_bs` read its target and its drafter at the widths and rows
     they ran at, as a simulated run reads them."""
@@ -471,6 +474,9 @@ def op_coverage(backend, steps) -> dict:
             tuple(RequestShape(*row) for row in line["rows"]),
             graph_rows=line["rung"],
             moe_routed_rows=line.get("moe_rows"),
+            moe_tokens=line.get("moe_tokens"),
+            group_dummies=line.get("group_dummies", 0),
+            empty_dummies=line.get("empty_dummies", False),
             draft_moe_routed_rows=line.get("draft_moe_rows"),
             draft_group_bs=line.get("draft_group_bs"),
             draft_bs=line.get("draft_bs"),
@@ -522,7 +528,10 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     rank 0 states (`records.group_rows`, `records.stated_buckets`; a store
     entry's engine member's), else None; and its `draft_group_bs`, the batch
     its group's DSpark drafter ran at under rank 0's engine
-    (`records.group_draft_widths`), else None."""
+    (`records.group_draft_widths`), else None; and its `group_dummies`, the
+    ranks that ran the step as a dummy forward, 0 off a DP group, and whether
+    those ran empty (`step_labels.empty_dummies`), as `validate.bound` reads
+    them."""
     path = Path(name)
     if (path / RUN_JSON).is_file():
         records = {
@@ -556,8 +565,9 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
     # `trace ops --population` reads it.
     every = set.intersection(*map(set, at.values())) if tbo and at else ()
     splits = {n: tbo_split([r[n] for r in at.values()]) for n in every}
-    ran = ([s for s in r.values() if "rows" in s] for r in at.values())
-    peaks = group_peaks(ran) if len(at) > 1 else {}
+    ran = [{n: s for n, s in r.items() if "rows" in s} for r in at.values()]
+    peaks = group_peaks(r.values() for r in ran) if len(at) > 1 else {}
+    dummies = group_dummies(r.values() for r in at.values()) if len(at) > 1 else {}
     buckets, sent = None, {}
     if len(records) > 1 and (path / RUN_JSON).is_file():
         buckets = stated_buckets(path / STEPS / f"dp{min(records)}.jsonl", ENGINE)
@@ -573,7 +583,8 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
             line
             | {"tbo_tokens": splits.get(n), "group_max_tokens": peaks.get(n)}
             | {"group_rows": sent.get(n) if len(at) > 1 else None}
-            | {"draft_group_bs": widths.get(n)},
+            | {"draft_group_bs": widths.get(n), "group_dummies": dummies.get(n, 0)}
+            | {"empty_dummies": empty_dummies(line, [r.get(n) for r in ran])},
         )
         for rank, steps in at.items()
         for n, line in steps.items()

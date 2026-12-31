@@ -1,6 +1,6 @@
 ---
 name: compass-whatif
-description: Plan, run and read a Compass what-if on jgong5/ATOM's feature/atomcompass_new, "what if this ATOM deployment changed setting X" - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload - or one of Compass's own assumptions: no host time on named segments, host and device time added, a larger or unbounded KV pool, faster or slower prefill or decode. Knows which ATOM parameters move performance, how and in which direction, what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it or each assumption switch. Use when asked what-if, what if, which settings matter, tier, unpriced, re-key, recalibrate, --host-skip, --host-additive, --kv-blocks-factor, --device-time-factor, 配置 what-if, 改参数会怎样, 哪些参数影响性能, 路由策略对比, prefill 快 20% 会怎样, KV 无限大, or a P/D ratio question on a few named settings.
+description: "Route 6 of the `compass` skill, a what-if: load `compass` first, which sends one here. Plans, runs and reads 'what if this ATOM deployment changed setting X' - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload - or one of Compass's own assumptions (--host-skip, --host-additive, --kv-blocks-factor, --device-time-factor): no host time on named segments, host and device time added, a larger or unbounded KV pool, faster or slower prefill or decode. Knows which ATOM parameters move performance, how and in which direction, what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it or each assumption switch."
 ---
 
 # compass-whatif
@@ -12,8 +12,9 @@ it at all (`reference/coverage.md`), and how to read a what-if delta. Commands s
 [USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md) for one server,
 [PD_CONFIG_SEARCH.md](../../../scripts/compass/PD_CONFIG_SEARCH.md) for P/D by hand,
 [ADVICE.md](../../../scripts/compass/ADVICE.md) with the [`compass-advice`](../compass-advice/SKILL.md) skill
-for a search. The entry skill [`compass`](../compass/SKILL.md) asks which backend prices the steps: ask that
-first if the user has not chosen. Where this skill, a guide and the code disagree, the code wins: say so to
+for a search. The entry skill [`compass`](../compass/SKILL.md) sends a what-if here. If you did not come from it,
+load it first: it asks which backend prices the steps, reads what past tasks taught, and writes down what
+this one does. Where this skill, a guide and the code disagree, the code wins: say so to
 the user.
 
 ## What a what-if rests on
@@ -35,8 +36,8 @@ the user.
 | **refused** | not possible at this head | mixed prefill-decode, dynamic chunking, SP > 1, PP on a decode side, MoRI-IO or UMBP transfer, `power_of_two` routing, router limiters, mid-forward Store loads, async Store renewal, a Store that keeps the model's request state (Kimi-K3; MiniMax-M3 under `draft_window_state`), DSpark's confidence schedule (forced acceptance excludes it); ATOM itself refuses some settings per model (DeepSeek-V4.1: PP, PCP, DCP, decode TBO, DP without DP attention, TR_HYBRID graphs at level 3, DSpark K other than 5, relaxed MTP, `--spec-decode-kv-cache-dtype`; `reference/parallel.md` "Model support") |
 
   **DeepSeek-V4.1's mono entry cuts across the tiers.** Its key holds the entry only where ATOM's own mono decode
-  serves, not the hi monokernels, so a setting that starts or stops that decode, or changes a field of the entry,
-  moves the key whatever tier it has elsewhere: redundant experts above 0 or `ATOM_EPLB_DECODE_STATS=1` under
+  serves, alone or beside the hi monokernels, so a setting that starts or stops either, or changes a field of the
+  entry, moves the key whatever tier it has elsewhere: redundant experts above 0 or `ATOM_EPLB_DECODE_STATS=1` under
   EPLB, `ATOM_DSV41_SIDE_STREAMS`, `ATOM_DSV41_MONO_HI`, a KV connector such as an offload tier on one server,
   `ATOM_MONO_POLL_SLEEP_UNITS`, `ATOM_USE_CUSTOM_ALL_GATHER`, `--dspark-config` `draft_kv_dtype`. Where it moves
   the entry the change is a calibration; `reference/coverage.md` section 1 says where it does.
@@ -75,12 +76,16 @@ lease); say how long a simulation takes before starting it; a refusal is a resul
 1. **Tier every change before promising anything**, and prove the tier with `compass run --check`: it names
    each lacking input and each key field that moved. A switch has no tier: check its baseline.
 2. **Say "unpriced" out loud.** A run that starts is not a run that answers. Never report a no-change result on
-   an unpriced setting as "it does not matter".
+   an unpriced setting as "it does not matter". A refused or unpriced setting the user's real deployment can run
+   is supported first, as the entry skill's
+   [table](../compass/SKILL.md#a-refusal-and-what-compass-does-not-support-yet) says for its kind; no other
+   setting stands in for it.
 3. **One change at a time** against the baseline, with the same laws, tree, workload and seeds, each run on a
    fresh server. An interaction is a run of its own.
 4. **State the expected direction before running**, from the catalog. A result against it is a finding to
    explain with the per-request split, never one to drop.
-5. **Mind the tree.** A setting only ROCm/ATOM main has cannot be simulated here, and a default that differs
+5. **Mind the tree.** A setting only ROCm/ATOM main has cannot be simulated here until the tree is aligned
+   (the entry skill's [Step 1](../compass/SKILL.md#step-1-align-with-what-the-user-runs)), and a default that differs
    between the trees (`ATOM_TOKEN_GRAPH_SIZES`) moves a law's key.
 
 ## Step 0. Read
@@ -145,8 +150,9 @@ and the line it must print for the tier. Show the user:
 ## Step 4. Design the runs
 
 - **Baseline first.** Simulate the recorded configuration and workload, and compare it with its real run
-  (`PYTHONPATH=$T python3 scripts/compass/one_real.py REAL SIM`). If the baseline misses on the metric in
-  question, say so before any what-if.
+  (`PYTHONPATH=$T python3 scripts/compass/one_real.py REAL SIM`), as the entry skill's
+  [check of the base](../compass/SKILL.md#the-base-checked-first) says. If the baseline misses on the metric in
+  question, find the cause before any what-if; only the user goes on past a miss, and each delta then says so.
 - **Same everything but the change**: laws, tree, workload, concurrency, duration, seeds; each run a fresh
   server.
 - **Seeds.** For tails, and for any routing what-if, run paired seeds (four or five) and compare their means.
@@ -168,7 +174,8 @@ line of `gpool status` names (gpu-pool rule 15).
 1. Tabulate each metric: baseline, variant, Δ, with the backend and what it may claim.
 2. Compare each Δ with the expected direction from Step 2.
 3. Attribute it: `python -m compass.engines.atom.report.split OUT` (queue, prefill, kv_transfer and decode per request)
-   on both runs; for a routing change, `reference/router.md` "How to attribute a routing change" (total hit,
+   on both runs, and for a P/D run `python -m compass.tools.report.bottleneck OUT`, which sums them into a session's
+   turn; for a routing change, `reference/router.md` "How to attribute a routing change" (total hit,
    HBM vs Store split, queues, per-rank balance).
 4. Read each run's trust table (`summary.json`, `report.html`): coverage report, seconds by method, refusals,
    uncharged host terms, unmeasured hops, extrapolated share, `memory_readings_assumed`.
@@ -187,10 +194,10 @@ Report as printed, each number beside its backend and tier:
 
 | Situation | What to do |
 |---|---|
-| "Which settings matter for my deployment?" | Read the Summary tables of the catalog for the user's model and deployment. List settings with measured effects first, then free ones, then calibration-only ones, each with its tier, and offer what-ifs on the free ones first |
+| "Which settings matter for my deployment?" | Read the Summary tables of the catalog for the user's model and deployment. List settings with measured effects first, then free ones, then calibration-only ones, each with its tier, and offer what-ifs on the free ones first. For a P/D deployment with a simulated run, start from what limits it: `python -m compass.tools.report.bottleneck OUT` names each part and, where there is one, the switch that tests it. A neighbouring xPyD it does not rule out is a candidate: simulate it before any real run |
 | `--check` prints `stale (env.X)` for a variable the user did not mean to change | A keyed variable differs from the law's records (`AITER_LOG_LEVEL` is the usual one). Match the records' value, or treat the change as a calibration |
 | A what-if on `--cudagraph-mode` (or another unpriced setting) shows no change | Expected: the law prices the kernels its records ran. Compass has no answer without a calibration under the new value |
-| The user wants a setting the head lacks: `git grep` finds it only on ROCm/ATOM main, a branch or an open PR (`--engine-decode-rank`, open ROCm/ATOM#4174) | Not simulatable at this head: say so. Offer the nearest simulatable setting, labelled as a different one |
+| The user wants a setting the head lacks: `git grep` finds it only on ROCm/ATOM main, a branch or an open PR (`--engine-decode-rank`, open ROCm/ATOM#4174) | Not simulatable at this head: say so. Align the tree with the one that has it (route 5), or build the support ([entry skill](../compass/SKILL.md#a-refusal-and-what-compass-does-not-support-yet)). A near setting is no answer to this one |
 | A router setting `reference/router.md` marks unverified (`agentic`, `least_load`, `--dp-aware-pools`, the session flags, `--kv-events`, gRPC workers) | Say so before running: nothing refuses it, but no simulated run at this head has used it, or its path keeps wall-clock code. Report a result as unverified |
 | A tail (p90/p99) moves in one seed | Not a result. Run paired seeds, compare means, and quote the real run's own interval |
 | The variant is faster, but the split puts the gain in a stage the change cannot touch | Check that the two runs differ only in the change: fresh servers, same seeds, same workload slice. Prefix-cache state and warmup differ otherwise |

@@ -200,16 +200,18 @@ class StepRecord:
         step replays or None, and `moe_rows`, the rows the DP group's MoE
         gather carries, absent at DP width 1, and `draft_moe_rows`, `draft_bs`, `draft_rows`, `target_bs`, `moe_tokens` and `tbo_tokens`, each where the
         view has it, `group_needs_eager` where it is true, `kda`, a KDA
-        model's state counts (`projection.kda_counts`), and `mono`, the
+        model's state counts (`projection.kda_counts`), `replayssm`, a decode's
+        records read back and states stored (`projection.replayed`), and `mono`, the
         DeepSeek-V4.1 mono route a simulated runner's plan takes the view on
         (`features.route`). The view's mode is the one `forward` settled, stamped by
         `run_model` under `forward_mode`; without one it is `forward_mode`'s,
         which runs the DP collective itself. Each prefill window is added to its request's
         digest; the line holding a request's final chunk names it under
         `named`, as does the first line holding a request of a batch marking
-        no final chunk, under its request id. A dummy batch is fabricated for DP
-        synchronisation and names no request, so its `batch` is empty; its
-        `rows` are what it runs.
+        no final chunk, under its request id. `finishes_prompt` is true where a
+        prompt finishes and `named` holds none, as at a preempted request's
+        second time. A dummy batch is fabricated for DP synchronisation and
+        names no request, so its `batch` is empty; its `rows` are what it runs.
 
         The line is built from the batch as handed in, since a real forward
         rewrites batch fields in place, and written after it returns, with `t_enter_ns`
@@ -295,6 +297,8 @@ class StepRecord:
             "batch": tuple(rows),
             "named": tuple(named),
         }
+        if rows and not named and batch.final_prefill_requests():
+            line["finishes_prompt"] = True
         if self.kv:
             line["kv"], self.kv = tuple(self.kv), []
         reply, window, mode = None, None, None
@@ -329,6 +333,8 @@ class StepRecord:
             line["group_needs_eager"] = True
         if view.recurrent_state is not None:
             line["kda"] = view.recurrent_state
+        if view.replayssm is not None:
+            line["replayssm"] = view.replayssm
         # A simulated runner's DeepSeek-V4.1 mono plan (`run._mono_plan`) routes it.
         routed = route(getattr(runner, "__dict__", {}).get("compass_mono"), view)
         if routed is not None:

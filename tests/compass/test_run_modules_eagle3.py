@@ -47,6 +47,7 @@ from test_run_modules_mtp import (
 from compass.cost.shape import BatchView, RequestShape, sum_tokens
 from compass.cost.spec import MachineSpec
 from compass.cost.work import (
+    Work,
     allgather,
     allreduce,
     attention,
@@ -165,6 +166,7 @@ def eagle3_pass(rows, sampled: int, tokens: int = 0, first: bool = True) -> floa
             kv,
             kv_fmt="fp8",
         ),
+        Work({}, t * 2 * kv * d * (2 + 1)),  # K and V, written in fp8
         gemm(t, h, q * d),  # o_proj, its all-reduce left to the next norm
         gemm(t, 2 * inter, h),  # gate_up_proj
         elementwise(t * inter, reads=2),  # SiluAndMul
@@ -175,8 +177,8 @@ def eagle3_pass(rows, sampled: int, tokens: int = 0, first: bool = True) -> floa
     if sampled:
         works.append(elementwise(sampled * h))  # norm, in compute_draft_ids
         works.append(gemm(sampled, vocab, h) + allgather(tp, sampled * 8 * tp))
-    # post_attention_layernorm with o_proj's all-reduce in its kernel.
-    fused = price(elementwise(t * h) + allreduce(tp, t * h * 2), MACHINE)
+    # post_attention_layernorm with o_proj's all-reduce and the residual's sum in its kernel.
+    fused = price(elementwise(2 * t * h) + allreduce(tp, t * h * 2), MACHINE)
     return sum(serial(w, MACHINE) for w in works) + fused
 
 
@@ -213,6 +215,7 @@ def test_m3_s_eagle3_drafter_runs_its_layer_at_the_config_s_shapes(built):
         "midlayer.self_attn.o_proj": ("gemm", (h, 16 * d), 1, False),
         "midlayer.self_attn.rotary_emb": ("rotary", (d,), 1, False),
         "midlayer.self_attn.attn": ("attention", (16, 16, d), 1, False),
+        "midlayer.self_attn.attn.kv_write": ("kv_write", (16, 16, d), 1, False),
         "midlayer.mlp.gate_up_proj": ("gemm", (2 * 4608, h), 1, False),
         "midlayer.mlp.down_proj": ("gemm", (h, 4608), 4, False),
         "midlayer.mlp.act_fn": ("act", (4608,), 1, False),

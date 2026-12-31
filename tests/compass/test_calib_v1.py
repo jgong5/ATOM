@@ -749,16 +749,16 @@ def test_a_step_the_backend_refuses_is_refused_by_name():
         columns.values(no_gather, "prefill", names, _dep())
 
 
-def test_rowmod_is_the_backends_column_and_refuses_without_its_laws_modulus():
-    assert columns.backend_prices("decode", "rowmod")
-    assert columns.provisional("decode", ["step", "context", "rowmod"]) == []
+def test_slot_is_the_backends_column_and_refuses_without_its_laws_modulus():
+    assert columns.backend_prices("decode", "slot")
+    assert columns.provisional("decode", ["step", "context", "slot"]) == []
     view = BatchView(
         (RequestShape(2, 1000, True), RequestShape(2, 3000, True)),
         graph_rows=2,
         produces_output=True,
         dp_rank=0,
     )
-    names = ["step", "context", "graph_padding", "rowmod"]
+    names = ["step", "context", "graph_padding", "slot"]
     with pytest.raises(ValueError, match="modulus"):
         columns.values(view, "decode", names, _dep())
 

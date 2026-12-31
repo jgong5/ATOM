@@ -24,6 +24,7 @@ import test_m31_contention
 from conftest import atom_config_double
 from test_fit_steps import PLATFORM
 from test_host_device_recurrence import streak  # noqa: F401
+from test_kv_note_projection import reprojected
 from test_kv_remote_prefill import L, Script
 from test_m31_contention import (  # noqa: F401
     SERVE,
@@ -298,21 +299,32 @@ def test_a_frame_leaves_where_its_work_ends_on_the_writes_as_decided(
     also at its device's end and then after the work that follows, and a frame the
     ring holds leaves later yet; on one that sends on at the launch's end, where the
     frame leaves with the work beside it. A write's start, which would pause a launch,
-    pauses none of that work. Each of its stops is one projected there."""
+    pauses none of that work. Each of its stops, and each note there, is one projected
+    there."""
     law, slowed, read, stood = Contention.load(law_at(), 1, 2), 0, 0, []
     rest = HostRest.load(rest_at(), rank, 4)
     cls = connector.SimulatedKVConnectorScheduler
     next_stop, rest_run = cls._next_stop, connector._rest_run
+    at_stop = cls._at_stop
 
     def beside(rt, stage, reply, t):  # a write starts in that work, known by then
         stage._wspans.add(t + 5e-4, t + 0.01)
         return rest_run(rt, stage, reply, t)
 
+    def noted(self):
+        want = reprojected(self, self._rt.now)
+        assert connector.pd_note(self._rt.now)[1] == want
+
     def projected(self):
         at, self._stop_at = next_stop(self), None
         assert next_stop(self) == pytest.approx(at, abs=1e-9)
         stood.append(self._rt.now)
+        noted(self)
         return at
+
+    def stopped(self, now):
+        at_stop(self, now)
+        noted(self)
 
     def spied(law, now, **_):
         r = runner_of(law, rest, rank, now, defer)
@@ -352,6 +364,7 @@ def test_a_frame_leaves_where_its_work_ends_on_the_writes_as_decided(
 
     clean.setattr(connector, "_rest_run", beside)
     clean.setattr(cls, "_next_stop", projected)
+    clean.setattr(cls, "_at_stop", stopped)
     clean.setattr(test_m31_contention, "priced_by", spied)
     pre = [batch for batch in streak if batch.total_seqs_num_prefill]
     for seed in range(8):
@@ -361,7 +374,7 @@ def test_a_frame_leaves_where_its_work_ends_on_the_writes_as_decided(
             for _ in range(90)
         }
         st, rt, forward = launching(clean, law, arrivals)
-        st._rest = rest
+        st._rest, st._nic.done, st._nic.done_new = rest, transfer.Wire(), []
         for _ in range(16):
             at, stamped = rt.now, {"compass_rest": Work(), "compass_arrived": 0}
             if rest.last:  # its frame came late, or sooner than it is needed

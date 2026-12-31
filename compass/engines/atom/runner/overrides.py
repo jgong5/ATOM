@@ -115,7 +115,7 @@ import torch
 from torch.overrides import TorchFunctionMode
 from torch.utils._device import _device_constructors
 
-from compass.cost.base import CostBackend
+from compass.cost.base import CostBackend, Granularity
 from compass.cost.memory import EAGER_SOURCE, DeviceReadings, SizedKVPool
 from compass.cost.memory.readings import PAGE_BOUND
 from compass.engines.atom.runner import shm_collectives
@@ -293,6 +293,12 @@ def install_cost_backend(runner: Any, backend: CostBackend) -> None:
             f"{type(backend).__name__} is not one"
         )
     runner.compass_backend = backend
+
+
+def _price_pool(runner: Any, blocks: int) -> None:
+    """Have `runner`'s steps priced as ATOM runs them on a KV pool of `blocks`."""
+    if pooled := getattr(runner, "compass_pooled", None):
+        pooled(blocks)
 
 
 HOST_SEGMENTS = ("E", "W_pre", "W_launch", "W_post")  # in the order the host runs them
@@ -1449,13 +1455,17 @@ def simulated_arch():
     binds the swapped one. On the way out every module holding the swapped one
     gets its own probe back, and one imported inside the block the probes'
     module's: a test process
-    builds many runners and runs other tests on the host's arch after. Without
-    a run file nothing is swapped, nor without aiter loaded.
+    builds many runners and runs other tests on the host's arch after.
+    `torch.cuda` answers for that arch's declared device too, as V4.1's attention
+    asks it for a GPU and its properties to pick its kernels, on a host with none
+    or with another. Without a run file nothing is swapped, nor without aiter
+    loaded, and an arch no datasheet declares leaves `torch.cuda` as it is.
     """
     arch = _build_arch()
     # each swapped module's own probe, and the probe module's, by name
     own, real = {}, {}
     chip_info = "aiter.jit.utils.chip_info"
+    cuda = torch.cuda.is_available, torch.cuda.get_device_properties
 
     def simulated():
         return arch
@@ -1470,8 +1480,16 @@ def simulated_arch():
                         real[n] = probe
                     setattr(module, n, simulated)
     try:
+        if real:
+            from compass.engines.atom.capture import driverless
+
+            if arch in driverless._declared():
+                props = driverless._props(arch)
+                torch.cuda.is_available = lambda: True
+                torch.cuda.get_device_properties = lambda device=None: props
         yield
     finally:
+        torch.cuda.is_available, torch.cuda.get_device_properties = cuda
         for module in list(sys.modules.values()):
             for n, probe in real.items():
                 if getattr(module, "__dict__", {}).get(n) is simulated:
@@ -2153,6 +2171,7 @@ def publish_planned_transfer(runner: Any) -> None:
     slot a transfer moves beside a request's blocks (`_transferred_slot`),
     the staging row a second write moves after them (`_staging_row_bytes`),
     the state image an lmcache save carries (`_saved_image_bytes`), the
+    draft's part of the entry, which a KV builder of its own declares, the
     runner's TP width and the width its attention splits KV heads over, at
     the file `compass_block_file` names, which
     `run.runner` gives TP rank 0 of a prefill-decode deployment and of one that
@@ -2164,6 +2183,7 @@ def publish_planned_transfer(runner: Any) -> None:
     indexer scores in FP4, whose regions no P/D backend parses
     (`_refuse_fp4_indexer_regions`)."""
     if path := getattr(runner, "compass_block_file", None):
+        from atom.model_ops.attentions.pool_layout.sub_pool_spec import page_entry_bytes
         from compass.engines.atom import run
 
         if run._pd_side(runner.config) is not None:
@@ -2176,8 +2196,10 @@ def publish_planned_transfer(runner: Any) -> None:
         block = plan.entry_bytes[plan.paged_class]
         image = _saved_image_bytes(runner)
         heads = 1 if runner.config.enable_dp_attention else tp
+        builder = getattr(runner, "draft_kv_builder", None)
+        draft = page_entry_bytes(builder.sub_pool_specs()) if builder else 0
         run.publish_transfer(
-            path, block, tp, slot, staging, after_blocks, image, heads_tp=heads
+            path, block, tp, slot, staging, after_blocks, image, heads, draft
         )
 
 
@@ -2390,13 +2412,15 @@ def designed_prices(
     (`replay_ladder`): a decode of b rows at the least ladder size holding b,
     eagerly past the widest, as every step of an eager runner. That dispatch
     and the group's running tokens, which `forward_mode` settles in place,
-    are put back after."""
+    are put back after, and so are the records the runner's requests hold
+    (`projection.replayed`), of which a designed step's hold none."""
     from compass.cost.resolver import CostRefused
     from compass.engines.atom.runner.projection import batch_view, forward_mode
 
     _refuse_other_stage(runner, backend)
     held = runner.running_tokens_per_dp_rank.copy()
     dispatch = runner.capture_sizes_np, runner.tbo_decode_graphs
+    records = vars(runner).get("_replay_records", {})
     if not runner.enforce_eager:
         runner.capture_sizes_np, runner.tbo_decode_graphs = replay_ladder(runner)
     prices = {}
@@ -2409,6 +2433,7 @@ def designed_prices(
                     "query": int(step.num_scheduled_tokens[0]),
                     "context": int(step.context_lens[0]),
                 }
+                vars(runner)["_replay_records"] = {}
                 view = batch_view(step, forward_mode(step, runner), runner)
                 try:
                     cost = _step_cost(runner, backend, step, view)
@@ -2422,6 +2447,7 @@ def designed_prices(
     finally:
         runner.running_tokens_per_dp_rank[:] = held
         runner.capture_sizes_np, runner.tbo_decode_graphs = dispatch
+        vars(runner)["_replay_records"] = records
     return prices
 
 
@@ -2766,6 +2792,12 @@ class PipelineFrames:
                 commit_pp_send_work(frames.popleft())
         return True
 
+    def compass_pp_pending(self) -> int:
+        """The PP sends this runner holds uncommitted, ATOM's `_pp_pending_send`
+        that its `flush_pp_send` commits (`pp_send.FLUSH_CHECK`): none on a
+        simulated runner, whose forward sends nothing itself."""
+        return len(self._pp_pending_send)
+
     def recv_pp_frame(self, kind: str) -> Any:
         """Read one released frame from the stage before (``pp_data``) or the
         next (``pp_ack``), on TP rank 0."""
@@ -3024,8 +3056,8 @@ class NonAllocatingRunner(
         configured with. A reading built for a capturing deployment, installed
         on a runner told not to capture, holds back bytes ATOM would not and
         moves the block count with nothing to show for it. The eager branch
-        names the config field as the source of its only term, so the reading
-        says which deployment it was built for and a disagreement declines.
+        names the argument of `reserves()` as the source of its only term, so
+        the reading says which deployment it was built for and a disagreement declines.
         """
         reading = _installed_readings(self).cudagraph_overhead
         built_eager = any(term.source == EAGER_SOURCE for term in reading.terms)
@@ -3139,6 +3171,7 @@ class NonAllocatingRunner(
         )
         logger.info("%s", self.kv_pool_sizing.table())
         publish_planned_transfer(self)
+        _price_pool(self, int(reply["num_kvcache_blocks"]))
         write_size_record(self, reply)
         return reply
 
@@ -3184,6 +3217,7 @@ class NonAllocatingRunner(
             simulated[name].substitute()
         set_kv_cache_data({}, self.config, num_blocks=num_kvcache_blocks)
         self.config.num_kvcache_blocks = num_kvcache_blocks
+        _price_pool(self, num_kvcache_blocks)
         logger.info(
             "kv cache: %d blocks accounted, 0 bytes allocated.",
             num_kvcache_blocks,
@@ -3364,13 +3398,6 @@ class NonAllocatingRunner(
         from atom.model_engine.scheduler import ScheduledBatchOutput
         from compass.engines.atom.parity import record_step
 
-        mode, view = record_step(self, batch) or (None, None)
-        record = getattr(self, "_parity_record", None)
-        if record is not None and record.step == 1:
-            # The record was just created, replacing an earlier run's; so is
-            # the cost table, before anything this step does can stop the run.
-            _start_cost_table(self, record)
-
         stream = getattr(self, "_token_stream", None)
         if stream is None:
             # Built on first use rather than in an `__init__`: the base class
@@ -3407,6 +3434,19 @@ class NonAllocatingRunner(
             )
             self._token_stream = stream
         tokens = stream.step(batch)
+        if stream.rates and tokens["is_deferred_out"]:
+            # What the last output step accepted, unknown when the scheduler built
+            # this batch: ATOM's forward writes it here too (`_map_spec_status`).
+            accepted = dict(zip(tokens["req_ids"], tokens["num_bonus"]))
+            for i in range(batch.total_seqs_num_prefill, batch.total_seqs_num):
+                if batch.req_ids[i] in accepted:
+                    batch.num_bonus[i] = accepted[batch.req_ids[i]]
+        mode, view = record_step(self, batch) or (None, None)
+        record = getattr(self, "_parity_record", None)
+        if record is not None and record.step == 1:
+            # The record was just created, replacing an earlier run's; so is
+            # the cost table, before this step's price can stop the run.
+            _start_cost_table(self, record)
         # Opened where ATOM's `run_model` opens it, before the model call.
         chunking = getattr(self, "_dynamic_chunking", None)
         sample = chunking and chunking.start_sample(batch)
@@ -3646,6 +3686,44 @@ def phase_wait(terms: Any, group: Any, backend: Any) -> float:
     return sum(k * (most - s) for (k, _), most, s in zip(phases, longest, own))
 
 
+def exchange_wait(segments: Any, group: Any, view: Any) -> tuple[float, str | None]:
+    """The seconds this rank's op-level prefill step waits, beyond its own
+    price, where its DP group meets at each of its exchanges
+    (`cost.exchange_waits`, the lockstep Ruling); or 0 and why the group
+    refuses the step, every rank alike.
+
+    `segments` are the rank's (`StepCost.segments`, none for a refused step),
+    `group` the DP group of a step some rank prefills, or None, which waits on
+    nothing; `view` says whether the rank is a dummy and whether some rank of
+    the group finishes a prompt (`BatchView.group_tail`).
+    Every rank's segments reach every rank in one `all_gather` on `group`, so
+    each prices the group as `run_accuracy` does. Every rank of the group
+    calls it at the same steps."""
+    from compass.cost.cost import SEGMENTS, GroupRefused, exchange_waits
+
+    if group is None:
+        return 0.0, None
+    row = np.zeros(SEGMENTS + 2)
+    stated = len(segments) if len(segments) <= SEGMENTS else 0
+    # one row of `shm_collectives.ROW` bytes: its count, then its flags
+    dummy, tail = (bool(getattr(view, k, False)) for k in ("dp_dummy", "group_tail"))
+    row[:2] = stated, dummy + 2 * tail
+    row[2 : 2 + stated] = segments[:stated]
+    rows = shm_collectives.gathered(group, row, np.float64)
+    if rows is None:  # on gloo
+        t = torch.tensor(row, dtype=torch.float64)
+        got = [torch.empty_like(t) for _ in range(group.size())]
+        torch.distributed.all_gather(got, t, group)
+        rows = torch.stack(got).numpy()
+    each = {r: tuple(x[2 : 2 + int(x[0])]) for r, x in enumerate(rows)}
+    idle = {r for r, x in enumerate(rows) if int(x[1]) & 1}
+    try:
+        waits = exchange_waits(each, idle, any(int(x[1]) & 2 for x in rows))
+    except GroupRefused as why:
+        return 0.0, f"exchange waits: {why}"
+    return waits[group.rank()], None
+
+
 def _engine_queue(runner: Any, batch: Any, mode: Any, host: Any) -> int | None:
     """The engine's queue before `batch` (`step_labels.queue_depths`), which a
     `HostDeviceRecurrence` law's queue column prices, or `host_rest.HOST_REST`'s
@@ -3830,7 +3908,7 @@ def _step_cost(runner: Any, backend: CostBackend, batch: Any, view: Any) -> Any:
     # ATOM builds the drafter on the last pipeline stage alone.
     drafts = pp == 1 or runner.config.parallel_config.pipeline_parallel_rank == pp - 1
     if not drafts:
-        cost = StepCost(cost.terms, cost.treatments)
+        cost = StepCost(cost.terms, cost.treatments, segments=cost.segments)
     spec = getattr(runner.config, "speculative_config", None)
     draftless = {EAGER_DP_DUMMY, IDLE_DP_GROUP, DP_DUMMY_NO_DRAFT}
     dummy = draftless & set(cost.treatments)
@@ -4082,9 +4160,17 @@ def _group_step_seconds(
     many = mode.sync is not None and len(mode.sync.scheduled_tokens_per_dp_rank) > 1
     group = dp_group() if many else None
     # A prefilling group's history attention, output tail and rest wait at
-    # different collectives (`phase_wait`).
+    # different collectives (`phase_wait`); an op-level one at each of its
+    # exchanges (`exchange_wait`).
     prefilling = many and not mode.running_tokens_are_unified
-    phase_s = phase_wait(terms[:target_terms], group if prefilling else None, backend)
+    if getattr(backend, "granularity", None) is Granularity.OP:
+        segments = () if refused else cost.segments
+        phase_s, why = exchange_wait(segments, group if prefilling else None, view)
+        if why:
+            refused = (f"{refused}; " if refused else "cost:") + why
+    else:
+        target = terms[:target_terms]
+        phase_s = phase_wait(target, group if prefilling else None, backend)
     device_s += phase_s
     copy_s, copy_bytes = 0.0, None
     if not refused:

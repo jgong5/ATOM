@@ -2,8 +2,8 @@
 """The fields the attainable-peak roofline reads: the bandwidth curve, the
 kernel floor and one compute derate per format.
 
-A curve that is not monotone in bytes, a single compute derate and an FP4
-derate without its rate (or the reverse) are refused by name; the shipped
+A curve that is not monotone in bytes, a single compute derate and an FP32 or
+FP4 derate without its rate (or the reverse) are refused by name; the shipped
 machine files read with every new field and its origin.
 """
 
@@ -21,12 +21,12 @@ CURVE = [[4096, 1.1e11], [1048576, 3.0e12], [4294967296, 6.4e12]]
 
 
 def roofline_document():
-    """The reference spec with every new field, FP4 included."""
+    """The reference spec with every new field, FP32 and FP4 included."""
     written = document()
     written["device"]["memory"]["bandwidth_curve"] = CURVE
     written["device"]["kernel_floor_s"] = 2.0e-6
-    written["device"]["compute"]["fp4_flops"] = 1.0e16
-    written["device"]["compute"]["derate"]["fp4"] = 0.60
+    written["device"]["compute"].update(fp32_flops=1.5e14, fp4_flops=1.0e16)
+    written["device"]["compute"]["derate"].update(fp32=0.80, fp4=0.60)
     return written
 
 
@@ -35,7 +35,7 @@ def test_a_spec_with_the_new_fields_validates_and_echoes_them():
     spec = MachineSpec.from_mapping(written)
     assert spec.value("device.memory.bandwidth_curve") == tuple(CURVE)
     assert spec.value("device.kernel_floor_s") == 2.0e-6
-    for fmt, derate in {"bf16": 0.70, "fp8": 0.70, "fp4": 0.60}.items():
+    for fmt, derate in {"fp32": 0.80, "bf16": 0.70, "fp8": 0.70, "fp4": 0.60}.items():
         assert spec.value(f"device.compute.derate.{fmt}") == derate
     assert spec.echo() == written
 
@@ -79,20 +79,22 @@ def test_a_single_compute_derate_is_refused_by_name():
     assert "`device.compute.derate` holds 0.7" in refusal.what
 
 
-def test_a_compute_rate_without_its_formats_derate_is_refused():
+@pytest.mark.parametrize("fmt", ["fp32", "fp4"])
+def test_a_compute_rate_without_its_formats_derate_is_refused(fmt):
     written = roofline_document()
-    del written["device"]["compute"]["derate"]["fp4"]
+    del written["device"]["compute"]["derate"][fmt]
     refusal = refusal_from(written)
     assert refusal.rule is Rule.DERATE
-    assert refusal.what.startswith("`device.compute.derate.fp4` is missing")
+    assert refusal.what.startswith(f"`device.compute.derate.{fmt}` is missing")
 
 
-def test_an_fp4_derate_without_an_fp4_rate_is_refused():
+@pytest.mark.parametrize("fmt", ["fp32", "fp4"])
+def test_a_derate_without_its_formats_rate_is_refused(fmt):
     written = document()
-    written["device"]["compute"]["derate"]["fp4"] = 0.60
+    written["device"]["compute"]["derate"][fmt] = 0.60
     refusal = refusal_from(written)
     assert refusal.rule is Rule.DERATE
-    assert "`device.compute.fp4_flops`, the peak it derates, is not" in refusal.what
+    assert f"`device.compute.{fmt}_flops`, the peak it derates, is not" in refusal.what
 
 
 @pytest.mark.parametrize("machine", sorted(p.stem for p in MACHINES.glob("*.json")))
@@ -101,8 +103,9 @@ def test_each_machine_file_reads_the_new_fields_with_their_origins(machine):
         json.loads((MACHINES / f"{machine}.json").read_text())
     )
     formats = ["bf16", "fp8"]
-    if "device.compute.fp4_flops" in spec.values:
-        formats.append("fp4")
+    for fmt in "fp32", "fp4":
+        if f"device.compute.{fmt}_flops" in spec.values:
+            formats.append(fmt)
     paths = [f"device.compute.derate.{fmt}" for fmt in formats] + [
         "device.memory.bandwidth_curve",
         "device.kernel_floor_s",
