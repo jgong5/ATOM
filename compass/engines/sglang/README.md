@@ -163,8 +163,8 @@ plain or M-RoPE rotary embedding is a launch. A Qwen3 then fuses none of the abo
 what its norms write in fp32 and, if tied, casts its head's weight in a launch, unless its logits are fp32. Gemma's own norm stays one kernel,
 as do those aiter runs for DeepSeek: its two latents', and one that also quantizes, for blocks under `weight_scale`.
 Linears in other blocks quantize their own input. A decode compiled by `--enable-torch-compile` runs its norms, activations and
-rotary embeddings in PyTorch with or without the option: a norm or an activation in one launch, and a plain or
-M-RoPE rotary embedding in two, one where K is as wide as Q unless a MiniCPM rotates it in fp32, or a Qwen3's under the option in four.
+rotary embeddings in PyTorch with or without the option: a norm or an activation in one launch, and a plain
+rotary embedding in two, one where K is as wide as Q, or a Qwen3's under the option in four. An M-RoPE reads its table in one more.
 A Qwen3's kernel that writes K and V stays one. The walk reads the option
 from the rotary embedding, so that a model without one, or with LongRoPE's, keeps its price.
 On Triton an fp8 one costs two more, with KV scales four or, on a prefill, six; one if compiled.
@@ -172,8 +172,8 @@ DeepSeek's two latent norms are one launch, with the bytes of both, but two on a
 multiplies up-projected keys: any on aiter, and on Triton one with nothing cached or in dense fp8.
 A model scales its embedding, by a factor of 1 too, if its config holds an `embedding_multiplier` (Granite) or
 a `scale_emb` (MiniCPM), or a true `mup_enabled` (AFMoE) or `use_mup` (TeleFLM). That is a launch of its bytes,
-unless compiled.
-AFMoE's, MiniCPM's and Muse Glimmer's output gates cost their product, and unless compiled their sigmoid.
+but at one TP rank a compiled Granite 4.0 or TeleFLM, whose layers declare stages, scales in the lookup's.
+AFMoE's, MiniCPM's and Muse Glimmer's output gates cost their product and their sigmoid.
 Past one TP rank the LM head's all-gather ends in a copy, which costs a launch floor in every mode, and is a view
 where one row is sampled.
 A MiniCPM's division of its last norm's output, over all the step's rows, is a launch of its bytes, compiled or not.
@@ -182,28 +182,28 @@ So are, over the sampled rows of the logits:
 - A `logit_scale` on the model's logits processor that is not None, a 1 included, as Granite, Granite 4.0 and a TeleFLM
   with `use_mup` set. A compiled decode multiplies in the head's product, unless that writes fp32 logits of two
   rows or more. That is a lower bound: a launch of its own would add 4.6 us to 32 decodes of granite-4.0-350m
-  at 512 tokens, at TP1 on one MI308X (0.54%).
+  at 512 tokens, at TP1 on one MI308X (0.51%).
 - A soft cap, as Muse Glimmer's. It casts the logits to fp32 too, and past one TP rank takes the place of the copy.
 
 An addition a decoder layer runs outside its modules is a launch, as the two of OLMo2, Granite and
 Granite 4.0 are, and so is a scaling, as the two of Granite and Granite 4.0. A compiled decode launches
-none of them: an addition runs in a norm's kernel, which then moves the residual and, but for the last, the sum
-that the next one reads. Where a layer norms what it adds, as EXAONE-4.0 does, it moves the residual alone, and
-the last addition's kernel runs the final norm. A layer of a norm on both sides of a block, as Muse Glimmer's,
-runs a block's output norm, the addition and the next norm in one kernel, and the first one an embedding's norm too.
-So is what these attentions launch around their rotary embedding, by the table `AROUND` of `walk.py`:
+what a model, a layer or an attention writes in its own `forward` as an eager one does, and shares kernels only
+inside a module, a layer's stage or a helper: seen on a card for Triton's attention, and read in the source for
+aiter's. So a stage's norm runs the addition ahead of it. Granite 4.0 then launches its last addition and its
+feed-forward scalings alone, EXAONE-4.0 adds in the norm ahead, and GLM-4 norms an attention's output in the next norm's kernel.
+These attentions launch more around their rotary embedding, by the table `AROUND` of `walk.py`:
 
-- EXAONE-4.0, SDAR, MOSS-VL, Muse Glimmer, also in its layers without a rotary embedding, and a Qwen3
+- EXAONE-4.0, SDAR, MOSS-VL, AFMoE and Muse Glimmer, also in layers that rotate nothing, and a Qwen3
   step that no kernel fuses copy Q and K ahead of their norms, where a step has more than one token.
-  A compiled decode fuses the copies into the norms. A Muse Glimmer whose `use_qk_norm` is false makes none.
+  A compiled decode fuses all but MOSS-VL's into the norms. A Muse Glimmer whose `use_qk_norm` is false makes none.
 - OLMo2 norms Q and K in eight launches each, and copies both first, where a step has more than one
   token: at one TP rank inside the norm, so for a launch and no bytes. Past one rank each is copied for
   the all-gather, and the gathered whole again inside the norm. A compiled decode runs one launch a norm,
   with the copy inside it. The copy ahead of the gather stays a launch.
 - MiniCPM casts Q and K to fp32, rotates them in it, and casts them back.
-- Ministral-3 scales Q by its positions, in eight launches. A `llama_4_scaling_beta` of 0.0, as
+- Ministral-3 scales Q by its positions, in eight launches, three if compiled. A `llama_4_scaling_beta` of 0.0, as
   Devstral-2-123B's, runs them for nothing: SGLang could skip them, so they are not priced (below).
-- MiniCPM3 copies its latents in and out. Past one token, a compiled decode keeps the last of the five copies.
+- MiniCPM3 copies its latents in and out, in five launches, or three for one token.
 
 An M-RoPE of one position a token, a text model's, rotates in 21 launches, unless compiled.
 What a `forward` of any other class launches between its modules is not priced.
@@ -227,7 +227,9 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
 - It casts a bf16 head's logits to fp32 in a launch of their own (#6872), where at one TP rank its samplers take
   bf16 ones, and past one the all-gather's copy could cast them. Not priced: at TP1 on one MI308X,
   32 decodes of Qwen3-8B at 512 tokens would take 8.1 us more (0.18%), and of granite-4.0-350m, compiled,
-  6.0 us more (0.71%).
+  6.0 us more (0.66%).
+- It copies the logits gathered from an fp32 head into its decode graph's buffer, which the gather could write.
+  Not priced: at TP2 on MI308X, 32 decodes of Qwen3-8B at 512 tokens would take 10.2 us more (0.37%).
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its

@@ -53,7 +53,6 @@ TYPES = engines.LayerTypes(
         "sglang.srt.lora.layers.BaseLayerWithLoRA",
         "sglang.srt.models.minicpm.MiniCPMLightningMixer",
     ),
-    fuses=True,
 )
 # The head counts SGLang's aiter backend pads a prefill to at a value width: its own
 # table (`_MLA_REDUCE_V1_HEADS`), which lacks some that aiter's reduction takes.
@@ -80,18 +79,18 @@ FIRST = "input_layernorm", "attention_norm", "ln_1"
 SUMS = *FIRST, "post_attention_layernorm", "ffn_norm", "ln_2", "norm", "ln_f"
 LOGIT_SCALE = "logit_scale"
 ONE_POSITION = 21  # an M-RoPE's: an index into its table, and ten for each of Q and K
-# The kernels Inductor fuses a rotation's own into: one for Q and one for K, and a cast to
-# bf16 of each where a Qwen3 rotates in fp32.
-ROTATIONS = {5: 2, 7: 4, 15: 2, ONE_POSITION - 2: 4, ONE_POSITION: 2}
+# The kernels Inductor fuses a rotation's own into: one for Q and one for K, a cast to
+# bf16 of each where a Qwen3 rotates in fp32, and an M-RoPE's read of its table.
+ROTATIONS = {5: 2, 7: 4, 15: 2, ONE_POSITION - 2: 5, ONE_POSITION: 3}
 
 
-def _norm_copies(layer, q, k) -> list:
+def _norm_copies(layer, q, k, kind="fused copy") -> list:
     """The reshapes of a joined projection's Q and K to one head a row, ahead of their
     norms: views where a rank has one head, or a projection for each."""
     if getattr(layer, "qk_norm", True) is None:  # Muse Glimmer's, off by its config
         return []
     size = layer.attn.head_dim
-    return [("copy", w, w) for w in (q, k) if w > size and hasattr(layer, "qkv_proj")]
+    return [(kind, w, w) for w in (q, k) if w > size and hasattr(layer, "qkv_proj")]
 
 
 def _latent_copies(layer, q, k) -> list:
@@ -99,38 +98,40 @@ def _latent_copies(layer, q, k) -> list:
     whose bytes are the attention's, and the output's heads."""
     latent, heads = layer.attn.v_head_dim, layer.num_local_heads
     rope, out = heads * (layer.attn.head_dim - latent), heads * layer.v_head_dim
-    fused = [("launch", rope, rope), ("launch",), ("launch",)]
-    return [("copy", latent, latent), *fused, ("kept", out, out)]
+    joins = [("launch", rope, rope), ("launch",), ("launch",)]
+    return [("copy", latent, latent), *joins, ("copy", out, out)]
 
 
 # What an attention's `forward` launches around its rotary embedding, by class: each a kind
 # and the bf16 elements a token it reads and writes, for a rank's Q and K `q` and `k` wide.
-# Inductor fuses a `launch` into its neighbour and a `copy` into the norm that reads it,
-# but no `kept` copy, which a gather or a linear reads.
+# A `fused` one is a helper's or a norm's, which Inductor runs in another kernel of theirs.
 MINICPM = MODELS + "minicpm.MiniCPMAttention"
 MINISTRAL3 = MODELS + "ministral3.Ministral3Attention"
 NORMED = (
+    "afmoe.Afmoe",
     "exaone4.Exaone4",
     "sdar.SDAR",
-    "moss_vl.MossVLSelf",
     "muse_glimmer.MuseGlimmer",
 )
 AROUND = {f"{MODELS}{n}Attention": _norm_copies for n in (*NORMED, "qwen3.Qwen3")} | {
+    MODELS + "moss_vl.MossVLSelfAttention": lambda *a: _norm_copies(*a, "copy"),
     MODELS + "minicpm3.MiniCPM3AttentionMLA": _latent_copies,
     # Its native norms, each over every head, make their slice of a projection contiguous,
     # past one rank for an all-gather, which ends in a copy that the norm reads. A norm's
     # `Module` holds its gather, and a copy inside a `Module` is a launch of no bytes.
     OLMO2: lambda layer, q, k: (
-        [("copy",)] * 2 + [("kept", q, q), ("kept", k, k)] * (layer.tp_size > 1)
+        [("fused copy",)] * 2 + [("copy", q, q), ("copy", k, k)] * (layer.tp_size > 1)
     ),
     # The casts of Q and K to fp32, in which it rotates them, and back.
     MINICPM: lambda layer, q, k: [
         ("launch", *d) for d in ((q, 2 * q), (k, 2 * k), (2 * q, q), (2 * k, k))
     ],
-    # A scale a token by div, floor, add, log, mul, add and a cast, and Q times it. At 0.0
-    # all eight are work SGLang could skip.
+    # A scale a token by a helper's div, floor, add, log, mul and add, its cast, and Q times
+    # it. At 0.0 all eight are work SGLang could skip.
     MINISTRAL3: lambda layer, q, k: (
-        [("launch",)] * 7 + [("launch", q, q)] if layer.llama_4_scaling_beta else []
+        [("fused launch",)] * 5 + [("launch",)] * 2 + [("launch", q, q)]
+        if layer.llama_4_scaling_beta
+        else []
     ),
 }
 
@@ -205,19 +206,21 @@ def _native(m, tree, native, adds, fp32, aiter) -> Module:
 
 def compiled(modules, rows) -> list[Module]:
     """`modules` as SGLang launches them in a decode it compiled at a graph size of
-    `rows`. Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past
-    two rows, one ahead of them for the test of the positions both read (from the code
-    it generates at 1 to 5, 7, 8, 32 and 64 rows). An fp8 KV write keeps one cast.
+    `rows`. The routing of its KV cache, a plain object, leaves the `forward`s of the model,
+    the layers and the attentions uncompiled: what one of those writes it launches as ever,
+    and each module, stage and helper it calls is a graph of its own.
+    Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past two rows,
+    one ahead of them for the test of the positions both read (from the code it generates
+    at 1 to 5, 7, 8, 32 and 64 rows). An fp8 KV write keeps one cast.
     A compiled decode runs its norms, activations and rotary embeddings in PyTorch, but
     where a kernel that writes the cache rotates. Inductor fuses a norm into one, and an
     activation (at 1 and 8 rows), and a rotation into `ROTATIONS`, a bf16 one into one
     where K is as wide as Q (at 1, 2, 3, 8 and 32 rows). A tied head's cast of its weight
-    stays one. A layer's own sum runs in a norm's kernel (at 1 and 32 rows)."""
+    stays one."""
     even = {m.layer: m.dims[0] == m.dims[1] for m in modules if m.kind == "attention"}
-    # Its layers that norm a block's output alone name those norms so.
-    modules = engines.with_sums(modules, lambda norm: ".post_" in norm)
 
     def fused(m):
+        m = m.other or m
         past = tuple(min(n, 1 if m.kind == "kv_write" else n) for n in m.launches)
         # Of the kernels that quantize for a linear, it runs DeepSeek's alone.
         if not m.launches and inf not in m.quantized[1:]:
@@ -226,15 +229,13 @@ def compiled(modules, rows) -> list[Module]:
         plain = rotary and m.kernels == 1 and not m.launches and not m.write[0]
         own = 5 if plain else m.kernels
         most = ROTATIONS.get(own, 2 + (rows > 2)) if rotary else 1
-        joint = own in (5, ONE_POSITION) and m.fmt != "fp32"
+        joint = own in (5, ONE_POSITION)
         most += (m.kind == "lm_head") - (joint and even.get(m.layer, False))
-        m = dataclasses.replace(m, fmt=ACT if rotary else m.fmt, launches=past)
-        return dataclasses.replace(m, kernels=min(own, most))
+        return dataclasses.replace(m, launches=past, kernels=min(own, most))
 
     alone = rows == 1  # one row's product is Inductor's own in fp32 too
-    return [
-        fused(m) for m in modules if not (m.eager or alone and m.name == LOGIT_SCALE)
-    ]
+    ran = [fused(m) for m in modules]
+    return [m for m in ran if not (m.eager or alone and m.name == LOGIT_SCALE)]
 
 
 def _launches(m, joined) -> tuple[int, int, int]:
@@ -289,6 +290,33 @@ def _quantized(
     # SiLU-and-mul also does at one scale a tensor, on one rank.
     one = bare and scale is not None and scale.numel() == 1 and TYPES.row_ranks(up) == 1
     return 128 * (one and ahead and name == "down_proj"), 0, 0
+
+
+def _stages(module) -> list:
+    """The stages that `module`, a layer, or a model's last layer declares."""
+    layer = [module, *getattr(module, "layers", ())][-1]
+    return [s for s in vars(layer).values() if hasattr(s, "declaration")]
+
+
+def _compiled_norm(m, tree) -> Module:
+    """`m`, a norm, with the one a compiled decode runs as its `other`, where stages, each
+    a graph, run it with an addition, or an attention's output norm with the next norm."""
+    own = tree.get_submodule(m.name)
+    parent = tree.get_submodule(m.name.rpartition(".")[0])
+    if not (stages := _stages(parent)):
+        return m
+    # Nothing reads the sum that the final norm's kernel makes.
+    eager, moved = False, min(m.residual, 1 if hasattr(parent, "layers") else 2)
+    for made, norm in ((s.declaration, s.norm) for s in stages):
+        if norm is own and engines._is(made.read, engines.UNFUSED_READ):
+            moved = 2 * bool(made.previous)
+        elif getattr(made.update, "norm", None) is own:
+            moved = 1
+        elif getattr(getattr(made, "output_transform", None), "apply", None) is own:
+            eager = made.kind.name == "ATTENTION"
+    return dataclasses.replace(
+        m, other=dataclasses.replace(m, eager=eager, residual=moved)
+    )
 
 
 def _scales(model) -> bool:
@@ -382,7 +410,7 @@ def walk(
                 for kind, *dims in around(
                     layer, *(n * layer.attn.head_dim for n in heads)
                 ):
-                    eager, kind = kind != "kept", kind.replace("kept", "copy")
+                    eager, kind = kind.startswith("fused"), kind.split()[-1]
                     own = Module(f"{at}.{kind}", kind, tuple(dims), eager=eager)
                     found.append(dataclasses.replace(own, layer=m.layer, write=m.write))
             if engines._is(layer, MINICPM):
@@ -393,8 +421,9 @@ def walk(
                 dims = (sum(n.dims[0] for n in (m, *norms)),)
                 past = 2 * off + (ONE_POSITION - 1) * one
                 m = dataclasses.replace(m, dims=dims, launches=(0, past, past))
-            elif one or native and _is_mrope(rope):
-                m = dataclasses.replace(m, kernels=ONE_POSITION - 2 * qwen3)
+            elif _is_mrope(rope):  # one kernel for three positions, but in PyTorch
+                own = dataclasses.replace(m, kernels=ONE_POSITION - 2 * qwen3)
+                m = own if one or native else dataclasses.replace(m, other=own)
             elif joined and (m.kernels == 15 or m.kernels == 1 and not native):
                 past = m.kernels - 1
                 m = dataclasses.replace(m, kernels=1, launches=(0, past, past))
@@ -447,15 +476,20 @@ def walk(
             if m.name.endswith("fused_qkv_a_proj_with_mqa") and own[0] == inf:
                 layer = tree.get_submodule(m.name.rpartition(".self_attn.")[0])
                 aiter.append(layer.input_layernorm)  # one kernel with its quantization
-        if not m.name.endswith("attn_mha"):
+        # AFMoE's full attention holds a rotary embedding that it does not run.
+        idle = m.kind == "rotary" and not getattr(layer, "is_local_attention", True)
+        if not (idle or m.name.endswith("attn_mha")):
             found.append(m)
         above = m.name.rpartition(".")[0]
-        if m.kind == "embedding" and _scales(tree.get_submodule(above)):
-            # A compiled decode runs its norms in PyTorch, and Inductor fuses it into one.
-            found.append(Module(f"{m.name}.scale", "launch", m.dims * 2, eager=True))
+        if m.kind == "embedding" and _scales(model := tree.get_submodule(above)):
+            # Where the layers have stages, what the model runs ahead of them is one graph:
+            # Inductor fuses this into the lookup, but for a sum over the ranks between.
+            once = m.ranks == 1 and bool(_stages(model))
+            found.append(Module(f"{m.name}.scale", "launch", m.dims * 2, eager=once))
         if m.kind == "lm_head":
             found += _around_head(m, tree.get_submodule(above))
     adds = any(m.name.endswith(".add") for m in found)
     weights = tree.named_parameters(remove_duplicate=False)
     fp32 = {n for n, w in weights if str(w.dtype) == "torch.float32"}
-    return [_native(m, tree, native, adds, fp32, aiter) for m in found]
+    found = [_native(m, tree, native, adds, fp32, aiter) for m in found]
+    return [_compiled_norm(m, tree) if m.kind == "norm" else m for m in found]
