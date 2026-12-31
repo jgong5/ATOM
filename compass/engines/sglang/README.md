@@ -229,8 +229,8 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
   bf16 ones, and past one the all-gather's copy could cast them. Not priced: at TP1 on one MI308X,
   32 decodes of Qwen3-8B at 512 tokens would take 8.1 us more (0.18%), and of granite-4.0-350m, compiled,
   6.0 us more (0.66%).
-- It copies the logits gathered from an fp32 head into its decode graph's buffer, which the gather could write.
-  Not priced: at TP2 on MI308X, 32 decodes of Qwen3-8B at 512 tokens would take 10.2 us more (0.37%).
+- It copies the logits gathered from an fp32 head into its decode graph's buffer (#6872), which the gather could
+  write. Not priced: at TP2 on MI308X, 32 decodes of Qwen3-8B at 512 tokens would take 10.2 us more (0.37%).
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
