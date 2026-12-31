@@ -407,8 +407,8 @@ class Module:
     does so on, or of a block drafter's pass, the narrowest first (`mono_plan`), None where
     none does, "" where they do not import, a norm's own kind where it launches alone on
     rows the kernel before it reduced, `steps` the decodes' (requests, tokens a
-    request), () for any whose requests run alike, `ANY` for any; `parts` the modules a
-    kernel runs;
+    request), one more with False where not beside a rank that prefills, () for any whose
+    requests run alike, `ANY` for any; `parts` the modules a kernel runs;
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
     `apart` what ATOM launches beside that kernel in place of its own launch, one with `mono`
     at the rows it names a launch for alone, () where not;
@@ -476,7 +476,7 @@ class Module:
     write: tuple[float, float] = (0, 0)
     kernels: int = 1
     mono: tuple[tuple[int, str], ...] = ()
-    steps: tuple[tuple[int, int], ...] = ()
+    steps: tuple[tuple[int, ...], ...] = ()
     parts: tuple[Module, ...] = ()
     again: tuple[int, ...] = ()
     apart: tuple[Module, ...] = ()
@@ -1457,8 +1457,7 @@ def _sparse_attention(m: Module, view: BatchView, tokens: int, share=1) -> Work:
     work = _sparse_products(near, heads, dim, m.act, m.fmt, window, 0)
     work += _sparse_products(rows, heads, dim, m.act, m.fmt, 0, ratio, top or None)
     if ratio and index_heads:
-        pads = (view.graph_rows or len(rows)) - len(rows)
-        ran = sum_tokens(rows) + pads * max(r.query_tokens for r in rows)
+        ran = (view.graph_rows or len(rows)) * max(r.query_tokens for r in rows)
         ran = max(ran, tokens)  # an eager step's pad rows
         # Priced without its pads, a step may replay a graph Mono has no kernel for.
         at = edges and edges[min(ran, len(edges)) - 1]

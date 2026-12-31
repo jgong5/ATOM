@@ -238,9 +238,9 @@ def _step(view: BatchView, tokens: int) -> tuple[float, int] | None:
 def _kernel(m: Module, step: tuple[float, int] | None, peer=False) -> str | None:
     """The kernel Mono runs `m` in on `step`, None where alone, "" if unread;
     `peer`, whether another rank prefills, which an `ANY` module's mono refuses."""
-    if step is None:
+    if step is None or peer and (m.steps == ANY or (*step, False) in m.steps):
         return None
-    if peer if m.steps == ANY else not (step in m.steps if m.steps else step[1]):
+    if m.steps != ANY and not (step in m.steps if m.steps else step[1]):
         return None
     rows = step[0] * (step[1] or 1)
     return next((name for most, name in m.mono if rows <= most), None)

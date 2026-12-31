@@ -242,19 +242,21 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
         # The rows ATOM built before the first step, of its capture sizes by 1 + 5 tokens:
         # 64 decodes are not among them, nor 128, whose 192 rows only a verify runs.
         ("hi off", _decode(49), 0),
-        ("hi off", _step(*[(6, 1024, True)] * 8), 1.572),  # Mono's layers
+        ("hi off", _step(*[(6, 1024, True)] * 8), 3.030),  # Mono's layers wait too
         ("hi off", _step(*[(6, 1024, True)] * 9), 1.572),  # 16 verifies' 96 rows
         ("hi off", _step(*[(6, 1024, True)] * 43), 1.572),
-        ("hi off", _step(*[(6, 1024, True)] * 64), 1.572),
+        ("hi off", _step(*[(6, 1024, True)] * 64), 1.597),  # 20,480 bytes
         ("hi off", _step(*[(6, 1024, True)] * 65), 0),
         ("hi 256 experts", _decode(48), 0),  # no layer of Mono's, its indexer past them
         ("hi 256 experts", _step(*[(6, 1024, True)] * 9), 1.572),
         ("hi", _decode(49), 0),
         ("tp2 fp4", _decode(40), 1.572),
         ("dp8 fp4", _decode(13, 104), 1.572),
-        ("dp8 fp4", PEER, 1.572),  # each rank's indexer by its own step
-        ("dp8 fp4", dataclasses.replace(PEER, requests=PEER.requests[:12]), 0),
-        ("dp8 fp4 draft", _decode(13, 104), 0),  # 16 rows, no width of a verify's
+        # Beside a rank that prefills a step is not padded: 16 rows were built, 13 not.
+        ("dp8 fp4", PEER, 0),
+        ("dp8 fp4", dataclasses.replace(PEER, requests=PEER.requests[:1] * 16), 1.572),
+        # 16 rows, no width of a verify's.
+        ("dp8 fp4 draft", dataclasses.replace(_decode(13, 104), draft_group_bs=13), 0),
         ("dp8 fp4", _decode(193, 8 * 193), 0),
         ("dp4 fp4", _decode(1, 4), 1.572),
     ],
@@ -266,10 +268,12 @@ def test_a_decode_opens_in_the_launches_atom_writes_its_state_in(name, step, us)
     of tasks. The indexer alone runs a row count it built, of a batch padded to one of
     ATOM's capture sizes."""
     walked = _walks(name)[0]
-    without = [
-        dataclasses.replace(m, apart=_opens(m, "embedding", "norm", "hc_mix"))
-        for m in walked
-    ]
+
+    def closed(m):
+        apart = _opens(m, "embedding", "norm", "hc_mix")
+        return dataclasses.replace(m, apart=apart, other=m.other and closed(m.other))
+
+    without = list(map(closed, walked))
     more = sum(_seconds(walked, step).values()) - sum(_seconds(without, step).values())
     assert more * 1e6 == pytest.approx(us, abs=0.001)
 
@@ -640,6 +644,7 @@ def test_a_dummy_decode_writes_no_context_and_one_beside_a_dummy_does(name, us):
     wrote = [was.pop(k) for k in list(was) if k.startswith("draft_kv")]
     assert sum(wrote) * 1e6 == pytest.approx(us, abs=0.001)
     assert not any(now.pop(k) for k in list(now) if k.startswith("draft_kv"))
+    assert was.pop("roofline.sampler")  # its request's row
     assert now == was  # the target and the draft passes
 
 
@@ -782,7 +787,7 @@ def test_ordinary_mono_splits_a_long_requests_index_keys_over_the_ranks():
     cost = StepRooflineBackend(_machine(), walked).price(_step((6, 100000, True)))
     # 836.467 less seven eighths of 50,000 keys of 64 bytes at each of three layers.
     assert sum(t.seconds for t in cost.terms) * 1e6 == pytest.approx(
-        832.091 + 3.030, abs=0.002
+        832.091 + 3.030 + 1.4575, abs=0.002
     )
 
 
@@ -792,7 +797,7 @@ def test_ordinary_mono_splits_a_long_requests_index_keys_over_the_ranks():
         # 16 rows split 100,000 keys, 12 alone do not: at each of three layers a rank
         # reads 67.2 MB less, 10.609 us of the bandwidth curve between 222.9 and 290.1.
         (12, 1, 16, True, 7 / 8, 1416.914 - 3 * 10.609),
-        (3, 4, 4, True, 7 / 8, 1322.345),
+        (3, 4, 4, True, 7 / 8, 1323.803),
         # 33 rows split them, but 48 are divided over the ranks instead: 6 requests' keys
         # each, so of 3063.724 us of all 33's, a rank reads 172.8 MB less at each of three
         # layers, 345.6 MB at layer 20 and 28.3 MB at each that scores 16,384 candidates.
@@ -903,10 +908,10 @@ def test_the_hi_path_runs_a_verify_short_at_its_end_alone_whole(name, context, u
         # 2881.565 with every row's index keys, of which a rank's six rows read 6 in 33.
         ((1,) * 33, 48, 1024, 2879.795),
         ((1,) * 12, 16, 200000, 1416.914 - 3 * 10.609),
-        ((4,) * 3, 4, 200000, 1322.345),
-        # 1555.734 at 15 rows, which split no keys: 16 read 22.4 MB less at each of three
+        ((4,) * 3, 4, 200000, 1323.803),
+        # 1557.192 at 15 rows, which split no keys: 16 read 22.4 MB less at each of three
         # layers, 3.58 us, and the pad row takes 0.63 us, most of it in the head.
-        ((4, 4, 4, 3), None, 200000, 1545.625),
+        ((4, 4, 4, 3), None, 200000, 1547.083),
     ],
 )
 def test_an_eager_decode_runs_its_batch_at_its_longest_query(queries, bs, context, us):

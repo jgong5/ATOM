@@ -691,7 +691,7 @@ def _v41_metadata(found, tree, config, layers=0, rest=False, runs=True) -> list:
 
     The indexer serves the row counts it built before the first step
     (`MonoIndexer._precompile`), any where it built none, of a step padded to a capture
-    size (`ForwardMode.decide`), whatever the other ranks run.
+    size, or not where another rank prefills (`ForwardMode.decide`).
 
     It reads a row's position and request, and writes its ring row and key range, and
     each walk plan's 256 tasks, one plan a compression ratio whose full layers score an
@@ -738,7 +738,9 @@ def _v41_metadata(found, tree, config, layers=0, rest=False, runs=True) -> list:
         }
         steps = [(n, q) for (n, q), bs in runs_at.items() if serves(bs, q)]
         # A batch of unlike verifies runs at its longest.
-        steps += {(runs_at[n, q] * q, 0) for n, q in steps}
+        unlike = {(runs_at[n, q] * q, 0) for n, q in steps}
+        ragged = [(n, q, False) for n, q in steps if plan.width(n * q) not in built]
+        steps += [*unlike, *ragged]
 
     def opens(m):
         apart = {"apart": (m, meta)}
