@@ -550,7 +550,8 @@ def _post_norms(self, h):  # Exaone 4's
     "forward, sums, last",
     [
         # Values beside its input and output, of each layer's norms and the last stage's end.
-        (_scaled_sums, [2, 2, 2, 2], [1, 0]),
+        # The first also writes the embedding, which its kernel looks up.
+        (_scaled_sums, [3, 2, 2, 2], [1, 0]),
         # The last addition's kernel runs the final norm.
         (_post_norms, [1, 1, 1, 1], [1]),
     ],
@@ -605,9 +606,9 @@ def _both_or_one(self, h, residual):  # openPangu's
 @pytest.mark.parametrize(
     "forward, sums",
     [
-        (_both_norms, [2, 2, 2, 1, 0]),
-        (_both_handed, [0, 2, 2, 2, 1]),
-        (_both_or_one, [0, 2, 2, 2, 1]),
+        (_both_norms, [3, 2, 2, 1, 0]),
+        (_both_handed, [1, 2, 2, 2, 1]),
+        (_both_or_one, [1, 2, 2, 2, 1]),
     ],
 )
 def test_a_blocks_output_norm_runs_in_the_kernel_of_the_next_norm(forward, sums, graph):
@@ -669,6 +670,29 @@ def test_an_embeddings_norm_runs_in_the_first_layers_first_norm(forward, ranks, 
     assert walked == bare
 
 
+@pytest.mark.parametrize("graph", GRAPHS)
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize(
+    "forward, groups", [(_scaled_sums, 1), (_scaled_sums, 4), (_post_norms, 1)]
+)
+def test_the_first_norms_kernel_looks_the_embedding_up(forward, groups, ranks, graph):
+    tree = _qwen3_8b()
+    tree.model.embed_tokens.tp_size = ranks
+    for layer in tree.model.layers:
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
+        layer.input_layernorm.n_groups = groups  # K2 Horizon's of several is a call
+    modules = walk.walk(tree, *GRAPHS[graph])
+    d = Deployment(machine=MACHINE, modules=modules, fuses=graph != "eager")
+    decode = BatchView((RequestShape(1, 1024, decode=True),) * 32)
+    terms = _terms(build_backend({"step_roofline": True}, d), decode)
+    starts = forward is _scaled_sums and groups == ranks == 1
+    fused = starts and graph in ("cut", "whole")
+    assert ("roofline.embedding" in terms) != fused
+    # The kernel reads the table for the norm's input, and writes the embedding too.
+    firsts = [m.residual for m in modules if m.name.endswith(".input_layernorm")]
+    assert firsts[0] - firsts[1] == fused
+
+
 def _handed(self, h, residual):  # Domyn Edge's, whose names are its own
     if residual is None:
         residual, h = h, self.pre_attention_norm(h)
@@ -691,6 +715,7 @@ def _ends(self, h, residual):
 @pytest.mark.parametrize("graph", GRAPHS)
 def test_a_norm_handed_the_residual_reads_it_and_writes_the_sum(graph):
     tree = _qwen3_8b()
+    tree.model.embed_tokens.tp_size = 2  # so no norm looks it up
     tree.model.h = tree.model._modules.pop("layers")  # EXAONE's name for them
     for layer in tree.model.h:
         layer.pre_attention_norm = layer._modules.pop("input_layernorm")
