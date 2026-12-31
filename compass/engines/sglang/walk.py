@@ -35,7 +35,7 @@ TYPES = engines.LayerTypes(
         ".DeepseekScalingRotaryEmbedding": lambda rope: 15,
         LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
         LAYERS + "rotary_embedding.rope_variant"
-        ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: 22,
+        ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: 22 - _spared(rope),
     },
     attention=LAYERS + "radix_attention.RadixAttention",
     acts=(LAYERS + "activation.SiluAndMul",),
@@ -134,6 +134,11 @@ AROUND = {f"{MODELS}{n}Attention": _norm_copies for n in (*NORMED, "qwen3.Qwen3"
         else []
     ),
 }
+
+
+def _spared(rope) -> int:
+    """The joins of Q and of K with an empty part, where `rope` rotates the whole head."""
+    return 2 * (rope.rotary_dim == rope.head_size)
 
 
 def _is_mrope(rope) -> bool:
@@ -404,6 +409,7 @@ def walk(
             off = off or _is_mrope(rope)
             # A model passes an M-RoPE one position a token unless it says otherwise.
             one = _is_mrope(rope) and not getattr(tree, "is_mrope_enabled", False)
+            spared = _spared(rope) if _is_mrope(rope) else 0
             around = next((f for c, f in AROUND.items() if engines._is(layer, c)), None)
             if around and (off or not m.write[0]):
                 heads = layer.attn.tp_q_head_num, layer.attn.tp_k_head_num
@@ -419,11 +425,13 @@ def walk(
                 norms = [n for n in found if n.name in (f"{at}.q_norm", f"{at}.k_norm")]
                 found = [n for n in found if n not in norms]
                 dims = (sum(n.dims[0] for n in (m, *norms)),)
-                past = 2 * off + (ONE_POSITION - 1) * one
+                past = 2 * off + (ONE_POSITION - 1 - spared) * one
                 m = dataclasses.replace(m, dims=dims, launches=(0, past, past))
             elif _is_mrope(rope):  # one kernel for three positions, but in PyTorch
                 own = dataclasses.replace(m, kernels=ONE_POSITION - 2 * qwen3)
-                m = own if one or native else dataclasses.replace(m, other=own)
+                if one or native:
+                    m = dataclasses.replace(own, kernels=own.kernels - spared)
+                m = dataclasses.replace(m, other=own)
             elif joined and (m.kernels == 15 or m.kernels == 1 and not native):
                 past = m.kernels - 1
                 m = dataclasses.replace(m, kernels=1, launches=(0, past, past))

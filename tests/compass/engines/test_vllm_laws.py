@@ -261,7 +261,9 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
     for the host CPU, changed by `change`."""
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
     monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: MODEL)
-    monkeypatch.setattr(runner.walk, "walk", lambda model, whole, calls, once: [])
+    attention = NS(name="", kind="attention", dims=(1, 1, 128))  # `MODEL` itself
+    monkeypatch.setattr(MODEL, "kv_cache_dtype", "auto", raising=False)
+    monkeypatch.setattr(runner.walk, "walk", lambda *_: [attention])
     # The stand-in of the vLLM output it derives from has no fields.
     monkeypatch.setattr(runner, "Priced", MagicMock())
 
@@ -287,6 +289,7 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
         change(worker.run)
         cache = worker.cache_config = worker.vllm_config.cache_config
         settled, cache.block_size = cache.block_size, 2 * cache.block_size
+        cache.__dict__["user_specified_block_size"] = False
         worker.load_model()
         # As vLLM's executor does, by the built model's attention backend.
         cache.block_size, cache.kv_cache_memory_bytes = settled, 1
@@ -460,6 +463,27 @@ def test_the_worker_logs_a_step_outside_its_laws_range_once(load, caplog):
     inside, outside, told = [m for m in caplog.messages if m.startswith("compass step")]
     assert "batch" in inside and "batch" in outside
     assert told == "compass step extrapolated: step-linear-extrapolated"
+
+
+def test_the_worker_warns_once_past_the_context_of_vllms_paged_kernel(load, caplog):
+    def warned(worker, *steps):
+        worker.lens = {"a": 1, "b": 131172}
+        caplog.clear()
+        for so in steps:
+            worker.execute_model(NS(**vars(so), total_num_scheduled_tokens=1))
+        return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+
+    at, past = (_so(cached=[("a", n)], a=1) for n in (131071, 131072))
+    prompt = _so(cached=[("b", 131072)], b=50)  # no row of it decodes
+    mixed = _so(cached=[("a", 100), ("b", 131072)], a=1, b=50)
+    worker = load()
+    assert warned(worker, at, prompt) == []
+    (told,) = warned(worker, past, past, mixed)
+    assert "too low, at 600.0 ms" in told and "past 131072 vLLM" in told
+    assert len(warned(load(), mixed)) == 1
+    roofline = load()
+    roofline.backend = NS(price=roofline.backend.price)  # which holds no law
+    assert warned(roofline, past) == []
 
 
 @pytest.mark.parametrize(

@@ -323,7 +323,7 @@ def main(
     hosted = [s for rank in timing for _, s in rank if s.host]
     free = [s for s in hosted if s.cut is None]
     graphs = [s for s in samples if s.view and s.view.graph_rows]
-    if alone and not any(s.device_s for s in graphs or held):
+    if alone and graphs and not any(s.device_s for s in graphs):
         p.error(
             f"{', '.join(records)}: no graph's step gives its device_s, and under {apart} "
             "none can, as each starts on an idle card; add an overlap record where one "

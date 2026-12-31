@@ -165,7 +165,7 @@ def _gemm(
 def cards(bdfs: list[str], drm: str = DRM, kfd: str = KFD, me=None) -> list[dict]:
     """Each card's sysfs reading by PCI address: VRAM used, the processes
     other than `me` (this one's KFD entry by default) that KFD charges its
-    memory to, and PTL."""
+    memory to, and PTL. Refuses a card whose KFD node this process may not read."""
     me = kfd_pid() if me is None else me
     found = {}
     for card in Path(drm).glob("card[0-9]*"):
@@ -177,6 +177,12 @@ def cards(bdfs: list[str], drm: str = DRM, kfd: str = KFD, me=None) -> list[dict
     out = []
     for bdf in bdfs:
         device = found[bdf]
+        if bdf not in ids:
+            raise SpecRefusal(
+                Rule.MEASURED,
+                f"card {bdf} has no KFD topology node this process may read",
+                "probe a card this job may use",
+            )
         ptl = device / "ptl" / "ptl_enable"
         out.append(
             {
@@ -192,14 +198,19 @@ def cards(bdfs: list[str], drm: str = DRM, kfd: str = KFD, me=None) -> list[dict
 
 
 def _gpu_ids(kfd: str) -> dict[str, str]:
-    """Each KFD topology node's `gpu_id` by its PCI address."""
+    """The `gpu_id` of each KFD topology node this process may read, by its PCI
+    address."""
     ids = {}
     for node in Path(kfd, "topology", "nodes").glob("*"):
-        lines = (node / "properties").read_text().splitlines()
+        try:
+            lines = (node / "properties").read_text().splitlines()
+            gpu_id = (node / "gpu_id").read_text().strip()
+        except PermissionError:  # a card outside this job's device cgroup
+            continue
         props = dict(line.split() for line in lines)
         loc = int(props["location_id"])
         bdf = f"{int(props['domain']):04x}:{loc >> 8:02x}:{loc >> 3 & 31:02x}.{loc & 7}"
-        ids[bdf] = (node / "gpu_id").read_text().strip()
+        ids[bdf] = gpu_id
     return ids
 
 

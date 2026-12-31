@@ -20,6 +20,7 @@ from compass.pricing.step.step_linear import (
     SCHEDULED,
     SOURCE,
     Operators,
+    engine_columns,
     engine_counts,
 )
 from compass.pricing.step.step_linear_fit import fit
@@ -31,15 +32,17 @@ OPERATORS = {
 ROWS = [50_000, 1500, 1500, 1500, 1500]
 FORM = {"form": "mixed", "operators": OPERATORS, "order": SCHEDULED}
 #: Seconds per unit of each feature.
-PREFILL = (9e-3, 4e-6, 2e-4, 4e-9, 5e-9, 6e-7, 1)
+PREFILL = (9e-3, 4e-6, 2e-4, 4e-9, 5e-9, 6e-7, 2e-6, 1)
 DECODE = (1e-3, 5e-6, 5e-8, 3e-8, 6e-8, 1)
-PREFILL = dict(zip(ENGINE_COLUMNS["prefill"], PREFILL))
+PREFILL = dict(zip(engine_columns("prefill", SCHEDULED), PREFILL))
 DECODE = dict(zip(ENGINE_COLUMNS["eager"], DECODE))
+#: The query tokens that fill the card.
+FILL = 512
 
 
-def _seconds(view, k=4):
+def _seconds(view, k=4, fill=FILL):
     """The known price of `view`."""
-    counts = engine_counts(view, Operators(OPERATORS), k, SCHEDULED)
+    counts = engine_counts(view, Operators(OPERATORS), k, SCHEDULED, fill)
     return float(np.dot(list((PREFILL if view.prefill else DECODE).values()), counts))
 
 
@@ -53,8 +56,9 @@ def _prompt(*chunks):
 
 
 def _run(run):
-    """A serve of prompts, some with decode rows ahead of them, and decodes, these with
-    fewer rows than their graph or none, from known coefficients."""
+    """A serve of prompts, some with decode rows ahead of them, some alone behind a long
+    cached context, and decodes, these with fewer rows than their graph or none, from
+    known coefficients."""
     rng, out = np.random.default_rng(run), []
     for step in range(400):
         if step % 2:
@@ -66,6 +70,8 @@ def _run(run):
         else:
             chunks = rng.integers(2, 500, (rng.integers(1, 9), 2)).tolist()
             view = _prompt(*[(1, 700)] * (step // 2 % 3), *chunks)
+            if step % 5 == 0:
+                view = _prompt(rng.integers((2, 20_000), (3000, 120_000)).tolist())
         told = {"source": f"serve{run}", "run": f"run{run}", "requests": []}
         out.append(Sample(step, 0, view, _seconds(view), None, {}, False, told))
     return out
@@ -110,6 +116,33 @@ def test_sglangs_prompts_take_plain_sums_where_the_rule_would_pick_4(law):
     assert stated["slots"]["prefill"]["why"] == STATED["slots"]["prefill"]["why"]
     assert stated["slots"]["decode"] == law["slots"]["decode"]
     assert stated["decode"] == law["decode"]
+
+
+def test_a_prompt_step_costs_a_pass_over_its_longest_context_or_its_work():
+    form = STATED | {"operators": OPERATORS}
+    stated = fit(_run(1) + _run(2), form)[0]
+    told = stated["slots"]["prefill"]
+    assert told["at_once"] == stated["prefill"]["at_once"] == FILL
+    assert told["at_once_p90"][str(FILL)] == min(told["at_once_p90"].values())
+    for chunks, excess in {
+        ((128, 60_000),): 45_000,
+        ((512, 60_000),): 0,
+        ((3000, 60_000),): 0,
+        ((64, 60_000), (64, 20_000)): 50_000,
+        ((1, 60_000), (1, 1024)): 60_000 - 61_024 / 512,
+    }.items():
+        view = _prompt(*chunks)
+        counts = engine_counts(view, Operators(OPERATORS), 1, SCHEDULED, FILL)
+        columns = engine_columns("prefill", SCHEDULED)
+        assert dict(zip(columns, counts))["longest_excess"] == pytest.approx(excess)
+        assert _price(stated, view)[0] == pytest.approx(_seconds(view, 1), rel=0.05)
+    # One recording says nothing of what fills the card, and the law says so.
+    alone = fit(_run(1), form)[0]
+    assert alone["slots"]["prefill"]["at_once"] == alone["prefill"]["at_once"] == 0
+    assert alone["prefill"]["coefficients"]["longest_excess"] == 0
+    del stated["prefill"]["at_once"]
+    with pytest.raises(ValueError, match="one of longest_excess and at_once"):
+        StepLinearLaw(stated)
 
 
 def test_the_check_of_a_serves_elapsed_times_prices_its_longest_contexts(law):
