@@ -74,7 +74,10 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   selector thread; ``--rare-full-gc``, off unless given, which raises every
   simulated process's generation-2 collection threshold (`run.rare_full_gc`);
   ``--host-additive``, off unless given, which charges each forward its host
-  segments plus its device time (`run.HOST_ADDITIVE`).
+  segments plus its device time (`run.HOST_ADDITIVE`); ``--skip-head-polls``,
+  off unless given, which lets a pipeline head holding requests pass the polls
+  whose passes can act on nothing until a message
+  (`compass.core.runfile.SKIP_HEAD_POLLS`).
 - ``--host-skip SEG[,SEG...]``, each of `runner.overrides.SEGMENTS`: every
   host entry skips them beside any it skips already (its ``skip``,
   `run.HOST_SKIP`), as does a pipeline stage's part holding a ``skip`` of its
@@ -113,6 +116,7 @@ from compass.core.runfile import (
     LOCAL_GRANTS,
     RARE_FULL_GC,
     SELECT_SERVE,
+    SKIP_HEAD_POLLS,
     STORE_PAIRED,
     WIDE_LOCAL_GRANTS,
 )
@@ -202,6 +206,7 @@ def add_arguments(parser) -> None:
         "--select-serve", action=argparse.BooleanOptionalAction, default=True
     )
     parser.add_argument("--rare-full-gc", action="store_true")
+    parser.add_argument("--skip-head-polls", action="store_true")
     parser.add_argument("--host-additive", action="store_true")
     parser.add_argument(
         "--host-skip",
@@ -398,6 +403,8 @@ def _built(
         out[topology.DECODE_LEAD] = True
     if args.host_additive:  # and this
         out[run.HOST_ADDITIVE] = True
+    if args.skip_head_polls:  # a run file without it runs as before
+        out[SKIP_HEAD_POLLS] = True
     if aiter_by_side(args, store):  # and this
         out[run.AITER_BY_SIDE] = True
     if args.device_time_factor:  # and this
