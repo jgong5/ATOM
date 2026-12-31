@@ -21,6 +21,8 @@ SEGMENTS = ("E", "W_launch", "W_post")
 #: The rest of the engine core's loop, which a law may leave out: from a launch's end to
 #: when an output is taken, and from its hand-over to the next schedule.
 LOOP = "W_loop"
+#: The part of `W_launch` before the step's first kernel, which a law may leave out.
+GRAPH = "W_graph"
 
 
 def step_kind(tokens: list[int]) -> str:
@@ -35,15 +37,19 @@ def launch(now: float, E: float, launch_end_before: float) -> float:
 
 
 def charge(
-    read_end: float, W_launch: float, D: float, end_before: float
+    read_end: float,
+    W_launch: float,
+    D: float,
+    end_before: float,
+    W_graph: float = 0.0,
 ) -> tuple[float, float]:
     """A step's launch end and its end. Its KV reads end at `read_end`, its launch
-    where it reads none; the device runs it for `D` once the step before ended, at
-    `end_before`, and it cannot end before its last kernel is launched. Its
-    `W_post` starts when the host takes its output, later than its end where the
-    next step's launch holds the host."""
+    where it reads none; the device runs it for `D` once its first kernel is launched,
+    `W_graph` later, and the step before ended, at `end_before`, and it cannot end
+    before its last kernel is launched. Its `W_post` starts when the host takes its
+    output, later than its end where the next step's launch holds the host."""
     launch_end = read_end + W_launch
-    return launch_end, max(max(read_end, end_before) + D, launch_end)
+    return launch_end, max(max(read_end + W_graph, end_before) + D, launch_end)
 
 
 def seconds(host: Mapping, kind: str, tokens: int, rows: int) -> dict[str, float]:
@@ -108,7 +114,7 @@ def refuse_unfitted(
 ) -> None:
     """Raise unless `node`, a step law's, names the one node the host law `host` was
     fitted on too, and `host` prices steps of `kinds` alone, each segment whole, and
-    `LOOP` or not; those of `passes`, which launch nothing, by `E` alone."""
+    `LOOP` and `GRAPH` or not; those of `passes`, which launch nothing, by `E` alone."""
     if not (node.get("host") and node.get("cards")) or node != host.get("node"):
         raise ValueError(
             f"step_linear.node is {node!r} and host.node {host.get('node')!r}: both "
@@ -118,7 +124,8 @@ def refuse_unfitted(
         if (
             kind not in kinds
             or not isinstance(segments, dict)
-            or set(segments) - {LOOP} != set(SEGMENTS[: 1 if kind in passes else None])
+            or set(segments) - {LOOP, GRAPH}
+            != set(SEGMENTS[: 1 if kind in passes else None])
             or not all(
                 isinstance(law, list)
                 and len(law) == 3

@@ -3956,6 +3956,7 @@ def deployment(
         "dp": config.parallel_config.data_parallel_size,
         "ep": ep,
         "padded": run.get("padding", "executed") != "none",
+        "rectangular": True,  # `ForwardMode._running_tokens`
     }
     roofline = tree is not None and (run.get(STEP_ROOFLINE) is True or STEP_GRID in run)
     if STEP_LINEAR in run or roofline:

@@ -122,7 +122,7 @@ def test_the_check_of_a_serves_elapsed_times_prices_its_longest_contexts(law):
     rank = [(step | {"kind": "free", "device_s": 1, "elapsed_s": 1}, sample)] * 3
     host = {"decode": dict.fromkeys(serve_fit.SEGMENTS, (0, 0, 0))}
 
-    def charge(start, launch, device, end):
+    def charge(start, launch, device, end, graph):
         return start, end + device
 
     found = serve_fit.elapsed([rank], law, host, lambda view: "decode", charge)

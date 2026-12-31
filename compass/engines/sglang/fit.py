@@ -12,7 +12,8 @@ SGLang's differ in this: the step law's key is its `sglang_key`; a prompt step's
 are plain sums, `k` = 1, and one vector prices every step with a prompt; the decode vector
 prices a graph's step at the graph's rows, and is fitted on every graph's step too, held
 or not; the host law's kinds are `laws.KINDS`, of which `idle`, a pass that
-launches nothing, has `E` alone; and `host.json` gets the API server's
+launches nothing, has `E` alone, and a step has `W_graph` too where the records time
+its first kernel on an idle card; and `host.json` gets the API server's
 ``http_intake`` term beside its laws, where the records' stamps give one.
 """
 

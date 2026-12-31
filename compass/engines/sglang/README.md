@@ -320,7 +320,7 @@ carry SGLang's msgpack frames, whatever `SGLANG_USE_PICKLE_IPC` says.
 ## Step law and host law
 
     step_linear: {..., sglang_key: {...}, node: {host: ..., cards: [...]}}
-    host: {key: {...}, node: {...}, laws: {graph_decode: {E: [...], W_launch: [...], W_post: [...]},
+    host: {key: {...}, node: {...}, laws: {graph_decode: {E: [...], W_launch: [...], W_post: [...], W_graph: [...]},
            eager_decode: {...}, prefill: {...}, idle: {E: [...]}},
            http_intake: {fixed_s: 0.0010, per_byte_s: 1.0e-8, idle_s: 0.0014, bytes: [1900, 28000]}}
     sglang_image: sha256:...
@@ -354,10 +354,13 @@ A law fitted before these columns is refused: fit it again. A step priced outsid
 its requests: `E` of a pass before its launch, intake included, `W_launch` over the launch,
 and `W_post` from a result's arrival. SGLang's own loop runs, so a result is read where the
 schedule puts it: the step before's under the overlap schedule, the step's own without it.
+`W_graph` is the part of `W_launch` before the step's first kernel: its graph, or an eager step's
+first after its attention metadata. A step launched on an idle card starts there. A law without
+it, as one fitted on an older recording, starts such a step at its launch.
 
     launch = now + E
     return = launch + W_launch
-    end    = max(max(launch, end of the step before) + D, return)
+    end    = max(max(launch + W_graph, end of the step before) + D, return)
     read   = max(return, end of the step read), then W_post
 
 A pass that launches nothing takes one `E` of `idle`: one that only reads, before the read,
@@ -407,8 +410,7 @@ By these laws a run is still off by the following, of Qwen3-8B on one MI308X:
 | Cause | A run is off by |
 |---|---|
 | A prompt's launch waits for the step before (#6144, above) | The earlier result is early by 11 to 12 ms after a decode and 39 to 40 after a prompt. A short prompt behind a cached prefix ends early too, by the same wait: also where its launch sets its end |
-| A decode graph that starts on an idle card ends later than its launch and `D` ([#6428](https://github.com/jgong5/ATOM/issues/6428)) | About 1 ms early: some 7% of the graph decodes under the overlap schedule, every one without it |
-| An idle server's prompt step | 1.6 to 2.7 ms early |
+| An idle server's prompt step, beyond the 1.1 ms its `W_graph` states | 0.5 to 1.6 ms early, cause not isolated |
 | Scattered KV pages ([#6228](https://github.com/jgong5/ATOM/issues/6228)) | Cheap: 46 ms of a 10,137-token prompt's 1,276 |
 | The step law's columns say how uneven a batch is, not which kernel ran, [read on three serves of decodes and one of prompts](https://github.com/jgong5/ATOM/issues/6481) | Decode steps 3.1% at p90, prompt steps 41.4% at p90 held out, the slowest tenth of them 7.5% and those whose requests all have one new token 48.6% |
 | Another card of the same model ([#6171](https://github.com/jgong5/ATOM/issues/6171)) | Decode attention timed alone differed by 3 to 5% between two cards |
