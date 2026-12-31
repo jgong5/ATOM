@@ -128,7 +128,7 @@ def test_a_layer_is_one_kernel_at_one_row_and_its_two_halves_at_more(
         halves if name == "mtp3" else {f"mono_layer.{layer}": attention | MOE}
     )
     apart = {m.kind for m in walked if not m.mono and not m.passes}
-    assert apart == {"embedding", *HEAD}
+    assert apart == {"embedding", *HEAD, *["accept"] * (name == "mtp3")}
     assert {m.layer for m in walked if m.mono} == set(range(61))
 
 

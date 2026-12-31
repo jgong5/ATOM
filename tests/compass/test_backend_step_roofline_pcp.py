@@ -352,6 +352,7 @@ def test_the_v4_flash_tp1_pcp2_build_classifies_every_module(
         "model.hc_head",
         "model.norm",
         "model.head",
+        "sampler",
     }
     assert {m.pcp for m in modules} == {1, 2}
     # Each layer's extend K; each compressing layer's projections in bf16,
