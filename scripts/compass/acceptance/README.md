@@ -303,7 +303,6 @@ pool only when it sees two GPUs.
 ```
 GPUS=5 OUT=<directory> DURATION_S=87 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl> \
   scripts/compass/acceptance/vllm_laws.sh
-GPUS=6,7 OUT=... DURATION_S=87 ATOMESH=<atomesh> MODEL=... TRACES=... scripts/compass/acceptance/vllm_laws.sh pd
 ```
 
 Prints each stage's output, then `VLLM_LAWS_RC=<rc>`: 0, 3 where a metric is past
@@ -311,10 +310,8 @@ Prints each stage's output, then `VLLM_LAWS_RC=<rc>`: 0, 3 where a metric is pas
 
 Run it on the docker host of an MI308X node, with the host's ROCm at `/opt/rocm`. It fits
 vLLM's step law and host law at the layout, `tp1` where none is named, on the cards `GPUS`
-names, one or two, and compares a run they price with a real serve on them. `pd` is a TP1
-prefill server and a TP1 decode server on a card each, behind `mvp.sh`'s `ATOMESH`, and fits a
-pair of laws for each: `record-<seed>`, `operators` and `laws` then hold a `prefill` and a
-`decode`. `OUT` gets each stage's result and log, and a stage
+names, and compares a run they price with a real serve on them. `pd` takes `mvp.sh`'s
+`ATOMESH` and fits a pair of laws for each server. `OUT` gets each stage's result and log, and a stage
 named alone reads the earlier ones' there:
 
 - `record` serves Qwen3-8B on `mvp_compare.sh`'s flags under vLLM's recorder
@@ -323,7 +320,7 @@ named alone reads the earlier ones' there:
   completions, batches of long and short contexts, and prompts under 512 tokens beside 8 to
   15 requests that decode. It does so once for each seed of `SEEDS` (`6588 7588`);
 - `operators` times a layer's matrix products at each row count, and a decode step's, alone
-  on the first card, or on each side's for a pair, in 65 minutes;
+  on the card, in 65 minutes;
 - `fit` fits both laws once on all the recordings into `OUT/laws`, and prints their held-out
   errors and the check of a step's elapsed time;
 - `tokenizer` times the model's tokenizer on this host's CPUs and states it as the `tokenizer`
@@ -333,13 +330,13 @@ named alone reads the earlier ones' there:
   decode on vLLM's own pool of tokenizer copies, on the text aiperf makes cc-traces' prompts
   of, for another text's tokens take another time each. It prints the term's error at each
   length from 500 to 216,000 tokens. Run it again after `fit`, which writes `OUT/laws` anew;
-- `compare` runs `mvp_compare.sh vllm` at the layout under them into `OUT/compare`, and samples
-  the cards beside its real serve into `OUT/card.json`, and the host into `OUT/host.jsonl`;
+- `compare` runs `mvp_compare.sh vllm` at the layout under them into `OUT/compare`, and samples the
+  card beside its real serve into `OUT/card.json`, and the host into `OUT/host.jsonl`;
 - `split` divides the seconds between the two sides, over the turns both finished, into time
   inside the steps both ran, different batches and time outside steps, for TTFT and for
   decode. For each load behind the conversation it prints both sides' steps and seconds by
   kind of step. It states the errors of the loads no bar holds, the card's and the host's state
-  over the graded ones, and when KFD stopped a card's queues.
+  over the graded ones, and when KFD stopped the card's queues.
 
 No other process may use a card from the first stage to the last, and its PTL state,
 partitions and power cap must stay as they are: `OUT/record-<seed>/node.json` and `OUT/card.json`
