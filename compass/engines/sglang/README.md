@@ -445,7 +445,8 @@ it. A one-row decode outside `tokens` is charged 0 s; the first one warns. SGLan
 encodes as its app starts are not charged. Without a term nothing is hooked.
 
 Known gap: the first prompt of 32,768 characters or more costs a server about 210 ms once,
-while SGLang builds its plan for splitting prompts. No term holds it.
+while SGLang builds its plan for splitting prompts. No term holds it. Under a Python chat
+template the first chat prompt of any length builds it: 245 ms for 8 characters.
 
 No recorder fits `decode_batch`: time it on the host the entry's `key` names, with
 the model's tokenizer, and state it by hand. Time `batch_decode` of 2, 8 and 64 rows of

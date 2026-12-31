@@ -243,15 +243,17 @@ runs beside a request of one token. The law adds the products to that vector's f
 | `context`, `graph_padding` | A decode step's summed context, and its requests times the longest, less that |
 | `slot` | A decode step's contexts, by `slot(k)` |
 | `query_square`, `query_cached`, `history` | A prompt step's query tokens squared, those times the cached ones, and the cached ones, each by `slot(k)`, with the requests in order of query tokens, as vLLM runs them |
-| `ones_context` | The cached tokens of the requests of one token beside a prompt, which weigh 0 in the three above |
+| `longest_cached` | The most cached tokens of one of a prompt step's requests |
+| `ones_context` | The cached tokens of the requests of one token beside a prompt, which weigh 0 in the four above |
 
 `slot(k)` says how unevenly the weights fall on every k-th request: with g the greatest
 common divisor of the requests and k, it is g times the largest sum over requests g apart.
 At `k` = 1 it is the plain sum. `fit` picks `k` by the recorded steps alone, once for
 decodes and once for both prompt vectors: it prices each recording by the others and takes
-the smallest `k` within a point of the least error at p90. `slots` in the law states each
-candidate's error. One recording alone, or two of under 100 such steps, gives `k` = 1, and
-`slots` says why. A `k` holds for the card and model it was recorded on.
+the smallest `k` whose error at p90 no larger one lowers by over a point, over all steps or
+over the 100 or more that the two count apart. `slots` in the law states each candidate's
+error. One recording alone, or two of under 100 such steps, gives `k` = 1, and `slots` says
+why. A `k` holds for the card and model it was recorded on.
 
 A law fitted before these columns is refused, as is one that states no `operators`, and a
 step of more rows than they were timed at.
