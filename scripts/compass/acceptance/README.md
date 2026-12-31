@@ -91,9 +91,8 @@ captures graphs, and sizes its extensible KV cache after warmup. Both runs'
 `server.log` states the KV cache size vLLM settles on.
 `mvp_compare.sh` takes these too. A `pd` pair takes none of them.
 
-`LAWS`, for `tp1` and for vLLM's `tp2`, `dp2` and `pd tp1`, is a directory with a step law
-and a host law, `step_linear.json` and `host.json`, as `<engine>_laws.sh` leaves them. For `pd
-tp1` it holds such a directory for each side, `prefill` and `decode`. The run then prices
+`LAWS`, for `tp1` and for vLLM's `tp2`, `dp2` and `pd tp1`, is a directory with a step law and a host law,
+`step_linear.json` and `host.json`, as `<engine>_laws.sh` leaves them (`pd`: in `prefill` and `decode`). The run then prices
 the steps by them instead of by the roofline. The run file states the digest of the
 container's image, and a law fitted in another image or on other server flags is refused. The
 tokenizer costs what the `tokenizer` term of `host.json` states, and a law without one is refused.
@@ -221,8 +220,7 @@ Without the third argument the four layouts run in turn, each into
 `OUT/<layout>` and with its own table and `MVP_COMPARE_RC` line, and the script
 exits 0 only when all four do. The real servers take `mvp.sh`'s flags for the
 layout without the simulated worker, and the real vLLM pair moves its KV by
-MoRI-IO's RDMA read. Under `LAWS`, for `pd tp1`, it moves it by MoRI-IO's xGMI backend, which
-needs no NIC. No pair under laws was compared over RDMA. The real SGLang decode server also takes
+MoRI-IO's RDMA read, or under `LAWS` by its xGMI backend: RDMA is not compared there. The real SGLang decode server also takes
 `--mem-fraction-static 0.75`: its default KV pool leaves an MI308X too little
 memory to start at TP2.
 
