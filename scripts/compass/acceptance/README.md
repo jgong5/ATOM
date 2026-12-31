@@ -370,7 +370,8 @@ the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 a
   offset: TPOT p90's move to +2.4% is accepted.
 - **Past 131,072 tokens the laws are wrong.** No bar holds the one request of 140,000 tokens. Its TTFT is
   1.5% low, but each decode takes 501 ms and is priced at 19: vLLM leaves its own attention kernel there,
-  and no recording holds such a step ([#6877](https://github.com/jgong5/ATOM/issues/6877)).
+  and no recording holds such a step ([#6877](https://github.com/jgong5/ATOM/issues/6877)). `mvp.sh`
+  prints the server's warning of it, `compass step priced far too low`, on stderr.
 - **`k` is 16 for decodes and for prompts**, held out 3.0% and 13.1% off at p90 (13.0% and 82.3% at 1).
 - **Recordings:** #6315's is left out. Its one-request decodes take 19.30 ms at the median, those of seeds
   6588 and 7588 18.27 and 18.53, and those of serves without a recorder 18.1 to 18.3. So the recorder slows
@@ -407,7 +408,8 @@ which `python -m compass.engines.sglang.operators` writes on that card, with the
   bursts of 8 and 32, for the host law's `http_intake`; decodes of every row count to 34, wider
   ones to past the largest graph, and prompt steps up to SGLang's limit, some beside a running
   decode. Their contexts are cached prompts cut at a few fixed lengths, so that the prefix tree
-  stays shallow;
+  stays shallow. Last come 240 lone prompts of 256 to 3,072 new tokens behind 25,000 to 120,000 cached,
+  every other one timed; the recordings below are from before these;
 - `fit` fits both laws once on all the recordings into `OUT/laws`, prints their held-out errors,
   and the step law's on the prompt steps whose requests all have one new token;
 - `tokenizer` is `vllm_laws.sh`'s, on the tokenizer calls SGLang makes: an encode, one in pieces
@@ -429,15 +431,15 @@ which `python -m compass.engines.sglang.operators` writes on that card, with the
 **The 10% bar is met on hjbog-srdc-21** by each of six valid serves: three at `f953884b63` without the
 unequal streams, three at `2ae4651819` with them, each three against one simulated run. Both laws
 were fitted once, on the recordings of seeds 6203 and 6204; those, the products and the serves
-are of card `0001:82:00.0`, PTL disabled. The largest errors of each three:
+are of card `0001:82:00.0`, PTL disabled. The largest errors of each three, simulated again with `longest_excess`:
 
 | Load | TTFT p90 | TPOT p90 | Requests/s and output tokens/s |
 |---|---|---|---|
-| the conversation, 8 turns | +1.4%, +1.5% | -1.4%, -1.4% | +0.8%, +0.7% |
-| 1 stream | -1.5%, -1.6% | -1.0%, -1.1% | +1.0%, +1.2% |
-| 8 streams | -1.1%, -1.1% | -1.8%, -4.0% | +1.9%, +2.7% |
-| 32 streams | -1.4%, -1.4% | -1.2%, -1.4% | +1.5%, +1.6% |
-| 16 unequal streams, 256 requests | not run, +1.1% | not run, +1.0% | not run, +0.3% |
+| the conversation, 8 turns | +1.0%, +1.1% | -1.4%, -1.4% | +1.0%, +0.9% |
+| 1 stream | +0.6%, +0.5% | -1.0%, -1.1% | +0.8%, +0.9% |
+| 8 streams | +1.5%, +1.5% | -1.1%, -3.3% | +1.2%, +1.9% |
+| 32 streams | +2.9%, +2.8% | -0.3%, -0.5% | +0.1%, +0.3% |
+| 16 unequal streams, 256 requests | not run, +1.2% | not run, +1.1% | not run, +0.1% |
 
 - **The unequal streams'** steps, as uneven as vLLM's, are not split by kind: offsetting errors would not show.
 - **Cache pages:** the pool holds 914,493, one a token. A serve has taken about 0.92 million by the end of
@@ -448,13 +450,12 @@ are of card `0001:82:00.0`, PTL disabled. The largest errors of each three:
   queues, one for a process on the card not traced to our containers. Their errors are within 2.6%.
   No condition covers other work on the core's sibling thread, which was busy for 37% of one valid
   serve; its errors are like the other two's. The later three starts are all valid.
-- **What is left** of the conversation's TTFT p90, on the stamped serve: the step law is 206 ms high, the
+- **What is left** of the conversation's TTFT p90, on the stamped serve, before `longest_excess`: the step law is 206 ms high, the
   host law 4 ms high, and the rest 80 ms low. Of that rest, 76 ms is the prompts' preparation, most
   of it one encode: the first prompt of 32,768 characters or more costs a server about 210 ms once,
   while SGLang parses its tokenizer's configuration. No term holds it.
-- **Not read apart by these serves:** prompt steps of 512 new tokens or fewer, held out 52% high at p90, and
-  those whose requests all have one new token, 59%
-  ([#6903](https://github.com/jgong5/ATOM/issues/6903)).
+- **Not read apart by these serves:** prompt steps of 512 new tokens or fewer, held out 19% off at p90 on
+  seeds 6903 and 6904, and those whose requests all have one new token, 22%.
 
 ## `engine_tests.sh`
 

@@ -289,8 +289,7 @@ class Module:
     """One module of one rank, as the walk read it off the meta build.
 
     `kind` picks its work; `dims` are its per-rank shapes in that kind's order:
-    `gemm` (n, k, then the rows it runs a token where more than one; at
-    `fmt` fp32, its products at the bf16 rate),
+    `gemm` (n, k, then the rows it runs a token where more than one),
     `lm_head` (n, k, then, where a serial drafter's data-parallel group may
     shard its argmax, that group's width and the most rows it shards; where
     the target's group shards it on a decode, that group's width and the
@@ -406,7 +405,7 @@ class Module:
     does so on, or of a block drafter's pass, the narrowest first (`mono_plan`), None where
     none does, "" where they do not import, a norm's own kind where it launches alone on
     rows the kernel before it reduced, `steps` the decodes' (requests, tokens a
-    request), one more with False where not beside a rank that prefills, () for any whose
+    request), and (rows,) alone for one beside a rank that prefills, () for any whose
     requests run alike, `ANY` for any; `parts` the modules a kernel runs;
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
     `apart` what ATOM launches beside that kernel in place of its own launch, one with `mono`
@@ -566,15 +565,10 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         comm = (
             allgather(m.ranks, out * m.ranks) if m.gathers else allreduce(m.ranks, out)
         )
-        if m.fmt == "fp32":
-            # ponytail: few machine specs state an fp32 rate; its products at
-            # the bf16 rate, a lower bound, its bytes in fp32 (GLM-5-Next's
-            # router gate), as `linear_attention` prices its fp32 state.
-            work = gemm(rows, d[0], d[1], m.act, m.fmt, out=m.fmt)
-            return Work({ACT: 2 * rows * d[0] * d[1]}, work.bytes) + comm
         saved = m.mono_fp8 * d[1] * (_size(m.fmt) - _size("fp8"))
         past = Work(bytes=-saved, launches=launches)
-        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm + past
+        wide = "fp32" if m.fmt == "fp32" else ACT  # a router gate's logits
+        return gemm(rows, d[0], d[1], m.act, m.fmt, out=wide) + comm + past
     if m.kind == "hc_head":
         # Reduce the widened residual to one row by gates its fp32 projection
         # of the row computes: read the copies, write the row.
@@ -738,8 +732,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     moved += held * state + written
     if m.fmt == "fp32":  # an image inside a row stores its fp32 state once more
         moved += len(_rerun(view)) * state
-    # ponytail: the state is priced at the bf16 rate, a lower bound on an
-    # fp32 accumulation few specs state a rate for.
+    # A decode's kernel multiplies its state in fp32; its bytes bound it at either rate.
     return Work({ACT: 4 * real * vh * dk * dv}, moved)
 
 
@@ -847,9 +840,8 @@ def _kda(m: Module, view: BatchView) -> Work:
         moved += (real + read) * heads * dim * (2 * act + fp32) + stores * state
     else:
         moved += real * state
-    # ponytail: the triangular inverse is left out of this lower bound. The
-    # state is priced at the bf16 rate, a lower bound on an fp32 accumulation
-    # few specs state a rate for.
+    # A lower bound: the triangular inverse is left out.
+    # A decode's kernel multiplies its state in fp32; its bytes bound it at either rate.
     return Work({ACT: flops}, moved)
 
 
@@ -1392,11 +1384,11 @@ def _index_scores(rows, ratio, heads, dim, fmt, cap=None) -> Work:
 
 def _held_rows(rows, share: int) -> list[list[RequestShape]]:
     """`rows` as a token-parallel step's ranks hold them, `share` query rows each, in
-    order, a request on as many as the longest: one that straddles two ranks reads its
-    keys on both."""
-    ranks, most = {}, max(r.query_tokens for r in rows)
-    for n, r in enumerate(rows):
-        start, end = n * most, n * most + r.query_tokens
+    order, one request's after another's: one that straddles two ranks reads its keys on
+    both."""
+    ranks, end = {}, 0
+    for r in rows:
+        start, end = end, end + r.query_tokens
         for rank in range(start // share, (end - 1) // share + 1):
             last = min(end, (rank + 1) * share)
             own = last - max(start, rank * share)
@@ -1457,7 +1449,7 @@ def _sparse_attention(m: Module, view: BatchView, tokens: int, share=1) -> Work:
     work += _sparse_products(rows, heads, dim, m.act, m.fmt, 0, ratio, top or None)
     if ratio and index_heads:
         ran = (view.graph_rows or len(rows)) * max(r.query_tokens for r in rows)
-        ran = max(ran, tokens)  # an eager step's pad rows
+        ran = view.decode_tokens or max(ran, tokens)  # an eager step's pad rows
         # Priced without its pads, a step may replay a graph Mono has no kernel for.
         at = edges and edges[min(ran, len(edges)) - 1]
         scorer, scored = (ratio, index_heads, index_dim, m.index, cap), rows

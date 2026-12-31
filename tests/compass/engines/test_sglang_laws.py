@@ -108,6 +108,8 @@ def test_sglang_has_the_arguments_the_key_names():
 
 
 IMAGE = "sha256:a"
+#: One recording says nothing of the tokens that fill the card.
+FITTED = PREFILL | {"longest_excess": 0}
 NODE = {"host": "n", "cards": [{"bus": "0"}]}
 #: Host seconds per step, token and row, by kind and segment. A decode's rows are its
 #: tokens, so its fit gives the rows nothing.
@@ -175,7 +177,7 @@ def _record(out, overlap=True, exposed=False):
             chunks = rng.integers(2, 1300, (rng.integers(1, 4), 2)).tolist()
         tokens = sum(q for q, _ in chunks)
         view = _view(name, chunks) if chunks else NS(requests=())
-        device = _seconds(view, k=1) if chunks else 0
+        device = _seconds(view, k=1, fill=0) if chunks else 0
         host = {
             s: float(PACE[overlap] * np.dot(c, (1, tokens, len(chunks))))
             for s, c in HOST[name].items()
@@ -290,13 +292,13 @@ def test_a_record_of_graph_decodes_and_idle_passes_gives_the_laws_a_run_prices_b
     run = fitted()
     printed = capsys.readouterr().out
     assert "unfitted: {}\n" in printed and "states no host state" in printed
-    why = fit.FORM["slots"]["prefill"]
+    why = fit.FORM["slots"]["prefill"] | {"at_once": 0, "at_once_p90": {}}
     assert run["step_linear"]["slots"]["prefill"] == why
     assert f"slot's k, prefill vectors: {json.dumps(why)}\n" in printed
     run["host"]["key"]["host_cpu"] = "another"  # the laws predict the host they timed
     start(run, ALONE)
 
-    assert run["step_linear"]["prefill"]["coefficients"] == pytest.approx(PREFILL)
+    assert run["step_linear"]["prefill"]["coefficients"] == pytest.approx(FITTED)
     backend = build_backend(run, Deployment(machine=SPEC, modules=(), hidden=1))
     for name, rows in ("graph_decode", 3), ("eager_decode", 9):
         view = _view(name, [(1, 1000)] * rows)
@@ -430,7 +432,7 @@ def test_records_of_both_schedules_give_the_host_law_of_the_first_ones(
     run = fitted(bursts=[1] * 24 + [8, 32], overlaps=[first, not first])
     eager = run["step_linear"]["decode"]["eager"]["fit"]
     assert eager["samples"] == 100  # both records'
-    assert run["step_linear"]["prefill"]["coefficients"] == pytest.approx(PREFILL)
+    assert run["step_linear"]["prefill"]["coefficients"] == pytest.approx(FITTED)
     for name, segments in HOST.items():
         known = {s: PACE[first] * np.dot(c, (1, 9, 9)) for s, c in segments.items()}
         given = serve_laws.seconds(run["host"]["laws"], name, 9, 9)

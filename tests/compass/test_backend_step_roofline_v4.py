@@ -64,8 +64,8 @@ def machine(bf16):
     document["device"]["kernel_floor_s"] = 1e-15
     document["device"]["memory"]["bandwidth_curve"] = [[1, 1e9], [2**40, 1e9]]
     document["device"]["compute"].update(bf16_flops=bf16, fp8_flops=2 * bf16)
-    document["device"]["compute"].update(fp4_flops=4 * bf16)
-    document["device"]["compute"]["derate"]["fp4"] = 0.7
+    document["device"]["compute"].update(fp4_flops=4 * bf16, fp32_flops=bf16 / 8)
+    document["device"]["compute"]["derate"].update(fp4=0.7, fp32=0.9)
     return MachineSpec.from_mapping(document)
 
 

@@ -12,13 +12,14 @@
       "device.count_per_node": {"origin": "datasheet"},
       "device.memory.capacity_bytes": {"origin": "datasheet"},
       "device.memory.bandwidth_bytes_per_s": {"origin": "datasheet"},
+      "device.compute.fp32_flops": {"origin": "datasheet"},
       "device.compute.bf16_flops": {"origin": "datasheet"},
       "device.compute.fp8_flops": {"origin": "datasheet"},
       "interconnect.intra_node.topology": {"origin": "datasheet"},
       "interconnect.intra_node.domain_devices": {"origin": "datasheet"},
       "interconnect.intra_node.link_bandwidth_bytes_per_s": {"origin": "datasheet"}
     },
-    "notes": "NVIDIA H100 Tensor Core GPU datasheet, H100 SXM column: 80 GB HBM3 (80 GiB) at 3.35 TB/s; dense BF16 989.5 and FP8 1979 TFLOPS, half the sparsity figures it lists; 900 GB/s NVLink, half of it one way, as a KV transfer streams one way, over the NVSwitch fabric of an HGX H100 8-GPU board | the arch is the CUDA compute capability 9.0 the NVIDIA Hopper architecture whitepaper names, as sm_90"
+    "notes": "NVIDIA H100 Tensor Core GPU datasheet, H100 SXM column: 80 GB HBM3 (80 GiB) at 3.35 TB/s; dense BF16 989.5 and FP8 1979 TFLOPS, half the sparsity figures it lists; 900 GB/s NVLink, half of it one way, as a KV transfer streams one way, over the NVSwitch fabric of an HGX H100 8-GPU board | the arch is the CUDA compute capability 9.0 the NVIDIA Hopper architecture whitepaper names, as sm_90 | fp32: 67 TFLOPS, the product page's FP32 row, its H100 SXM column (https://www.nvidia.com/en-us/data-center/h100/, read 2026-12-31), no sparsity mark; a vector rate, since the whitepaper lists its 66.9 as non-Tensor and no Tensor Core rate in fp32"
   },
   "device": {
     "vendor": "nvidia",
@@ -30,6 +31,7 @@
       "bandwidth_bytes_per_s": 3.35e12
     },
     "compute": {
+      "fp32_flops": 6.7e13,
       "bf16_flops": 9.895e14,
       "fp8_flops": 1.979e15
     }

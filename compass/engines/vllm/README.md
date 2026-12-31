@@ -340,6 +340,12 @@ asks for output logprobs has a fourth value, the top tokens it asks for, -1 for 
 vocabulary. A step priced outside the range its law was fitted on also logs
 `compass step extrapolated:` and the price's source.
 
+**Past 131,072 tokens of context a decode's price is far too low.** On an MI308X it takes
+501 ms and is priced at 19, outside the 10% bar. There `ROCM_ATTN` leaves its own attention
+kernel for a slower one, for every one-token row of a step whose longest context is past that,
+and no law is fitted on such a step. The first one a worker prices by the laws logs a warning,
+`compass step priced far too low`. To refuse such requests, serve with `--max-model-len 131072`.
+
 A step law has no term for the GPU work of output logprobs. A run with one refuses a
 request that asks for them with HTTP 400, and the server keeps serving. `fit` refuses a
 record with such a step.

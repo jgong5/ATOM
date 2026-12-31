@@ -362,6 +362,11 @@ class BatchView:
     holds the head. The step roofline alone reads it.
     `logprobs` is the output logprobs the step computes, None where no request
     asks or the caller did not say. The step roofline alone reads it.
+    `decode_tokens` is the rows a decode every rank of the group runs is padded to
+    (`ForwardMode.running_tokens`), an idle rank's too, where they are not one of its
+    requests' tokens for each of `running_bs`: a peer's verify is longer, its own
+    differ, or a token graph packs them. None else, or when the caller did not say.
+    The step roofline alone reads it.
     `checkpoint_offsets` is, for each midstep checkpoint the forward writes outside
     its request's live state slot, that request's index in `requests` and its tokens
     the forward runs before it; ``()`` with none or when the caller did not say. The
@@ -409,6 +414,7 @@ class BatchView:
     checkpoint_offsets: tuple[tuple[int, int], ...] = ()
     replayssm: tuple[int, int] | None = None
     samples: bool = False
+    decode_tokens: int | None = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)

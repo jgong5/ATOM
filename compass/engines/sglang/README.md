@@ -351,6 +351,9 @@ a prompt step's as plain sums, `k` = 1. A decode that replays a graph is priced 
 rows, its padding ones last at one token of context, a larger one at its own. `fit` picks
 the decode vector's `k` from two recordings or more, and takes 1 with one. `slots` in the law
 says why for both vectors.
+A prompt step too short to fill the card costs one pass over its longest cached context. `longest_excess`
+is what that context exceeds the step's new times cached tokens over `at_once` by, at least 0. `fit` picks
+`at_once` by the held-out errors of two recordings or more; with one it is 0, and so is the column.
 A law fitted before these columns is refused: fit it again. A step priced outside the recorded range logs
 `compass step extrapolated:` and the price's source.
 
@@ -418,8 +421,9 @@ By these laws a run is still off by the following, of Qwen3-8B on one MI308X:
 |---|---|
 | A prompt's launch waits for the step before (#6144, above) | The earlier result is early by 11 to 12 ms after a decode and 39 to 40 after a prompt. A short prompt behind a cached prefix ends early too, by the same wait: also where its launch sets its end |
 | An idle server's prompt step, beyond the 1.1 ms its `W_graph` states | 0.5 to 1.6 ms early, cause not isolated |
+| A prompt step of 5 to 16 tokens on an idle card ([#6890](https://github.com/jgong5/ATOM/issues/6890)) | [2.1 to 2.6 ms early](https://github.com/jgong5/ATOM/issues/6890#issuecomment-8251305215): on this card aiter has a tuned kernel for this model's qkv product at 8 and 16 rows alone, and checks and converts its arguments again at each of the 36 calls, which is most of the error |
 | Scattered KV pages ([#6228](https://github.com/jgong5/ATOM/issues/6228)) | Cheap: 46 ms of a 10,137-token prompt's 1,276 |
-| The step law's columns say how uneven a batch is, not which kernel ran, [read on three serves of decodes and one of prompts](https://github.com/jgong5/ATOM/issues/6481) | Decode steps 3.1% at p90, prompt steps 41.4% at p90 held out, the slowest tenth of them 7.5% and those whose requests all have one new token 48.6% |
+| The step law's columns say how uneven a batch is, not which kernel ran, [read on three serves of decodes and one of prompts](https://github.com/jgong5/ATOM/issues/6481) | Decode steps 3.1% at p90, prompt steps 13.4% at p90 held out, the slowest tenth of them 8.3%, those whose requests all have one new token 21.7%, and one prompt of 256 to 3,072 new tokens behind 25,000 to 120,000 cached 11.9% |
 | Another card of the same model ([#6171](https://github.com/jgong5/ATOM/issues/6171)) | Decode attention timed alone differed by 3 to 5% between two cards |
 | The recording's own slow launches, over 1.3 times their kind's median | They stay in the fit. In one recording they were 8.1% of the graph decodes, 3.2% of the eager and 4.8% of the prompt steps, against 9.9, 2.7 and 3.3% with no step held |
 | A recording whose prefix tree is deep | `W_post` of a step that ends a request grows with SGLang's prefix tree, [about 0.05 ms a node](https://github.com/jgong5/ATOM/issues/6203#issuecomment-8141210628), so a law fitted on one reads dear on a serve with a shallow tree |

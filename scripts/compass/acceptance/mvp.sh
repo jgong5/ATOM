@@ -38,7 +38,8 @@
 # and host.json of `python -m compass.engines.<engine>.fit`, which then price each step, and the
 # tokenizer by the term <engine>_laws.sh adds to host.json. The engine then serves the closed
 # loops of sglang_laws.py after aiperf, whose requests are in streams.jsonl, and those no
-# comparison grades in streams.jsonl.apart.
+# comparison grades in streams.jsonl.apart. A run whose server warns of a step priced far too
+# low has that line on stderr.
 # Prints MVP_RC=<rc> DIGESTS_EQUAL=<0/1> UNHOOKED_TIME_READS=<n> and exits
 # with <rc>: DIGESTS_EQUAL is 1 when both runs wrote the same step table, n is
 # clock_scan's count, `?` when the scan did not finish.
@@ -281,6 +282,7 @@ for n in 1 2; do
     run_in bash -c "$serve" mvp "$root" "$engine" "$work/run$n" "$work" "${WAIT_S:-600}" "${DURATION_S:-60}" \
         "${sides[@]}" || rc=$?
     docker cp -q "$name:$work/run$n" "$out/"
+    sed -n "s/.*compass step priced far too low/mvp: run $n: compass step priced far too low/p" "$out/run$n"/*.log >&2
     [ $rc = 0 ] || { echo "mvp: run $n exited $rc, see $out/run$n" >&2; exit $rc; }
 done
 digests=$(cd "$out" && sha256sum run1/step_table.txt run2/step_table.txt)

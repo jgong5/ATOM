@@ -251,7 +251,7 @@ context, each a cost whatever its history's length.
 mixed form, for the steps of an engine that batches prefill and decode rows in one.
 Its vectors are over `engine_columns`, the products of `fit`'s `operators` option at a
 coefficient of 1, the prompt ones in the row order of its `order` option. `slots`
-gives `slot`'s `k` by kind, `pick_slots` those left out. No step is dropped as an
+gives a kind's `k` and `at_once`, `pick_slots` those left out. No step is dropped as an
 outlier, nor so called warm: where nearly every step has one row, those of more are the
 outliers. Each vector states, under `fit.vif`, the variance inflation factor of each
 column solved for (`_vif`). It takes no other option and no drafted sample.
@@ -404,6 +404,7 @@ from compass.pricing.step.step_linear import (
     PROPOSE,
     PROPOSE_EXTRA,
     ROUTING,
+    SCHEDULED,
     SPREAD_COLUMNS,
     Operators,
     cached_seqs,
@@ -485,6 +486,8 @@ MOE_BANDS = 4
 HULL_EXACT_FREE = 6
 #: How far above a larger `k`'s held-out p90 a smaller one is taken (`pick_slots`).
 SLOT_P90 = 0.01
+#: The `at_once` tried for a prompt vector with `longest_excess` (`pick_slots`).
+AT_ONCE = tuple(2**i for i in range(4, 15))
 HOST_KINDS = ("decode", "prefill", "middle")
 HOST_FEATURES = ("step", "tokens", "seqs")
 #: What a lone HTTP request's intake costs: per request, and per body byte.
@@ -1331,8 +1334,9 @@ def _features(
             key = engine_key(view, cols["order"])
             counts = (1, sum_tokens(view.requests))
             if given := cols.get("operators"):  # else a law grades a run, and bands it
-                k = cols["slots"][_slot_kind(key)]["k"]
-                counts = engine_counts(view, given, k, cols["order"])
+                told = cols["slots"][_slot_kind(key)]
+                at_once = told.get("at_once", 0)
+                counts = engine_counts(view, given, told["k"], cols["order"], at_once)
             rows.append((key, counts, s.device_s, s.step, (), None, 0, 0, None))
         else:
             tokens = dummy = None
@@ -4081,11 +4085,12 @@ def pick_slots(samples, options) -> dict:
     of two up to the most rows a step has, the smallest no larger one beats (`_beaten`)
     on each load priced by the vectors solved on the others; 1, and why, where no two
     loads of `SLOT_CELL_STEPS` steps price each other. A kind's entry in the `slots`
-    option is kept as given."""
-    picked, given = {}, options.get("slots") or {}
-    for kind in ("decode", "prefill"):
-        if kind in given:
-            picked[kind] = given[kind]
+    option is kept as given. Prompts in the order `SCHEDULED` then take the `at_once` of
+    the least such p90, 0 where no two loads price each other."""
+    picked = dict(options.get("slots") or {})
+    for kind, field in ("decode", "k"), ("prefill", "k"), ("prefill", "at_once"):
+        told = picked.get(kind, {})
+        if field in told or (field == "at_once" and options.get("order") != SCHEDULED):
             continue
         loads: dict[str, list] = {}
         for s in samples:
@@ -4096,8 +4101,9 @@ def pick_slots(samples, options) -> dict:
         if sum(len(steps) >= SLOT_CELL_STEPS for steps in loads.values()) < 2:
             most = 0
         errors, counts = {}, []
-        for k in (2**i for i in range(most.bit_length())):
-            cols = _columns({**options, "slots": {kind: {"k": k}}})
+        tried = [2**i for i in range(most.bit_length())]
+        for k in AT_ONCE if tried and field == "at_once" else tried:
+            cols = _columns({**options, "slots": {kind: told | {field: k}}})
             rows = [
                 (load, r)
                 for load, steps in loads.items()
@@ -4115,10 +4121,13 @@ def pick_slots(samples, options) -> dict:
                 errors[k] += [
                     abs(np.dot(solved["coef"], r[1]) / r[2] - 1) for r in mine
                 ]
-        if counts:
+        p90 = {str(k): float(np.percentile(e, 90)) for k, e in errors.items() if e}
+        if field == "at_once":
+            least = int(min(p90, key=p90.get, default=0))
+            picked[kind] = told | {"at_once": least, "at_once_p90": p90}
+        elif counts:
             beaten = {k: _beaten(errors, np.array(counts), k) for k in errors}
             k = next(k for k, by in beaten.items() if not by)
-            p90 = {str(k): float(np.percentile(e, 90)) for k, e in errors.items()}
             passed = {str(j): by for j, by in beaten.items() if j < k}
             picked[kind] = {"k": k, "held_out_p90": p90, "beaten": passed}
         else:
@@ -4483,6 +4492,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             }
             if mixed:
                 vector["slot"] = slots[_slot_kind(k)]["k"]
+                if "longest_excess" in features:
+                    vector["at_once"] = slots[_slot_kind(k)]["at_once"]
             if max(map(len, steps)) > 1:
                 vector["fit"]["all_rows"] = solved["all_rows"]
                 vector["fit"]["passes"] = solved["passes"]

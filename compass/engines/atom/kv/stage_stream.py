@@ -222,7 +222,9 @@ def window_of(reply):
 #: Set once this process takes its forwards at their price (`price_hook`).
 _PRICED: list = []
 #: This process's forward price hooks, the last registered first (`price_hook`,
-#: `connector._hook_price`); `on_reply` runs them.
+#: `connector._hook_price`), and after them all the one that runs the clock
+#: through the forward's launch (`connector._launch_priced`); `on_reply` runs
+#: them.
 PRICE_HOOKS: list = []
 
 
@@ -440,6 +442,33 @@ class StageTimeline:
         for s, e in holds or ():
             self._hold(s, e)
 
+    def launching(self, kend: float) -> None:
+        """`contention.LAUNCH_RUN`: the last forward, in launch now, will have
+        launched its kernels by `kend`, as far as known."""
+        self._lk[-1] = kend
+
+    def amend(
+        self,
+        l0: float,
+        l1: float,
+        d0: float,
+        d1: float,
+        target: float | None = None,
+        holds=None,
+        kend=None,
+    ) -> None:
+        """`contention.LAUNCH_RUN`: the last forward's launch, from `l0`, has
+        ended: its window as it ran replaces the one it joined with. The holds
+        it joined with stay; `launched` reads none."""
+        if not self._l0 or self._l0[-1] != l0:
+            raise ValueError(
+                f"the forward launched at {l0} is not the last one of the timeline"
+            )
+        for v in (self._l0, self._l1, self._d0, self._d1, self._target, self._end):
+            v.pop()
+        self._lk.pop()
+        self.add(l0, l1, d0, d1, target, None, kend)
+
     def _hold(self, s: float, e: float) -> None:
         """Join hold ``[s, e)`` to the merged holds."""
         if not e > s:
@@ -576,6 +605,7 @@ class Copy:
     # added after its kernel's device end when no PP IPC hold decides its
     # return (a held fence is the hold's); 0: nothing added.
     fence_rd: float = 0.0
+    told: float = 0.0  # COMPASS_KV_SEND_CARD: up to where `StreamCopies.on_copy` has it
 
 
 class StreamCopies:
@@ -627,6 +657,11 @@ class StreamCopies:
         # ``post`` after its kernel) -- with the rank, ``'get'`` / ``'put'``, start
         # and end (`StoreShell._record_window`); None: nothing is called.
         self.on_window = None
+        # COMPASS_KV_SEND_CARD: called with each piece of a copy's time on its worker
+        # as it is decided, one after the other from the copy's start to its end --
+        # with the rank, ``'get'`` for a load or ``'put'`` for a save, the piece's
+        # start and end (`StoreShell._tell_stage`); None: nothing is called.
+        self.on_copy = None
         # COMPASS_STORE_GET_NIC=1: called with a load step's rank, start and get
         # seconds as it starts, returns the get's seconds (`StoreShell._get_price`);
         # None: the step's own.
@@ -656,6 +691,7 @@ class StreamCopies:
             slot = min((i for i, b in enumerate(busy) if not b), key=lambda i: free[i])
             copy = queue.popleft()
             copy.slot, copy.start = slot, max(copy.handoff, free[slot])
+            copy.told = copy.start
             busy[slot] = True
             if self.on_start is not None:
                 self.on_start(copy)
@@ -664,9 +700,17 @@ class StreamCopies:
                 continue
             self._push(copy, 0, copy.start)
 
+    def _tell(self, copy: Copy, t: float) -> None:
+        """COMPASS_KV_SEND_CARD: `copy` is known to be on its worker up to `t`."""
+        if self.on_copy is not None and t > copy.told:
+            kind = "get" if copy.kind == "load" else "put"
+            self.on_copy(copy.rank, kind, copy.told, t)
+            copy.told = t
+
     def _push(self, copy: Copy, i: int, t: float) -> None:
         """Step `i` of `copy`, starting at `t`: decided at its kernel's
         enqueue, ``pre`` later; an undecided save window (None) at its start."""
+        self._tell(copy, t)
         if copy.steps[i] is None:  # COMPASS_STORE_SAVE_PRESENCE=1: `advance` decides it at t
             heapq.heappush(self._events, (t, next(self._order), copy, i))
             return
@@ -675,9 +719,11 @@ class StreamCopies:
             copy.steps[i] = (self.get_price(copy.rank, t, pre), kernel, post)
         if self.on_window is not None and copy.kind == "load" and copy.steps[i][0] > 0:
             self.on_window(copy.rank, "get", t, t + copy.steps[i][0])
+        self._tell(copy, t + copy.steps[i][0])
         heapq.heappush(self._events, (t + copy.steps[i][0], next(self._order), copy, i))
 
     def _end(self, copy: Copy, t: float) -> None:
+        self._tell(copy, t)
         copy.end = t
         key = (copy.rank, copy.kind)
         self._free[key][copy.slot], self._busy[key][copy.slot] = t, False

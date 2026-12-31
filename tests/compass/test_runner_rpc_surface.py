@@ -291,19 +291,24 @@ def test_both_filters_in_the_derivation_drop_nothing():
     `EngineCore` does, sending `get_num_blocks`, `allocate_kv_cache`,
     `capture_cudagraph`, `freeze_gc_heap` and `exit`, under expert parallelism
     first `route_uniformly`, and asks it for a measurement, `bench_step`; the
-    run bootstrap reads the Compass runner's refusal tally,
-    `refused_commands`, what its steps cost, `priced_steps`, the memory it
+    KV connector has the Compass runner price a forward again once its launch
+    has run, `compass_relaunch`; the run bootstrap reads that runner's refusal
+    tally, `refused_commands`, what its steps cost, `priced_steps`, the memory it
     predicts, `predicted_memory`, and its step grid bundle,
-    `step_grid_bundle`. No ATOM site sends `route_uniformly`, `bench_step` or
-    the bootstrap's names, so no `ModelRunner` is ever asked for them.
+    `step_grid_bundle`. No ATOM site sends `route_uniformly`, `bench_step`,
+    `compass_relaunch` or the bootstrap's names, so no `ModelRunner` is ever
+    asked for them.
     """
     assert NON_LITERAL == []
-    assert [where.rsplit(":", 1)[0] for where in FROM_COMPASS] == 7 * [
-        "compass/engines/atom/bench/engine.py"
-    ] + 4 * ["compass/engines/atom/run/__init__.py"]
+    assert [where.rsplit(":", 1)[0] for where in FROM_COMPASS] == [
+        *7 * ["compass/engines/atom/bench/engine.py"],
+        "compass/engines/atom/kv/connector.py",
+        *4 * ["compass/engines/atom/run/__init__.py"],
+    ]
     compass = {
         "route_uniformly",
         "bench_step",
+        "compass_relaunch",
         "refused_commands",
         "priced_steps",
         "predicted_memory",

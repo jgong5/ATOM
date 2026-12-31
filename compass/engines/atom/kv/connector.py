@@ -164,12 +164,36 @@ request that arrived inside a forward is taken before any of its writes can
 end (an NER already returns at each release). Its calls are still decided
 once, when asked, by what the stage knows then (`transfer.settle_serial`).
 
+Under ``COMPASS_HOST_LAUNCH_RUN=<law file>`` (opt-in, `contention`, with that
+one) such a stage's launches and its send threads are priced on the
+interpreter lock they share: the stage's clock runs through each launch, its
+writes taken and decided at the same stops, then the worker prices the
+forward again with the launch as it ran (`run_launch`).
+
+Under ``COMPASS_KV_SEND_CARD=<law file>`` (opt-in, `send_card`, with that one
+and ``COMPASS_KV_CALL_NIC_STORE=1``) such a stage's calls are priced on its card
+by what else is on it: the other calls, the rank's Store copies, which
+`add_store_windows` plays back beside them, and the threads a call waits
+behind to be back.
+
+Under ``COMPASS_HOST_REST=<law file>`` (opt-in, `host_rest`, with
+``COMPASS_HOST_LAUNCH_RUN``'s, ``COMPASS_PP_IPC=1`` and ``COMPASS_HOST_QUEUE=1``)
+such a stage's host work outside its launches is priced by what its engine did for
+the frame, on the lock its launches are priced on, and the clock of the last stage
+runs through what it does after a launch.
+
+Under ``COMPASS_KV_WRITE_TASKS=<law file>`` (opt-in, `write_tasks`, on both sides, on
+prefill with ``COMPASS_HOST_LAUNCH_RUN``'s) each decode rank asks for its own write of a
+transfer, some of them a step late, and such a stage takes the requests one by one, each
+write a task of its own; its notice leaves with the last.
+
 The worker half reports nothing. The engine still builds and polls it.
 """
 
 from __future__ import annotations
 
 import collections
+import dataclasses
 import itertools
 import logging
 import math
@@ -187,7 +211,10 @@ from compass.core.switches import switch_on
 from compass.cost.json_file import finite
 from compass.cost.kv_transfer import Link, TransferModel
 from compass.cost.records import engine_id
+from compass.engines.atom.kv.contention import LAUNCH_RUN, Contention, launch_run_on
 from compass.engines.atom.kv.handoff import transfer_params, whole_number
+from compass.engines.atom.kv.host_rest import HOST_REST, HostRest, host_rest_on
+from compass.engines.atom.kv.send_card import SEND_CARD, CardLaw, send_card_on
 from compass.engines.atom.kv.transfer import (
     CALL_GAP,
     CALL_LAW,
@@ -212,6 +239,14 @@ from compass.engines.atom.kv.transfer import (
     project_ps,
     settle_ps,
     settle_serial,
+)
+from compass.engines.atom.kv.write_tasks import (
+    RANK_SEED,
+    WRITE_TASKS,
+    LateRanks,
+    RankWrites,
+    WriteTasks,
+    write_tasks_on,
 )
 
 logger = logging.getLogger(__name__)
@@ -437,12 +472,19 @@ def call_nic_store_on() -> bool:
 
 def add_store_windows(items) -> None:
     """`CALL_NIC_STORE`: Store windows ``(kind, start, end)`` of the rank on this
-    process's serving stages' NIC, onto their fluids."""
+    process's serving stages' NIC, onto their fluids; under `send_card.SEND_CARD`
+    pieces of its copies, each where the card plays it (`send_card.Played`)."""
     for stage in list(_SERVING):
         nic = getattr(stage, "_nic", None)
         if nic is not None:
-            for kind, start, end in items:
-                (nic.gets if kind == "get" else nic.puts).add(start, end)
+            for kind, *span in items:
+                if nic.played is not None:
+                    span = nic.played.place(kind, *span, nic.tl)
+                    if span is None:
+                        continue
+                    # It may speed the calls up, and `_state` can read as before it.
+                    stage._stop_at = None
+                (nic.gets if kind == "get" else nic.puts).add(*span)
                 if getattr(stage, "_notice", False):  # NOTICE_AT_DONE: the projections read the fluid
                     _input_seen(stage, -math.inf)
 
@@ -468,6 +510,13 @@ def _input_seen(stage, at: float) -> None:
     kept = getattr(stage, "_note", None)
     if kept is not None:
         kept.new = min(kept.new, at)
+
+
+def _launch_seen(stage) -> None:
+    """`contention.LAUNCH_RUN`: a launch that `stage`'s projections read began,
+    moved or ended: its projected stop and its kept note (`KeptNote`) go,
+    whatever the stage's state and the asks whose wait they read say."""
+    stage._stop_at = stage._note = None
 
 
 class KeptNote:
@@ -655,15 +704,20 @@ def refuse_unserved_switches() -> None:
     its arrival order (`TAKE_ARRIVAL`), its workers (`SERIAL_SLOTS`), the call
     law (`transfer.CALL_GAP`), the NIC's fluid (`transfer.CALL_NIC_PS`) and
     what joins it (`CALL_NIC_STORE`, `transfer.GET_NIC`), the stops at a
-    transfer's end (`NOTICE_AT_DONE`) and the helper host
-    (`helper_host.HELPER_HOST`)."""
+    transfer's end (`NOTICE_AT_DONE`), the helper host
+    (`helper_host.HELPER_HOST`), the contention law (`contention.LAUNCH_RUN`),
+    the card's (`send_card.SEND_CARD`), the host's (`host_rest.HOST_REST`) and
+    that of a write a decode rank (`write_tasks.WRITE_TASKS`), which each name a
+    file."""
     from compass.engines.atom.kv.helper_host import HELPER_HOST
 
     names = (SEND_POOL, TAKE_ARRIVAL, SERIAL_SLOTS, CALL_GAP, CALL_NIC_PS)
     names += (CALL_NIC_STORE, GET_NIC, NOTICE_AT_DONE, HELPER_HOST)
-    if on := [name for name in names if switch_on(name)]:
+    on = [f"{name}=1" for name in names if switch_on(name)]
+    files = (LAUNCH_RUN, SEND_CARD, HOST_REST, WRITE_TASKS)
+    if on := on + [name for name in files if os.environ.get(name)]:
         raise ValueError(
-            f"{', '.join(f'{name}=1' for name in on)} is refused: it prices a "
+            f"{', '.join(on)} is refused: it prices a "
             "serving stage's writes, and this producer's link states no serving "
             "(no serve_* field); state the link's serve_* fields or unset it"
         )
@@ -691,6 +745,305 @@ def helper_host_check(stage):
     hh = HelperHost.load(os.environ.get(CALL_LAW, ""))
     logger.info("compass: KV helper host, stage %d: on, m_fixed %r", stage._stage, hh.m_fixed)
     return hh
+
+
+def launch_run_check(stage) -> None:
+    """`contention.LAUNCH_RUN`: hand a serving producer stage's fluid the law its
+    launches and its send threads are priced by (`NicPS.contend`), and run each
+    of its forwards' launches on its clock (`run_launch`); nothing unset, on
+    decode or without a stage's serving. Refused without `HOST_LAUNCH_POOL`,
+    whose launch it prices, `NOTICE_AT_DONE`, at whose stops the writes beside a
+    launch are decided while it runs, and `helper_host.HELPER_HOST`, whose tables
+    it takes the place of; and in a data-parallel group, whose members' forwards
+    leave as one step."""
+    from compass.engines.atom.kv import stage_stream
+    from compass.engines.atom.kv.helper_host import HELPER_HOST
+
+    if not (launch_run_on() and stage.is_producer and stage._serve is not None):
+        return
+    needs = {
+        HOST_LAUNCH_POOL: launch_pool_on(),
+        NOTICE_AT_DONE: notice_at_done_on(),
+        HELPER_HOST: stage._hh is not None,
+    }
+    if off := [f"{name}=1" for name, on in needs.items() if not on]:
+        raise ValueError(
+            f"{LAUNCH_RUN} prices {HOST_LAUNCH_POOL}=1's launch and "
+            f"{HELPER_HOST}=1's send threads at {NOTICE_AT_DONE}=1's stops: set "
+            f"{' and '.join(off)}"
+        )
+    if stage._rt.member is not None:
+        raise ValueError(
+            f"{LAUNCH_RUN} is refused on a DP group's member LP ({stage._rt.me}): a "
+            "stage's clock runs through its own launch, and the group's members "
+            "leave a step as one"
+        )
+    law = Contention.load(os.environ[LAUNCH_RUN], stage._stage, stage._pp_size)
+    stage._nic.contend(law)
+    # The last hook: the others have read the forward at its price by then.
+    if _launch_priced not in stage_stream.PRICE_HOOKS:
+        stage_stream.PRICE_HOOKS.append(_launch_priced)
+    logger.info(
+        "compass: launch priced while it runs, stage %d: on, %r", stage._stage, law
+    )
+
+
+def send_card_check(stage) -> None:
+    """`send_card.SEND_CARD`: price a serving producer stage's calls by that law
+    (`NicPS.set_card`); nothing unset, on decode or without a stage's serving.
+    Refused without `contention.LAUNCH_RUN`'s law, which counts the threads a call
+    waits behind to be back, and `CALL_NIC_STORE`, under which the Store's head
+    tells the stage what its rank copies."""
+    if not (send_card_on() and stage.is_producer and stage._serve is not None):
+        return
+    needs = {
+        f"{LAUNCH_RUN}=<law file>": _contention(stage) is not None,
+        f"{CALL_NIC_STORE}=1": call_nic_store_on(),
+    }
+    if off := [name for name, on in needs.items() if not on]:
+        raise ValueError(
+            f"{SEND_CARD} prices a stage's calls beside its rank's Store copies "
+            f"and the threads that want the lock: set {' and '.join(off)}"
+        )
+    stage._nic.set_card(CardLaw.load(os.environ[SEND_CARD]))
+    logger.info("compass: KV send card, stage %d: on, %r", stage._stage, stage._nic.law)
+
+
+def host_rest_check(stage) -> None:
+    """`host_rest.HOST_REST`: hand a serving producer stage the law of its host's
+    work outside its launches, by which `run_launch` and its stage loop
+    (`pp_send.StageSends`) run what its runner prices; nothing unset, on decode or
+    without a stage's serving. Refused without `contention.LAUNCH_RUN`'s law, on
+    whose lock that work runs, `pp_send.PP_IPC`, the boundary whose stage loop it
+    is, and the run's `QUEUE_ENV`, which counts the queue that the head's enter is
+    priced by."""
+    from compass.engines.atom.run import QUEUE_ENV
+    from compass.engines.atom.runner.pp_send import PP_IPC, ipc_on
+
+    if not (host_rest_on() and stage.is_producer and stage._serve is not None):
+        return
+    needs = {
+        f"{LAUNCH_RUN}=<law file>": _contention(stage) is not None,
+        f"{PP_IPC}=1": ipc_on(),
+        f"{QUEUE_ENV}=1": os.environ.get(QUEUE_ENV) == "1",
+    }
+    if off := [name for name, on in needs.items() if not on]:
+        raise ValueError(
+            f"{HOST_REST} prices what a stage's host does beside its launches, its "
+            f"sends and the engine's queue: set {' and '.join(off)}"
+        )
+    path = os.environ[HOST_REST]
+    stage._rest = HostRest.load(path, stage._stage, stage._pp_size)
+    logger.info(
+        "compass: host outside a launch, stage %d: on, %r", stage._stage, stage._rest
+    )
+
+
+def write_tasks_check(stage) -> None:
+    """`write_tasks.WRITE_TASKS`: hand decode and each serving producer stage the law
+    by which decode's ranks ask for their writes and a stage takes what they ask;
+    nothing unset. Refused where the link states no serving, whose writes it prices,
+    with a chunked transfer, whose reads are one request's, and on a producer without
+    `contention.LAUNCH_RUN`'s law, on whose lock a stage's listener takes a request;
+    and `write_tasks.RANK_SEED` alone, with no draw to start."""
+    if not write_tasks_on():
+        if os.environ.get(RANK_SEED):
+            raise ValueError(
+                f"{RANK_SEED} is refused: it starts the draws of {WRITE_TASKS}, "
+                "which is unset; set that one too or unset it"
+            )
+        return
+    if stage._serve is None:
+        raise ValueError(
+            f"{WRITE_TASKS} is refused: it prices a serving stage's writes, and this "
+            "decode's link states no serving (no serve_* field); state the link's "
+            "serve_* fields or unset it"
+        )
+    if stage._chunked:
+        raise ValueError(
+            f"{WRITE_TASKS} is refused with enable_chunked_transfer: a chunked "
+            "transfer's reads are one write request's, not one a decode rank"
+        )
+    if stage.is_producer and _contention(stage) is None:
+        raise ValueError(
+            f"{WRITE_TASKS} prices a stage's listener on the lock its launches are "
+            f"priced on: set {LAUNCH_RUN}=<law file>"
+        )
+    stage._write_tasks = law = WriteTasks.load(
+        os.environ[WRITE_TASKS], stage._serve.writes
+    )
+    if stage.is_producer:
+        # By (pair, transfer id), each transfer's writes; the messages the stage's
+        # listener has not come to, (pair, transfer id, arrival, blocks, ranks) each,
+        # and when it took its last request; the serve model of one write.
+        stage._rank_writes = {}
+        stage._untaken, stage._taken = collections.deque(), -math.inf
+        stage._one_write = dataclasses.replace(stage._serve, writes=1)
+        side = f"stage {stage._stage}"
+    else:
+        # Which ranks ask late; what those that wait for the next forward will ask,
+        # (params, blocks, ranks) each; whether a poll found them waiting.
+        who, rank = stage._rt.me.name, stage._dp_rank
+        stage._late_ranks = LateRanks(law, f"{who}#dp{rank}" if rank else who)
+        stage._late_asks, stage._late_polled = [], False
+        side = f"decode, slow ranks {stage._late_ranks.slow}"
+    logger.info("compass: one KV write task a decode rank, %s: on, %r", side, law)
+
+
+def host_rest_law() -> HostRest | None:
+    """The law of `host_rest.HOST_REST` that prices this process's serving stage,
+    None without one."""
+    return next((s._rest for s in list(_SERVING) if s._rest is not None), None)
+
+
+def _contention(stage) -> Contention | None:
+    """The law of `contention.LAUNCH_RUN` that prices `stage`, None without one."""
+    return getattr(getattr(stage, "_nic", None), "contention", None)
+
+
+def _contending():
+    """This process's serving stage that `contention.LAUNCH_RUN` prices, None
+    without one."""
+    priced = (stage for stage in list(_SERVING) if _contention(stage) is not None)
+    return next(priced, None)
+
+
+def launch_called(now: float, workers):
+    """`contention.LAUNCH_RUN`: what a forward called at `now` knows of its launch,
+    the write starts that may still pause it and `contention_at`'s counts; None
+    where no stage of this process states the law. `workers`, the engine's worker
+    manager, will price that forward again once its launch has run
+    (`run_launch`)."""
+    stage = _contending()
+    if stage is None:
+        return None
+    stage._workers = workers
+    return tuple(stage.launch_pauses(now)), stage.contention_at(now)
+
+
+def _launch_priced(reply) -> None:
+    """`contention.LAUNCH_RUN`: a forward reply that states a launch, at its price
+    (`stage_stream.PRICE_HOOKS`): run it."""
+    from compass.core import runtime as clock
+
+    if getattr(reply, "launch_run", None) is not None:
+        run_launch(clock.installed(), _contending(), reply)
+
+
+def run_launch(rt, stage, reply) -> None:
+    """`contention.LAUNCH_RUN`: run the clock through the launch of the forward
+    `reply` prices, ``launch_run`` its start, lone work and factor. At each stop
+    `stage` takes and decides its writes, which then meet the launch as far as
+    known; the launch goes on at the speed the writes as decided leave it. The
+    worker then prices the forward again with the launch as it ran: the reply
+    takes that price, its ``predicted_s`` what is left from here, and the stage's
+    timeline that window. Whenever the launch begins, moves or ends the stage
+    drops what it projected with the launch as it was (`_launch_seen`). Under
+    `host_rest.HOST_REST` the work that follows the launch is run too
+    (`_rest_run`)."""
+    from compass.engines.atom.kv.stage_stream import window_of
+
+    law, called, (start, work, z) = _contention(stage), rt.now, reply.launch_run
+    t, left, steps, launch = start, work, 0, [start, math.inf]
+    stage._nic.launches.append(launch)
+    del stage._nic.launches[:-8]
+    _launch_seen(stage)
+    if rt.now < start:
+        rt.advance_to(start)
+    while rt.now < math.inf:
+        starts, cuts = stage.launch_pauses(t), stage.contention_cuts(t)
+        t, left = law.run(t, left, stage.contention_at, cuts, starts, rt.now, z)
+        if not left:
+            break
+        launch[1], _ = law.run(t, left, stage.contention_at, cuts, starts, z=z)
+        _launch_seen(stage)
+        stage._serial_tl.launching(launch[1])
+        _run_to(rt, stage, t, left, launch[1])
+        steps += 1
+    if rt.now == math.inf:
+        return  # the run ended in it
+    # Again whole, on the writes as decided by now and not as its stops read them.
+    ran, cuts = t - start, stage.contention_cuts(start)
+    starts = stage.launch_pauses(start)
+    again, _ = law.run(start, work, stage.contention_at, cuts, starts, z=z)
+    m, r = stage.contention_mean(start, t)
+    logger.info(
+        "compass: launch run, stage %d: from %r, %r s of work took %r s (%r s on the "
+        "writes as decided), %d steps, %.3f writes contending, %.3f calls on the "
+        "wire, factor %r",
+        stage._stage,
+        start,
+        work,
+        ran,
+        again - start,
+        steps,
+        m,
+        r,
+        z,
+    )
+    launch[1] = t
+    _launch_seen(stage)
+    rest = () if stage._rest is None else _rest_run(rt, stage, reply, t)
+    if rt.now == math.inf:
+        return  # or in the work after it
+    priced = stage._workers.call_func(
+        "compass_relaunch", ran, steps, *rest, wait_out=True
+    )
+    for name, value in priced.items():
+        setattr(reply, name, value)
+    # Without `host_rest.HOST_REST` the clock can be past its exit: a call decided
+    # since the last stop may end the launch sooner than that stop projected.
+    reply.predicted_s = max(0.0, called + reply.predicted_s - rt.now)
+    stage._serial_tl.amend(*window_of(reply))
+    _launch_seen(stage)
+
+
+def _run_to(rt, stage, t: float, left: float, end: float) -> None:
+    """Run the clock towards `end`, where the main thread's work at hand, `left`
+    seconds of it alone from `t`, ends on `stage`'s writes as decided, no further
+    than the stage's next stop, and have it take and decide its writes there. Under
+    `host_rest.HOST_REST` no frame leaves late for it: the clock goes no further
+    than `left` at full speed, or than the next time a write not yet decided can
+    leave the lock, whichever is later, and so past no end of the work that they
+    bring forward."""
+    if stage._rest is not None:
+        end = min(end, max(t + left, stage.next_ask()))
+    rt.advance_to(min(end, stage._next_stop(), rt.now + rt.stop_every))
+    if rt.now < math.inf:
+        stage._at_stop(rt.now)
+
+
+def _rest_run(rt, stage, reply, t: float) -> tuple[float, float]:
+    """`host_rest.HOST_REST`: the seconds the main thread works after the launch that
+    ended at `t`, and, on an output frame of the last stage, after the wait for
+    its device that follows. On the last stage the clock runs through both, the
+    stage's timeline holding the forward's device run as the launch left it. A
+    stage that sends on works beside its send, which leaves at `t`: the clock stays
+    there, and the writes as decided by then slow the work down."""
+    rest, (output, target_end, draft_s, own_draft) = stage._rest, reply.launch_rest
+    law, state = _contention(stage), stage.contention_at
+
+    def worked(t: float, left: float) -> float:
+        while rt.now < math.inf:
+            cuts = stage.contention_cuts(t)
+            t, left = law.run(t, left, state, cuts, (), rt.now)
+            if not left:
+                break
+            _run_to(rt, stage, t, left, law.run(t, left, state, cuts, ())[0])
+        return t
+
+    if not rest.last:
+        end, _ = law.run(t, rest.post[output], state, stage.contention_cuts(t), ())
+        return end - t, 0.0
+    (start, _, ran_from, _), done = reply.device_window, max(target_end, t)
+    stage._serial_tl.amend(start, t, ran_from, done + draft_s)
+    end = worked(t, rest.post[output])
+    if not output:
+        return end - t, 0.0
+    read = max(end, done + draft_s * own_draft)
+    if rt.now < read:
+        rt.advance_to(read)
+    return end - t, worked(read, rest.after_wait) - read
 
 
 #: How far past a note's time `pd_note` projects the calls on the wire and
@@ -785,11 +1138,12 @@ class SimulatedKVConnector(KVConnectorBase):
 
 
 #: What a connector's KV poll settles on the clock alone (`quiet_until`): a
-#: report held back, a write request queued, a write served or waiting for the
-#: send pool, a chunked send, admission or allocation.
+#: report held back, a write request queued, left to ranks that ask late or not
+#: yet taken, a write served or waiting for the send pool, a chunked send,
+#: admission or allocation.
 CLOCK_WORK = (
-    "_snapshot _failed_snapshot _queued _jobs _pool_waiting _sends _notices "
-    "_reads _relay _undo _waiting _pins _early"
+    "_snapshot _failed_snapshot _queued _late_asks _untaken _jobs _pool_waiting "
+    "_sends _notices _reads _relay _undo _waiting _pins _early"
 ).split()
 
 
@@ -821,6 +1175,13 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _serial = None  # COMPASS_KV_SERIAL_SLOTS unset: no worker, the link's device-wait share
     _call_law = None  # COMPASS_KV_CALL_GAP unset: the serial slots' calls, write by write
     _notice = False  # COMPASS_KV_NOTICE_AT_DONE unset: takes and decisions where the stage's loop stops
+    _rest = None  # COMPASS_HOST_REST unset: no law of the host's work outside a launch
+    # COMPASS_KV_WRITE_TASKS unset: a transfer is one write request, no rank's is late
+    # and a stage starts its writes together.
+    _write_tasks = None
+    _late_asks: ClassVar[tuple] = ()
+    _rank_writes: ClassVar[dict] = {}
+    _untaken: ClassVar[tuple] = ()
     _nic = None  # COMPASS_KV_CALL_NIC_PS unset: no fair-share fluid, the call law's own price
     _note = None  # COMPASS_STORE_GET_NIC's last projected note (`KeptNote`), kept under NOTICE_AT_DONE
     _hh = None  # COMPASS_KV_HELPER_HOST unset: the call law's gap, the serve model's head, no tail
@@ -983,7 +1344,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         # COMPASS_KV_SEND_POOL: the write requests waiting for the send pool,
         # (pair, transfer id, arrival, blocks) in arrival order; the (end,
         # tasks) of the started transfers decided and not yet ended; the last
-        # start; the pool (None: unset).
+        # start; the pool (None: unset). COMPASS_KV_WRITE_TASKS: a request a
+        # decode rank's write, (pair, transfer id, receipt, blocks, rank), taken
+        # by the stage's listener at its receipt, which can lie ahead.
         self._pool_waiting = collections.deque()
         self._pool_ends: list = []
         self._pool_floor = -math.inf
@@ -1012,6 +1375,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 self._nic.done, self._nic.done_new = Wire(), []
         # COMPASS_KV_HELPER_HOST: the send workers' host time under contention (None: unset).
         self._hh = helper_host_check(self)
+        # COMPASS_HOST_LAUNCH_RUN: the fluid holds the law (None: unset).
+        launch_run_check(self)
+        # COMPASS_KV_SEND_CARD: the fluid's law is the card's, the Store's copies on it.
+        send_card_check(self)
+        # COMPASS_HOST_REST: the law of the host's work outside its launches.
+        host_rest_check(self)
+        # COMPASS_KV_WRITE_TASKS: the law of one write task a decode rank.
+        write_tasks_check(self)
         if self._serve is not None and self.is_producer:
             # A later stage then polls at the head's idle cadence, as a chunked
             # producer's does (`PPEngineCoreProc._downstream_busy_loop`), so its
@@ -1521,43 +1892,88 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         work ending at `end`, or with None at its return: every write request
         queued before it leaves then, no earlier than now. Mooncake's
         write-request thread synchronizes the device, and with it this
-        forward, which the engine launched first, before it posts them."""
+        forward, which the engine launched first, before it posts them. So does
+        what earlier ones left to ranks that ask late (`_ask_late`)."""
         now = self._rt.now
         self._device_end = max(self._device_end, now if end is None else end)
+        if self._late_asks:
+            self._ask_late(followed=True)
         self._post(self._device_end)
-        self._polled_queued = False
+        self._polled_queued = self._late_polled = False
 
     def _post(self, t: float) -> None:
         """Decode: send every queued write request, leaving at `t`, no earlier
-        than now, and time its write from its arrival."""
+        than now, and time its write from its arrival. Under
+        `write_tasks.WRITE_TASKS` it is that of the ranks in time, and what the
+        others will ask waits for the next forward's end (`_ask_late`)."""
         a = max(t, self._rt.now) + self._latency_s
         for req_id, params, blocks in self._queued:
-            key, _ = self._send(params, blocks, a)
-            if self._serve is not None:
-                # Every later stage serves its own layers' writes too, on the
-                # same request (Mooncake's consumer posts it to each stage).
-                for peer, rank in self._socks:
-                    if rank == key[1] and _later_stage(peer) and (
-                        engine_id(peer) == engine_id(key[0])
-                    ):
-                        said = (params["transfer_id"], blocks, a, key[1])
-                        self._socks[peer, rank].send(pickle.dumps(said), at=a)
-                # A served transfer's write-done comes from prefill (`_heard`).
-            elif not params.get("chunked_transfer"):
+            if self._write_tasks is not None:
+                ranks, late = self._late_ranks.draw()
+                if ranks:
+                    self._ask(params, blocks, a, ranks)
+                if late:
+                    self._late_asks.append((params, blocks, late))
+                continue
+            key = self._ask(params, blocks, a)
+            # A served transfer's write-done comes from prefill (`_heard`), and a
+            # chunked one's.
+            if self._serve is None and not params.get("chunked_transfer"):
                 self._write(key, req_id, a, blocks, self._latency_s)
-            # A chunked transfer's write-done comes from prefill (`_heard`) too.
         self._queued.clear()
 
-    def _send(self, params, blocks, a=None) -> tuple[tuple[str, int], float]:
+    def _ask(self, params, blocks, a, ranks=None) -> tuple[str, int]:
+        """Decode: send a request's write request, arriving at `a`, to the prefill
+        rank that served it, and where each stage serves its own layers' writes to
+        every later stage too, as Mooncake's consumer posts it; its rank pair. With
+        `ranks`, one message tells those decode ranks' requests."""
+        key, _ = self._send(params, blocks, a, ranks)
+        if self._serve is not None:
+            said = (params["transfer_id"], blocks, a, key[1])
+            if ranks is not None:
+                said += (ranks,)
+            for peer, rank in self._socks:
+                if (
+                    rank == key[1]
+                    and _later_stage(peer)
+                    and engine_id(peer) == engine_id(key[0])
+                ):
+                    self._socks[peer, rank].send(pickle.dumps(said), at=a)
+        return key
+
+    def _ask_late(self, followed: bool) -> None:
+        """`write_tasks.WRITE_TASKS`, decode: the ranks that found the next forward
+        launched ask, now that it has ended or, where none `followed`, now that a
+        second poll has found them waiting."""
+        a = max(self._device_end, self._rt.now) + self._latency_s
+        for params, blocks, ranks in self._late_asks:
+            self._ask(params, blocks, a, ranks)
+            logger.debug(  # a line a transfer, as `_pool_start`'s
+                "compass: KV write request of decode ranks %s for transfer %s %s, "
+                "to arrive at %r simulated s",
+                ranks,
+                params["transfer_id"],
+                "a step late" if followed else "late, no forward followed",
+                a,
+            )
+        self._late_asks.clear()
+
+    def _send(
+        self, params, blocks, a=None, ranks=None
+    ) -> tuple[tuple[str, int], float]:
         """Decode: send the request's write request, or with `blocks` None its
         notice that none will come, to the prefill deployment and rank that
         served it, arriving at `a`, by default after the channel's latency;
-        its rank pair and its arrival there."""
+        its rank pair and its arrival there. With `ranks`, that of those decode
+        ranks (`_ask`)."""
         key = self._source(params)
         a = self._rt.now + self._latency_s if a is None else a
         said = (params["transfer_id"], blocks, a, key[1])
-        chunked = bool(params.get("chunked_transfer"))
-        message = pickle.dumps(said + (True,) if chunked else said)
+        if params.get("chunked_transfer"):
+            said += (True,)
+        elif ranks is not None:
+            said += (ranks,)
+        message = pickle.dumps(said)
         self._socks[key].send(message, at=a)
         return key, a
 
@@ -2000,6 +2416,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         if getattr(self, "_take_arrival", False):
             taken = arrival_merge(taken)
         for other, (req_id, blocks, a, rank, *chunked) in taken:
+            ranks = None
+            if chunked and isinstance(chunked[0], tuple):
+                # `write_tasks.WRITE_TASKS`: the decode ranks that ask.
+                ranks, chunked = chunked[0], ()
             if blocks == "release":
                 # Decode received every stage's chunked or served write.
                 if (done := self._released.pop(req_id, None)) is not None:
@@ -2035,17 +2455,20 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 # Decode finished the request before asking for its write.
                 self._drop_claim(req_id, a)
                 continue
-            if self._serve is not None and self._stage:
+            if self._serve is not None and (
+                self._stage or (other, req_id) in getattr(self, "_rank_writes", ())
+            ):
                 # A later stage serves its own layers' writes; the head holds
-                # the request's blocks.
-                self._serve_take(other, req_id, a, blocks)
+                # the request's blocks. On the head it is a request of ranks that
+                # ask late, another's taken before it.
+                self._serve_take(other, req_id, a, blocks, ranks)
                 continue
             if req_id in self._aborted:
                 # Mooncake refuses it. Decode, which cannot learn that, timed
                 # the write on its end of the link, and this end keeps in step;
                 # under a stage's serving it waits for this stage's notice.
                 if self._serve is not None:
-                    self._serve_take(other, req_id, a, blocks)
+                    self._serve_take(other, req_id, a, blocks, ranks)
                 else:
                     self._write(other, None, a, blocks, 0.0)
                 logger.info("compass: a write request for aborted %s", req_id)
@@ -2061,7 +2484,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 # Its blocks go back on decode's release, once every stage's
                 # notice is in (`_heard`).
                 self._released[req_id] = req_id
-                self._serve_take(other, req_id, a, blocks)
+                self._serve_take(other, req_id, a, blocks, ranks)
                 continue
             # Above one stage, decode's write-done notice and its release back.
             release = 2 * self._latency_s if len(self._transfer) > 1 else 0.0
@@ -2073,6 +2496,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 a,
                 self._due.get(req_id, "a shared NIC's write-done"),
             )
+        if getattr(self, "_untaken", ()):
+            self._listen()
 
     def process_completions(self, output):
         """Take the write requests released so far; post the ones queued with
@@ -2081,10 +2506,13 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
 
         Write requests still queued here were queued by a step that
         dispatched no forward: at DP width one none follows, and the device
-        has only the last forward's work to finish."""
+        has only the last forward's work to finish. What waits for ranks that ask
+        late leaves at the second such poll."""
         self._take_write_requests()
         if self._jobs or getattr(self, "_pool_waiting", ()):
             self._serve_settle(self._rt.now)
+        if getattr(self, "_late_asks", ()) and self._late_polled:
+            self._ask_late(followed=False)
         if self._queued and not self._dummies:
             self._post(self._device_end)
         elif self._queued and self._polled_queued:
@@ -2092,6 +2520,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             # forward to run, so none follows, and the device is idle now.
             self._post(self._device_end)
         self._polled_queued = bool(self._queued)
+        self._late_polled = bool(getattr(self, "_late_asks", ()))
         # The engine's aggregation keeps one poll in flight, so a poll returns
         # the snapshot the workers took at the previous poll: report that one.
         now = self._rt.read_clock()
@@ -2160,18 +2589,21 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             # A write request in and not yet taken: an idle prefill takes it
             # at the KV poll this asks for, and one for a retired chunked
             # transfer fails decode's receive on its arrival (`_retire`).
+            or bool(self._untaken)
             or (self.is_producer and any(s.poll(0) for s in self._socks.values()))
         )
 
     def owes_own_event(self) -> bool:
         """Decode: whether it holds work its own clock settles, with no message
-        to wait for first: a write request queued, a receive due, done or
-        failed and not yet reported, a write it times on a NIC or awaits
-        from LP fabric, or a write-done notice released and not yet read. A
-        receive still listening for its notice (`_listening`) waits on a
-        message and owes none; its notice's release voids a floor."""
+        to wait for first: a write request queued or left to ranks that ask
+        late, a receive due, done or failed and not yet reported, a write it
+        times on a NIC or awaits from LP fabric, or a write-done notice
+        released and not yet read. A receive still listening for its notice
+        (`_listening`) waits on a message and owes none; its notice's release
+        voids a floor."""
         return bool(
             self._queued
+            or self._late_asks
             or self._due
             or self._snapshot
             or any(self._held)
@@ -2269,26 +2701,47 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         first_done`); ``inf`` with none. Projected again only once the clock
         passed it, or a decision, a take or a price changed the stage's state
         and a projection could then give another (`transfer.Projection.holds`:
-        on the fluid, the stage's own decisions since leave it as it was)."""
+        on the fluid, the stage's own decisions since leave it as it was). Under
+        `write_tasks.WRITE_TASKS` no later than the next write request its
+        listener takes, nor, with one waiting for a thread, than the next decided
+        end of a write, which frees one after the write's notice has left."""
         now, state = self._rt.now, SimulatedKVConnectorScheduler._state(self)
         proj = getattr(self, "_stop_proj", None)
+        unset = getattr(self, "_write_tasks", None) is None
+        writes = unset and bool(self._pool_waiting)
         if (
             self._stop_at is None
             or self._stop_at <= now
             or state != self._stop_of
-            and not (proj is not None and proj.holds(now, self._stop_new, bool(self._pool_waiting)))
+            and not (proj is not None and proj.holds(now, self._stop_new, writes))
         ):
             jobs = [job for job, *_ in self._jobs if job.done is None]
             seen: list = []
             self._stop_at = (
-                first_done(jobs, now, self._call_law, self._call_gap, self._wspans, self._pool_cap,
-                           writes=bool(self._pool_waiting), ps=getattr(self, "_nic", None), seen=seen)
+                first_done(
+                    jobs,
+                    now,
+                    self._call_law,
+                    self._call_gap,
+                    self._wspans,
+                    self._pool_cap,
+                    writes=writes,
+                    ps=getattr(self, "_nic", None),
+                    seen=seen,
+                )
                 if jobs
                 else math.inf
             )
             self._stop_proj, self._stop_new = (seen[0] if seen else None), math.inf
         self._stop_of = state
-        return self._stop_at
+        if unset:
+            return self._stop_at
+        ahead = [w[2] for w in self._pool_waiting]
+        if ahead:
+            ahead += [end for end, _ in self._pool_ends]
+        if self._untaken:
+            ahead.append(self._next_receipt())
+        return min([self._stop_at, *(t for t in ahead if t > now)])
 
     def _at_stop(self, now: float) -> None:
         """`NOTICE_AT_DONE` (`LPRuntime.on_stop`): take the write requests
@@ -2305,11 +2758,54 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         if self._jobs or getattr(self, "_pool_waiting", ()):
             self._serve_settle(self._rt.now)
 
-    def _serve_take(self, pair, transfer_id, a: float, blocks: int) -> None:
+    def _next_receipt(self) -> float:
+        """`write_tasks.WRITE_TASKS`: when this stage's listener comes to the next
+        message of requests."""
+        return max(self._untaken[0][2], self._taken + self._write_tasks.receipt_s)
+
+    def _listen(self) -> None:
+        """`write_tasks.WRITE_TASKS`: this stage's listener takes the requests of each
+        message it has come to by now one by one (`WriteTasks.receipts`), at the lock
+        as it is then, and each write starts from there once a thread is free. Its
+        caller settles the stage to now."""
+        cls, now = SimulatedKVConnectorScheduler, self._rt.now
+        law, lock = self._write_tasks, _contention(self)
+        while self._untaken and (first := self._next_receipt()) <= now:
+            pair, transfer_id, a, blocks, ranks = self._untaken.popleft()
+            cls._serve_settle(self, now, first if first < now else None)
+            k = max(1, self.contention_at(first)[0]) + self._nic.launching(first)
+            receipts = law.receipts(a, self._taken, len(ranks), lock, k)
+            for rank, t in zip(ranks, receipts):
+                self._pool_waiting.append((pair, transfer_id, t, blocks, rank))
+                self._taken = t
+                if t < now:
+                    # It starts before any call past its receipt is decided, which
+                    # then meets its write.
+                    cls._serve_settle(self, now, t)
+
+    def _serve_take(self, pair, transfer_id, a: float, blocks: int, ranks=None) -> None:
         """This stage serves its layers' share of a write of `blocks` that
-        arrived at `a` from decode rank pair `pair`."""
+        arrived at `a` from decode rank pair `pair`; under
+        `write_tasks.WRITE_TASKS`, the writes of decode's `ranks` of it, once its
+        listener comes to their requests (`_listen`)."""
+        unset = getattr(self, "_write_tasks", None) is None
+        if unset != (ranks is None):
+            on, off = ("decode", "prefill") if unset else ("prefill", "decode")
+            raise ValueError(
+                f"{WRITE_TASKS} is set on {on} and unset on {off}, as the write "
+                f"request for {transfer_id!r} shows: set it on both sides"
+            )
+        if not unset:
+            writes = RankWrites(self._serve.writes)
+            self._rank_writes.setdefault((pair, transfer_id), writes)
+            self._untaken.append((pair, transfer_id, a, blocks, ranks))
+            return
         if getattr(self, "_pool_cap", None) is not None:  # COMPASS_KV_SEND_POOL
             self._pool_waiting.append((pair, transfer_id, a, blocks))
+            if _contention(self) is not None and a < self._rt.now:
+                # COMPASS_HOST_LAUNCH_RUN: it starts before any call past its arrival
+                # is decided, which then meets its writes.
+                SimulatedKVConnectorScheduler._serve_settle(self, self._rt.now, a)
             SimulatedKVConnectorScheduler._serve_settle(self, self._rt.now)
             return
         nbytes = self._transfer[self._stage].bytes_moved(blocks)
@@ -2327,6 +2823,68 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             return list(self._tasks_ended) + [(job.a, math.inf, 1) for job, *_ in self._jobs for _ in job.open_asks()]
         return list(self._tasks_ended) + [(job.a, math.inf, job.serve.writes) for job, *_ in self._jobs]
 
+    def launch_pauses(self, t: float) -> list[float]:
+        """`contention.LAUNCH_RUN`: the starts of this stage's writes, as far as
+        decided, whose pause of a launch is not over at `t`. They are read off the
+        writes, and none is forgotten by it: a later stage's launch can begin before
+        its forward's call."""
+        law, writes = _contention(self), self._serve.writes
+        if self._write_tasks is not None:  # a task of its own, at its own start
+            writes = 1
+        begun = {job.a for job, *_ in self._jobs}
+        begun.update(self._wspans.started(t - law.tau_s - writes * law.spread_s))
+        starts = (s for a in sorted(begun) for s in law.write_starts(a, writes))
+        return [s for s in starts if s > t - law.tau_s]
+
+    def _in_service(self, t: float) -> tuple[int, int, int]:
+        """`contention.LAUNCH_RUN`: at `t`, this stage's write tasks in
+        service, its calls on the wire and its writes waiting for the device."""
+        jobs = [job for job, *_ in self._jobs if job.a <= t]
+        live = sum(1 for job in jobs for w in job.writes if w[1] > 0)
+        tasks = min(self._pool_cap, live + self._wspans.count(t))
+        return tasks, self._nic.on_wire(t), self._nic.idle.count(t)
+
+    def contention_at(self, t: float) -> tuple[int, int]:
+        """`contention.LAUNCH_RUN`: the writes that contend with a launch at
+        `t` and the calls on the wire, as far as decided."""
+        tasks, wire, idle = self._in_service(t)
+        wire = min(wire, tasks)
+        return max(0, tasks - wire - idle), wire
+
+    def contention_cuts(self, t: float) -> list[float]:
+        """`contention.LAUNCH_RUN`: the times past `t` at which
+        `contention_at` changes, as far as decided."""
+        nic = self._nic
+        cuts = [f[2] for f in nic.flows.values()] + [job.a for job, *_ in self._jobs]
+        for wire in (self._wspans, nic.ended, nic.idle):
+            cuts += wire.after(t)
+        return [x for x in cuts if x > t]
+
+    def next_ask(self) -> float:
+        """`host_rest.HOST_REST`: the earliest time at which a call of this stage that
+        is not decided yet is asked, posted or ends, as far as known, so before
+        which no write leaves the lock but as decided; ``inf`` for none."""
+        asks = (e for job, *_ in self._jobs for e in job.open_asks())
+        return min(asks, default=math.inf)
+
+    def contention_mean(self, start: float, end: float) -> tuple[float, float]:
+        """`contention.LAUNCH_RUN`: `contention_at` over a launch from `start`
+        to `end`, by time."""
+        cuts = [x for x in self.contention_cuts(start) if x < end]
+        cuts = sorted({start, end, *cuts})
+        spans = [(b - a, self.contention_at(a)) for a, b in itertools.pairwise(cuts)]
+        whole = max(end - start, 1e-12)
+        return tuple(sum(s * x[i] for s, x in spans) / whole for i in (0, 1))
+
+    def _contention_heads(self, job, t: float) -> None:
+        """`contention.LAUNCH_RUN`: `job`, a transfer that starts its writes
+        at `t` one after the other: each one's first ask lies its head after."""
+        tasks, wire, idle = self._in_service(t)
+        law, launching = _contention(self), self._nic.launching(t)
+        for j, w in enumerate(job.writes):
+            m = min(self._pool_cap, tasks + j + 1) - wire - idle
+            w[0] += law.head(job.n, max(1, m) + launching)
+
     def _serve_settle(self, now: float, horizon: float | None = None) -> None:
         """Decide this stage's writes up to `now` (`_serve_decide`); under
         `SEND_POOL`, start the waiting write requests the pool now admits
@@ -2340,11 +2898,19 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     def _pool_start(self, now: float) -> bool:
         """`SEND_POOL`: start the waiting write requests in arrival order as
         `transfer.pool_starts` admits them, each a `StageServe` from its start;
-        True if any started."""
+        True if any started. Under `write_tasks.WRITE_TASKS` each is one write."""
         serial = getattr(self, "_serial", None)
+        serve = (
+            self._serve
+            if getattr(self, "_write_tasks", None) is None
+            else self._one_write
+        )
         if serial is not None:  # COMPASS_KV_SERIAL_SLOTS: each write until its own end
             asks = [e for job, *_ in self._jobs for e in job.open_asks()]
             held, bound = len(asks), min(asks, default=math.inf)
+            if getattr(self, "_write_tasks", None) is not None:
+                # None ahead of the clock, where a launch it would meet can still begin.
+                bound = min(bound, now)
         else:
             undecided = [job for job, *_ in self._jobs if job.done is None]
             held = sum(job.serve.writes for job in undecided)
@@ -2352,40 +2918,47 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         starts, self._pool_floor = pool_starts(
             [(w[2], w) for w in self._pool_waiting],
             self._pool_cap,
-            self._serve.writes,
+            serve.writes,
             held,
             bound,
             self._pool_ends,
             self._pool_floor,
             strict=serial is not None,
         )
-        for (pair, transfer_id, a, blocks), t, busy in starts:
+        for (pair, transfer_id, a, blocks, *rank), t, busy in starts:
             self._pool_waiting.popleft()
+            nbytes = self._transfer[self._stage].bytes_moved(blocks)
+            if rank:
+                nbytes /= self._serve.writes
             if serial is not None:
-                workers, created = serial.take(t, self._serve.writes)
+                workers, created = serial.take(t, serve.writes)
                 for i in created:
                     logger.info("compass: KV send worker %d created, stage %d, at %r simulated s", i, self._stage, t)
                 job = SerialServe(
-                    self._serve,
+                    serve,
                     t,
-                    self._transfer[self._stage].bytes_moved(blocks),
+                    nbytes,
                     workers,
                     SERIAL_WORKERS,
                     self._serial_tl.launched,
                 )
+                job.first = rank[0] if rank else 0
             else:
-                job = StageServe(self._serve, t, self._transfer[self._stage].bytes_moved(blocks))
+                job = StageServe(serve, t, nbytes)
             if serial is not None and getattr(self, "_hh", None) is not None:  # COMPASS_KV_HELPER_HOST: the law, B per write
                 job.hh, job.hh_b = self._hh, [0.0] * len(job.writes)
+            if _contention(self) is not None:  # COMPASS_HOST_LAUNCH_RUN: its heads
+                SimulatedKVConnectorScheduler._contention_heads(self, job, t)
             self._jobs.append((job, pair, transfer_id, blocks))
             if getattr(self, "_notice", False):  # a projected stop never saw it
                 _input_seen(self, -math.inf)
             # A line a transfer's start: DEBUG, formatted and written only when DEBUG is on.
             logger.debug(
-                "compass: KV send pool, stage %d: transfer %s arrived at %r, "
+                "compass: KV send pool, stage %d: transfer %s %s at %r, "
                 "started at %r simulated s, %d of %d tasks",
                 self._stage,
                 transfer_id,
+                f"write {rank[0]} taken" if rank else "arrived",
                 a,
                 t,
                 busy,
@@ -2452,7 +3025,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                         "simulated s, %d calls, %d long gaps, waited %r s",
                         self._stage,
                         transfer_id,
-                        j,
+                        job.first + j,
                         job.workers[j],
                         " (serialized)" if job.serial[j] else "",
                         job.a,
@@ -2467,7 +3040,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                             "tasks at gaps %d, calls on the NIC %d",
                             self._stage,
                             transfer_id,
-                            j,
+                            job.first + j,
                             job.calls[j],
                             job.gapped[j],
                             job.wsum[j],
@@ -2492,6 +3065,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 c_n = job.notice_at()
             else:
                 c_n = c
+            started = job.a
+            if getattr(self, "_write_tasks", None) is not None:
+                # `write_tasks.WRITE_TASKS`: done with the last of its ranks' writes.
+                writes = self._rank_writes[pair, transfer_id]
+                if not writes.ended(job.a, c, c_n):
+                    continue
+                del self._rank_writes[pair, transfer_id]
+                started, c, c_n = writes.start, writes.end, writes.notice
             at = max(c_n, now) + self._latency_s
             sock.send(pickle.dumps((transfer_id, at)), at=at)
             if serial is not None:
@@ -2510,7 +3091,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 transfer_id,
                 self._stage,
                 blocks,
-                job.a,
+                started,
                 c,
             )
         self._jobs = left
