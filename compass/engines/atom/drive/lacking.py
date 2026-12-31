@@ -849,8 +849,9 @@ def _unclassified(atom_args, machine) -> list[str]:
     """The line naming each module the step roofline leaves unclassified on the
     model ATOM's arguments build on the meta device of `machine`'s arch, each
     pipeline stage's, which refuses every step it is asked for; else that of each
-    reason it refuses their least prefill or decode for, a P/D side's own. Above one stage, a module is named with the stage it sits in. Each
-    build declares a device process-wide, so it runs in a process of its own."""
+    reason it refuses their least prefill or decode for, a P/D side's own. Above
+    one stage, a module is named with the stage it sits in. Each build declares a
+    device process-wide, so it runs in a process of its own."""
     from compass.cost.node import _child
     from compass.cost.resolver import CostRefused
     from compass.cost.shape import BatchView, RequestShape
@@ -861,7 +862,8 @@ def _unclassified(atom_args, machine) -> list[str]:
     engine, side = runfile._engine_args(atom_args), runfile.pd_side(atom_args)
     n = 1 + (engine.num_speculative_tokens if engine.method else 0)  # a verify's
     steps = {"P": RequestShape(1, 1, False), "D": RequestShape(n, n + 1, True)}
-    row = 1 if engine.data_parallel_size > 1 else None
+    # A data-parallel group's MoE is refused without these; one rank ignores them.
+    gathers = {"moe_routed_rows": 1, "draft_moe_routed_rows": 1, "draft_group_bs": 1}
     names, reasons, stages = [], {}, engine.pipeline_parallel_size
     for stage in range(stages):
         on = f" on pipeline stage {stage}" if stages > 1 else ""
@@ -870,7 +872,7 @@ def _unclassified(atom_args, machine) -> list[str]:
         backend = StepRooflineBackend(machine, modules, rectangular=True)
         for step in [steps[side]] if side else steps.values():
             try:
-                backend.price(BatchView((step,), None, row, row, produces_output=True))
+                backend.price(BatchView((step,), produces_output=True, **gathers))
             except CostRefused as refused:
                 reasons |= dict.fromkeys(r.reason for r in refused.declined)
     if names:

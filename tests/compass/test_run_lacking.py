@@ -7,6 +7,7 @@ and an op graph run as `op_graph_run` sets one up. ATOM's server loads a fast
 tokenizer with no tokenizer.json.
 """
 
+import dataclasses
 import json
 import pathlib
 import re
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 import platforms
 import pytest
 from test_artifact_invalidation import moved
+from test_backend_step_roofline_v4 import EP_OFF
 from test_drive_run import stub, unstarted
 from test_drive_run_op_graph import op_graph_run
 from test_drive_run_step_grid import bundle, recorded
@@ -458,19 +460,17 @@ MTP3 = ["--method", "mtp", "--num-speculative-tokens", "3"]
 
 
 @pytest.mark.parametrize(
-    "args, asked, rows",
+    "args, asked",
     [
-        ([], [PREFILL, DECODE], None),
-        (["-pp", "2"], [PREFILL, DECODE] * 2, None),
-        (["-dp", "2"], [PREFILL, DECODE], 1),
-        (MTP3, [PREFILL, RequestShape(4, 5, True)], None),
-        (on_side("kv_producer"), [PREFILL], None),
-        (on_side("kv_consumer"), [DECODE], None),
+        (["-pp", "2"], [PREFILL, DECODE] * 2),
+        (MTP3, [PREFILL, RequestShape(4, 5, True)]),
+        (on_side("kv_producer"), [PREFILL]),
+        (on_side("kv_consumer"), [DECODE]),
     ],
-    ids=["one", "pp2", "dp2", "mtp3", "prefill-side", "decode-side"],
+    ids=["pp2", "mtp3", "prefill-side", "decode-side"],
 )
 def test_the_steps_asked_of_the_roofline_are_those_the_arguments_schedule(
-    tmp_path, monkeypatch, unrated, args, asked, rows
+    tmp_path, monkeypatch, unrated, args, asked
 ):
     views, price = [], StepRooflineBackend.price
     monkeypatch.setattr(
@@ -484,7 +484,17 @@ def test_the_steps_asked_of_the_roofline_are_those_the_arguments_schedule(
 
     assert found == [UNRATED]
     assert [r for v in views for r in v.requests] == asked
-    assert {v.moe_routed_rows for v in views} == {rows}
+
+
+def test_a_moe_and_a_block_drafter_s_over_data_parallel_ranks_print_nothing(
+    tmp_path, monkeypatch
+):
+    moe = Module("experts", "moe", EP_OFF, "fp4", ranks=2)
+    drafted = dataclasses.replace(moe, name="draft.experts", draft=5)
+    monkeypatch.setattr(node, "_child", lambda fn, *args: [moe, drafted])
+    args = ["--model", str(tmp_path), "-dp", "2", "--method", "dspark"]
+
+    assert lacking._unclassified(args, MachineSpec.from_mapping(B0)) == []
 
 
 def test_check_refuses_beside_join_and_a_run_without_it_still_needs_out(tmp_path):

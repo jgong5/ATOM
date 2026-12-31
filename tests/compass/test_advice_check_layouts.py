@@ -13,7 +13,6 @@ that runs TP alone, refusing every other width, and reads no variable.
 
 import itertools
 import json
-import pathlib
 from types import SimpleNamespace
 
 import platforms
@@ -21,6 +20,7 @@ import pytest
 from test_advice_check import starts, stubbed  # noqa: F401  (a fixture)
 from test_advice_roofline import walked  # noqa: F401  (a fixture)
 from test_memory_readings import publish_readings
+from test_run_lacking import A0, B0
 from test_run_step_grid import DOCUMENT
 
 from compass.cost import node
@@ -224,11 +224,6 @@ def test_a_layout_the_roofline_leaves_unclassified_is_refused_with_its_line(
     for laid in held["sides"].values():
         tp1 = _named(laid)["TP1"]
         assert (tp1["state"], tp1["why"]) == ("refused", [LEFT])
-
-
-#: A platform stating no fp32 rate, and one stating it.
-MACHINES = pathlib.Path(__file__).with_name("machines")
-A0, B0 = (json.loads((MACHINES / f"mi455-{x}.json").read_text()) for x in ("a0", "b0"))
 
 
 @pytest.fixture
