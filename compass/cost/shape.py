@@ -379,8 +379,9 @@ class BatchView:
     the records its rows read back, and the rows that store their state; None on any
     other step or when the caller did not say. The step roofline alone reads it.
     `samples` says a request of the step draws its token at a temperature or asks for
-    its logprobs, and `draws` the first alone; False when the caller did not say. The
-    step roofline alone reads them.
+    its logprobs, and `draws` the first alone; False when the caller did not say.
+    `filtered` is the requests that draw behind a top-k or top-p filter, 0 when the
+    caller did not say. The step roofline alone reads them.
 
     What this does not do is make the collapsed form unreachable: one row is
     a legal batch, and a one-row batch is `tokens x history` by construction.
@@ -420,6 +421,7 @@ class BatchView:
     replayssm: tuple[int, int] | None = None
     samples: bool = False
     draws: bool = False
+    filtered: int = 0
     decode_tokens: int | None = None
     draft_blocks: int | None = None
 
