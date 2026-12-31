@@ -310,17 +310,14 @@ def read(out) -> dict:
                 raise ValueError(f"the DP ranks' {law} keys differ in {moved}")
     if len(heads) != first["keys"][Kind.HOST_LAWS.value]["data_parallel_size"]:
         raise ValueError(f"{out} holds {len(heads)} DP ranks' files, not every one's")
+    decodes = [
+        s for s in steps if s["requests"] and all(r.decode for r in s["requests"])
+    ]
     for graph in (True, False) if "recorder_s" in first else ():
-        ran = [
-            s
-            for s in steps
-            if bool(s.get("graph_rows")) == graph
-            and s["requests"]
-            and all(r.decode for r in s["requests"])
-        ]
-        if gaps := [s["gap_s"] for s in ran if "gap_s" in s]:
+        kind = [s for s in decodes if bool(s.get("graph_rows")) == graph]
+        if gaps := [s["gap_s"] for s in kind if "gap_s" in s]:
             gap = statistics.median(gaps) - first["recorder_s"]
-            for step in ran:
+            for step in kind:
                 if "device_s" in step:
                     step["device_s"] += gap
     settings = first["settings"] | {"hold_s": first["hold_s"], "serve": ended["serve"]}
