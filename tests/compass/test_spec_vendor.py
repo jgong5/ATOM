@@ -7,8 +7,8 @@ device file validates with its vendor and composes with the committed readings
 into a spec pinning the readings' stack as a map, keyed as before; each device
 file's key, its stack in the file's own order, is pinned; a device of another
 vendor, with no ROCm, aiter or RCCL field, validates, H100's datasheet among
-them; and a reader of a pin or a carrier the device does not state refuses it
-by name."""
+them; an fp32 router gate is priced on each device file at its fp32 rate; and a
+reader of a pin or a carrier the device does not state refuses it by name."""
 
 import json
 from pathlib import Path
@@ -22,6 +22,8 @@ from compass.cost.spec.fit_device import _copies, assumed_entry
 from compass.cost.spec.layers import ROOT, composed, datasheet
 from compass.engines.atom.run import with_aiter
 from compass.engines.atom.runner import pp_send
+from compass.pricing import BatchView, RequestShape
+from compass.pricing.roofline.step_roofline import Module, StepRooflineBackend
 
 DEVICES = sorted(p.stem for p in (ROOT / "devices").glob("*.json"))
 MACHINES = Path(__file__).resolve().parent / "machines"
@@ -74,6 +76,30 @@ def test_each_device_file_validates_with_its_vendor_and_pins_its_stack_as_a_map(
     assert platform["software_stack"] == KEY.values["software_stack"]
     assert platform["torch"] == KEY.values["torch"]
     assert MachineSpec.from_mapping(machine.echo()) == machine
+
+
+#: Each device file's dense fp32 peak.
+FP32 = {
+    "h100": 6.7e13,
+    "mi308x": 4.3e13,
+    "mi355x": 1.573e14,
+    "mi455x-a0": 3.15e14,
+    "mi455x-b0": 3.15e14,
+}
+
+
+@pytest.mark.parametrize("name", DEVICES)
+def test_an_fp32_router_gate_is_priced_at_each_device_files_fp32_rate(name, tmp_path):
+    assumed = assumed_entry(ArtifactStore(tmp_path), "MI355X", "disabled")[1]
+    machine = spec(name, assumed)
+    # MiMo-V2.5-Pro's, 384 experts over a width of 6144: compute binds a prefill's.
+    gate = Module("gate", "gemm", (384, 6144), "fp32", act="fp32")
+    prefill = BatchView((RequestShape(8192, 8192, False),))
+
+    seconds = StepRooflineBackend(machine, [gate]).price(prefill).seconds
+
+    rate = FP32[name] * machine.value("device.compute.derate.fp32")
+    assert seconds == pytest.approx(2 * 8192 * 384 * 6144 / rate)
 
 
 def test_a_device_with_no_rocm_aiter_or_rccl_field_validates_and_keys_its_own_stack():
