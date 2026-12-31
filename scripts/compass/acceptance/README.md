@@ -393,6 +393,15 @@ the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 a
 - Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn, seen in one serve
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 
+**On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout. The issue beside
+a layout is of its misses; two real DP2 serves differ by more than the bar too. The conversation, then the unequal streams:
+
+| Layout | TTFT p90 | TPOT p90 | Requests/s |
+|---|---|---|---|
+| TP2 | -0.9%, -6.4% | +0.8%, +3.2% | -1.3%, +2.6% |
+| DP2 ([#6963](https://github.com/jgong5/ATOM/issues/6963)) | -0.3%, **+80.9%** | -2.6%, **-49.9%** | +0.6%, -6.4% |
+| prefill-decode ([#6962](https://github.com/jgong5/ATOM/issues/6962)) | +0.2%, **+13.0%** | +6.6%, **+19.2%** | -3.5%, **-12.1%** |
+
 ## `sglang_laws.sh [record|fit|tokenizer|compare|stamped|split]...`
 
 ```
