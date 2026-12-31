@@ -92,7 +92,7 @@ def settled(
     )
     r = runner(None, dp_size=1 + len(peers))
     step = object() if step else None
-    r.drafter = SimpleNamespace(is_block_drafter=False, step=step, mtp_k=drafts)
+    r.drafter = SimpleNamespace(is_block_drafter=bool(q), step=step, mtp_k=drafts)
     return projection.batch_view(batch, mode, r)
 
 

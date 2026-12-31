@@ -271,6 +271,9 @@ LONGER = dataclasses.replace(LONGER, decode_tokens=192, moe_routed_rows=1536)
         ("dp8 fp4 draft", _beside(_decode(16), draft_group_bs=16), 0),
         ("dp8 fp4 draft", _beside(FIVES, draft_group_bs=33), 1.572),
         ("dp8 fp4", _beside(_decode(129)), 1.572),  # its batch's 256 are too many
+        # The most rows it is built for: 192, on a deployment that drafts.
+        ("dp8 fp4 draft", _beside(_decode(192), draft_group_bs=192), 1.572),
+        ("dp8 fp4 draft", _beside(_decode(193), draft_group_bs=193), 0),
         # A checkpoint Mono's layers refuse still leaves them its padded rows to 12.
         ("dp8 fp4 256 experts", _decode(9, 72), 1.572),
         ("dp8 fp4 256 experts", _decode(8, 64), 0),

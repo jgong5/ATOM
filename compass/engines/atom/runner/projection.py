@@ -236,7 +236,9 @@ def batch_view(
     decode every rank decodes in, its inputs; a sampling prefill, its LM head.
     A decode whose `running_tokens` are not `running_bs` of each of its requests'
     tokens states them (`decode_tokens`): a block drafter's, whose verifies the
-    confidence schedule cuts, by the batch and so by the rank.
+    confidence schedule cuts, by the batch and so by the rank. How many verifies a
+    peer runs the sync does not carry: at least its scheduled tokens over the group's
+    longest query, which it does (`draft_blocks`).
 
     A step that replays a prefill token graph states its bucket, on every rank of
     the group, a decoding one and a dummy too (`BatchView.graph_tokens`).
@@ -245,7 +247,7 @@ def batch_view(
     and one under ReplaySSM its decode's (`BatchView.replayssm`, `replayed`).
     """
     draft_moe_rows = moe_tokens = dp_rank = draft_bs = target_bs = None
-    draft_group_bs = None
+    draft_group_bs = draft_blocks = None
     group_max_tokens = group_rows = None
     drafter = getattr(runner, "drafter", None)
     # `EagleProposer`, whose mid-step pass `step` is None without a draft graph.
@@ -275,6 +277,11 @@ def batch_view(
             # DSpark's `_propose`: the block pass runs at the group's agreed
             # `running_bs` on every rank, its gather unified at that height.
             draft_group_bs = int(mode.running_bs)
+            if mode.running_tokens_are_unified:
+                sent = mode.sync.scheduled_tokens_per_dp_rank
+                fewest = -(-sent // mode.max_seqlen_q)
+                fewest[dp_rank] = len(batch.num_scheduled_tokens)
+                draft_blocks = int(fewest.sum())
         if drafter is not None and not drafter.is_block_drafter:
             draft_moe_rows = gathered
     else:
@@ -353,6 +360,7 @@ def batch_view(
             or getattr(batch, "any_logprobs", False)
         ),
         decode_tokens=int(mode.running_tokens) if padded else None,
+        draft_blocks=draft_blocks,
     )
 
 
