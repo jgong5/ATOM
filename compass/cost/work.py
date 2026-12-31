@@ -344,8 +344,10 @@ class Module:
     tokens, or none: its floor alone, or V4.1's index lists: compression ratio, top k,
     window, bytes an entry on a prefill and on a decode), `copy` (as `launch`, of a slice
     of each token's row: one token's is contiguous, a view), `replay_launch` (as
-    `launch`, on an unsplit prefill), `pick_rows` (as `hc_mix`, only
-    where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
+    `launch`, on an unsplit prefill), `accept` (a verify's drafts, from the ids its head
+    picked), `sampler` (vocabulary, of each real row the LM head runs on), `pick_rows` (as
+    `hc_mix`, only where its `most` leaves rows out or repeats some), `pcp_gather` (bytes
+    a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
     the format its matrix products read activations in; `ranks` the group of the
@@ -598,6 +600,13 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
         return None if fused else Work({}, 2 * rows * d[0])
     split = view.micro_batch_tokens is not None
+    if m.kind == "accept":
+        # A row: the head's id and the index of the draft's read, the id kept written.
+        rows = sum_tokens(view.decode)
+        return Work({}, 16 * rows) if rows > len(view.decode) else None
+    if m.kind == "sampler":
+        rows = min(sampled, len(view.prefill) + sum_tokens(view.decode))
+        return Work({}, rows * (d[0] * act + 4))
     if m.kind == "replay_launch" and (view.decode or split):
         return None  # steps ATOM replays no decoder on
     if m.kind == "launch" and len(d) == 5:
