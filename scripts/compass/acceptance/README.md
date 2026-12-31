@@ -314,7 +314,7 @@ named alone reads the earlier ones' there:
   (`compass/engines/vllm/README.md`), warms it as `mvp_compare.sh` does, and sends the load
   at the head of `vllm_laws.py`: sessions of two turns at each concurrency, single
   completions, batches of long and short contexts, and prompts under 512 tokens beside 8 to
-  15 requests that decode. It does so once for each seed of `SEEDS` (`5988 6588`);
+  15 requests that decode. It does so once for each seed of `SEEDS` (`6588 7588`);
 - `operators` times a layer's matrix products at each row count, and a decode step's, alone
   on the card, in 65 minutes;
 - `fit` fits both laws once on all the recordings into `OUT/laws`, and prints their held-out
@@ -351,36 +351,55 @@ both sides are inside the same turn, for percentiles over different turns do not
 turn still running 30 s later is cancelled, and the run fails.
 
 **The 10% bar is met on hjbog-srdc-21**, an MI308X node with two Xeon Platinum 8480C, by each of three
-valid serves of the same seven turns at `500581340eaf`, one request at a time, against one simulated
-run. Both laws were fitted once, at `64961c98b3`, on the recording of
-[#6315](https://github.com/jgong5/ATOM/issues/6315) and the products
-[#6293](https://github.com/jgong5/ATOM/issues/6293) timed behind kernels that only read, both on the
-serves' card `0001:82:00.0`, with the `tokenizer` term #6315 timed on this node.
+valid serves at `2ae4651819`, against one simulated run. Both laws were fitted once, on the recordings
+of seeds 6588 and 7588 and the products
+[#6293](https://github.com/jgong5/ATOM/issues/6293) timed; those and the serves are of card
+`0001:82:00.0`, PTL disabled. The errors of serves 1, 2 and 3:
 
-| Serves 1, 2 and 4 against | TTFT p90 | TPOT p90 | Requests/s and output tokens/s |
+| Load | TTFT p90 | TPOT p90 | Requests/s and output tokens/s |
 |---|---|---|---|
-| these laws | +0.6% each | +8.4%, +8.7%, +8.6% | -3.7% to -3.8% |
-| [#6665](https://github.com/jgong5/ATOM/issues/6665)'s, on #6315's products, a prompt's timed on an idle card | the same | the same | the same |
+| the conversation, 7 turns | +2.6% each | +4.5%, +2.1%, +5.4% | -3.0%, -2.4%, -3.3% |
+| 16 unequal streams, 256 requests | +9.3% each | +0.9% each | +5.5%, +5.5%, +5.4% |
 
-- **Untested by these serves**, whose every step has one row: `k`, for one row reads the same at any; decode
-  steps' prices, for each decode ends with its launch, which the host law prices; and a prompt beside
-  one-token rows, held out up to 197% high at p90, where #6315's law read at most 8.3% high
-  ([#6626](https://github.com/jgong5/ATOM/issues/6626)). Its 0.66 ms a row rests on 102 such steps, one of them a
-  prompt under 512 tokens beside more than 7 rows. 7 of the 10 prompt steps are extrapolated.
-- **`k` is 1**, for the recording holds one load. A second at another seed decides it; a
-  prompt `k` above 1 needs at least 100 prompt steps in each.
-- **The unequal streams** and the request of 140,000 tokens have met no real serve yet.
-- **Host state:** the laws hold for the core's CPU at 2,900 MHz and about 20 of 224 CPUs busy. A serve
+[#6315](https://github.com/jgong5/ATOM/issues/6315)'s valid serves of the conversation, against the same
+run: TTFT p90 +2.7% at most, TPOT p90 +4.0%, throughput -2.8%.
+
+- **The unequal streams** are the one graded load here whose decodes hold more than one row. In the real
+  serves 84% of them have a longest context past 2 times the mean, 75% past 4. TTFT p90 is near the bar.
+  Both sides ran the same batches; the seconds of serve 1's steps are:
+
+  | Steps | Count | Simulated | Real | Error |
+  |---|---|---|---|---|
+  | decodes of 9 to 16 rows, longest context 32,000 to 48,000 | 1,202 | 29.9 | 34.8 | -14.1% |
+  | the same, 48,000 to 64,000 | 663 | 17.0 | 21.7 | -21.3% |
+  | the same, past 64,000 | 768 | 23.5 | 33.0 | -28.7% |
+  | every other decode | 1,872 | 43.2 | 43.0 | +0.5% |
+  | prompts of up to 512 new tokens in all | 77 | 36.2 | 31.0 | +16.8% |
+  | longer prompts, but for the next row | 156 | 229.0 | 221.4 | +3.4% |
+  | one step of 15 prompts, one behind 43,000 cached tokens | 1 | 7.6 | 24.2 | -68.5% |
+
+  So decodes with one long context among short ones are priced 19.0 s low in all and that one step 16.6 s,
+  while the other prompts are priced 12.8 s high. What is left is the +5.5% on throughput; TPOT p90 does not
+  show it. [#6626](https://github.com/jgong5/ATOM/issues/6626) looks for the missing columns.
+- **Past 131,072 tokens the laws are wrong.** No bar holds the one request of 140,000 tokens. Its TTFT is
+  1.1% low, but each of its decodes takes 501 ms and is priced at 19: past that context vLLM leaves its
+  own attention kernel for a slower one, and no recording holds such a step
+  ([#6877](https://github.com/jgong5/ATOM/issues/6877)).
+- **`k` is 8 for decodes and 16 for prompts**, held out 3.4% and 21.4% off at p90, against 13.0% and 86.3%
+  at 1.
+- **Recordings:** #6315's, at seed 5988, is left out. Its one-request decodes take 19.30 ms at the median,
+  where those of seeds 6588 and 7588 take 18.27 and 18.53, and those of serves without a recorder 18.1 to 18.3. So
+  the recorder does not slow a step: that one start of the server was slower, on a busier host, and why is
+  not known ([#6768](https://github.com/jgong5/ATOM/issues/6768)).
+- **Host state:** the laws hold for the core's CPU at 2,900 MHz and about 2 of 224 CPUs busy. A serve
   that ended is void, decided before its errors are read, by any of four things: a median clock of
   the core's CPU outside 2,850 to 2,950 MHz, bursts in over 3% of its time, a process on the card
-  that is not ours, or a stop of the card's queues by KFD. Bursts filled 7.6% of the recorded serve.
-- **Starts:** each began once a 90 s reading of the host showed bursts in at most 3% of it, never by a
-  result. Of four, one met bursts for 9.6% of its time and is void: TPOT p90 +6.6%, the rest within 3.1%.
+  that is not ours, or a stop of the card's queues by KFD. Bursts filled 1.5% and 1.8% of the recordings.
+- **Starts:** three, all valid. Each began in a pause between another job's bursts, never by a result.
 - **On another node the bar can still be missed.** Nine serves on a second node of the same CPU and card
   read -9.4% to +10.2% on TPOT p90 against #6315's laws. The one past the bar is the quietest of them.
-- **What is left on TPOT p90:** the laws price a one-request step's launch at 20.01 ms, where the valid
-  serves' median step is 18.3 ms. The recorder's free steps, by vLLM's own timer, take about 1.0 ms more
-  than a plain serve's ([#6251](https://github.com/jgong5/ATOM/issues/6251)).
+- **What is left on the conversation's TPOT p90:** the laws price a one-request step's launch at 19.1 ms,
+  where the valid serves' median step is 18.1 to 18.2 ms.
 - Outside steps, `W_post` (0.13 ms a step), `W_loop` (0.06 ms) and the prompt's block hash (13 ms at
   72,000 tokens) are charged, none fitted to a serve above.
 - Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn, seen in one serve
@@ -422,30 +441,36 @@ which `python -m compass.engines.sglang.operators` writes on that card, with the
   law's part, the host law's, the wait in a launch, which no law prices, and the rest, by timing
   the serve's own steps again with one law at a time in place of their own seconds.
 
-**The 10% bar is met on hjbog-srdc-21** by each of three valid serves at `f953884b63`, against one
-simulated run. Both laws were fitted once, on the recordings of seeds 6203 and 6204; those, the
-products and the serves are of card `0001:82:00.0`, PTL disabled. The largest errors of the three:
+**The 10% bar is met on hjbog-srdc-21** by each of six valid serves, against one simulated run: three
+at `f953884b63` without the unequal streams, and three at `2ae4651819` with them. Both laws were fitted
+once, on the recordings of seeds 6203 and 6204; those, the products and the serves are of card
+`0001:82:00.0`, PTL disabled. The largest errors of the first three, then of the last three:
 
-| Load | TTFT p90 | TPOT p90 | Output tokens/s |
+| Load | TTFT p90 | TPOT p90 | Requests/s and output tokens/s |
 |---|---|---|---|
-| the conversation, 8 turns | +1.4% | -1.4% | +0.8% |
-| 1 stream | -1.5% | -1.0% | +1.0% |
-| 8 streams | -1.1% | -1.8% | +1.9% |
-| 32 streams | -1.4% | -1.2% | +1.5% |
+| the conversation, 8 turns | +1.4%, +1.5% | -1.4%, -1.4% | +0.8%, +0.7% |
+| 1 stream | -1.5%, -1.6% | -1.0%, -1.1% | +1.0%, +1.2% |
+| 8 streams | -1.1%, -1.1% | -1.8%, -4.0% | +1.9%, +2.7% |
+| 32 streams | -1.4%, -1.4% | -1.2%, -1.4% | +1.5%, +1.6% |
+| 16 unequal streams, 256 requests | not run, +1.1% | not run, +1.0% | not run, +0.3% |
 
-- **Starts:** a serve is valid by the rule of `vllm_laws.sh` above, decided before its errors are read. Of
-  eight, five are void: three for bursts in 5.5% to 14.5% of their time, one for a KFD stop of its
-  queues, one for a process on the card not traced to our containers. Their errors are within 2.6%.
-  No condition covers other work on the core's sibling thread, which was busy for 37% of one valid
-  serve; its errors are like the other two's.
+- **The unequal streams:** 84% of the real serves' decodes have a longest context past 2 times the mean,
+  75% past 4. Their steps are not split by kind, so errors that offset each other would not show here.
+- **Cache pages:** the pool holds 914,493, one a token. A serve has taken about 0.92 million by the end of
+  the conversation, and goes from 1.4 to 1.8 million over the unequal streams, so every loop runs on
+  pages used before, whose order no column holds. No row above shows it.
+- **Starts:** a serve is valid by the rule of `vllm_laws.sh` above, decided before its errors are read. The
+  last three are all of theirs. Of the first eight, five are void: three for bursts in 5.5% to 14.5% of
+  their time, one for a KFD stop of its queues, one for a process on the card not traced to our
+  containers. Their errors are within 2.6%. No condition covers other work on the core's sibling
+  thread, which was busy for 37% of one valid serve; its errors are like the others'.
 - **What is left** of the conversation's TTFT p90, on the stamped serve: the step law is 206 ms high, the
   host law 4 ms high, and the rest 80 ms low. Of that rest, 76 ms is the prompts' preparation, most
   of it one encode: the first prompt of 32,768 characters or more costs a server about 210 ms once,
   while SGLang parses its tokenizer's configuration. No term holds it.
-- **Untested by these serves:** prompt steps of 512 new tokens or fewer, held out 52% high at p90, and
+- **Not read apart by these serves:** prompt steps of 512 new tokens or fewer, held out 52% high at p90, and
   those whose requests all have one new token, 59%
   ([#6626](https://github.com/jgong5/ATOM/issues/6626)).
-- **The unequal streams** have met no real serve yet.
 
 ## `engine_tests.sh`
 

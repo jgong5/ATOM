@@ -7,7 +7,7 @@
 # compares a run they price with a real serve on the same card, and splits the gap.
 # The stages, all of them in this order when none is named:
 #   record     a recorded serve (compass.engines.vllm.record) of vllm_laws.py's load at each
-#              seed of the word list SEEDS, default "5988 6588"
+#              seed of the word list SEEDS, default "6588 7588"
 #   operators  a layer's matrix products and a decode step's, timed alone on the card
 #   fit        both laws, once, on the recordings of all of SEEDS, and their held-out errors
 #              and elapsed-time check
@@ -64,7 +64,7 @@ kill -INT "${pid[server]}"
 wait "${pid[server]}"
 EOF_SERVE
 )
-read -ra seeds <<<"${SEEDS:-5988 6588}"
+read -ra seeds <<<"${SEEDS:-6588 7588}"
 record() {
     local seed
     for seed in "${seeds[@]}"; do
