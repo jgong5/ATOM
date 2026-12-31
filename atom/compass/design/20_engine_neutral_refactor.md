@@ -1098,7 +1098,9 @@ its steps at 131,072 tokens of context, where it leaves its paged attention kern
 marks a step past the recorded contexts as `EXTRAPOLATED`.
 *Revised (2026-12-31, #6588):* past 131,072 tokens a one-request decode takes 501 ms and is priced
 at 19, for no recording holds such a step
-([#6877](https://github.com/jgong5/ATOM/issues/6877)). No fit and no grade here holds one.
+([#6877](https://github.com/jgong5/ATOM/issues/6877)). No fit and no grade here holds one. The
+price stays, by #6877's ruling, and the run warns once that it is far too low. The limit is vLLM's
+adapter's, no feature of the law, and counts the longest context of the step, a prompt row's too.
 
 **Recordings.** Rows, longest context, mean context and a long row's place vary apart, and
 prompts of unequal length share a step; else the columns take each other's cost. SGLang has
