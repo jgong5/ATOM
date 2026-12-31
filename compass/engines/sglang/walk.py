@@ -214,9 +214,9 @@ def compiled(modules, rows) -> list[Module]:
     at 1 to 5, 7, 8, 32 and 64 rows). An fp8 KV write keeps one cast.
     A compiled decode runs its norms, activations and rotary embeddings in PyTorch, but
     where a kernel that writes the cache rotates. Inductor fuses a norm into one, and an
-    activation (at 1 and 8 rows), and a rotation into `ROTATIONS`, a bf16 one into one
-    where K is as wide as Q (at 1, 2, 3, 8 and 32 rows). A tied head's cast of its weight
-    stays one."""
+    activation (at 1 and 8 rows), and a rotation into `ROTATIONS`, a plain or an M-RoPE's
+    into one fewer where K is as wide as Q (at 1, 2, 3, 8 and 32 rows), but for a Qwen3's
+    in fp32. A tied head's cast of its weight stays one."""
     even = {m.layer: m.dims[0] == m.dims[1] for m in modules if m.kind == "attention"}
 
     def fused(m):
