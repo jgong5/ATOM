@@ -647,6 +647,72 @@ def test_split_finds_the_card_idle_only_where_the_worker_did(
         assert last["took"] == (last["end"] - last["started"], wait)
 
 
+@pytest.mark.parametrize(
+    "ranks, slow, late",  # how much TTFT and TPOT, in ms, of the turn each prompt began
+    [
+        (["dp0", "dp1"], "dp0", [(3, 1), (0, 0)]),
+        (["dp0", "dp1"], "dp1", [(0, 0), (3, 1)]),
+        (["prefill", "decode"], "prefill", [(1, 0)]),
+        (["prefill", "decode"], "decode", [(2, 1)]),
+    ],
+)
+def test_split_moves_a_turn_by_the_steps_of_the_servers_it_was_on(
+    sgl, split, monkeypatch, tmp_path, capsys, ranks, slow, late  # noqa: F811
+):
+    """The step law gives each step of the rank or side `slow` 1 ms too much."""
+    pair, run = "decode" in ranks, tmp_path / "run"
+    laws_of = [tmp_path / "laws" / side for side in (ranks if pair else [""])]
+    if pair:
+        run.mkdir()
+    for i, rank in enumerate(ranks):
+        out = run / rank if pair else run
+        if pair or not i:
+            _record(out)
+            rows = [{"at": n, "time": n + 1e3, "s": 1, "busy": 0} for n in (0, 999)]
+            (out / "host.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            (out / "server.log").write_text("max_total_num_tokens=9000, ")
+            continue
+        worker = (out / "worker-dp0-0.jsonl").read_text()
+        worker = worker.replace('"data_parallel_size": 1', '"data_parallel_size": 2')
+        for name in ("worker-dp0-0", "worker-dp1-0"):
+            (out / f"{name}.jsonl").write_text(worker)
+        head, *lines = (out / "engine-dp0.jsonl").read_text().splitlines()
+        for n, line in enumerate(map(json.loads, lines)):
+            line["requests"] = [(q, c + 9000, d) for q, c, d in line["requests"]]
+            lines[n] = json.dumps(line)
+        (out / "engine-dp1.jsonl").write_text("\n".join([head, *lines, ""]))
+    for path in laws_of:
+        path.mkdir(parents=True)
+        (path / "host.json").write_text(json.dumps({"laws": HOST}))
+
+    def law(path):
+        def price(step):
+            rank = Path(path).name if pair else f"dp{step['dp']}"
+            return step["took"][0] + 1e-3 * (rank == slow)
+
+        return price
+
+    def replay(steps, device, host):
+        more = np.cumsum([device(s)[0] - s["took"][0] for s in steps])
+        return [s["handed"] + m for s, m in zip(steps, more)]
+
+    monkeypatch.setattr(split, "_law", law)
+    monkeypatch.setattr(split, "_replay", replay)
+    loads = {}
+    for i in range(len(late)):  # sent before a prompt step, first token two steps later
+        steps = _steps(split, run / ranks[0] if pair else run)
+        at = [1e3 + s["handed"] + 1e-6 for s in steps[7:16]]
+        [context, *_] = (r.context_tokens + 9000 * i for r in steps[8]["requests"])
+        turn = {"from": at[0], "ttft": at[3] - at[0], "decode": at[8] - at[3]}
+        loads[f"load {i}"] = {(0, 1, context, 6): turn}
+    monkeypatch.setattr(split, "_loads", lambda run: loads)
+    split.split("", str(run), str(tmp_path / "laws"))
+    rows = re.findall(r"  the step law +(\S+) +(\S+)", capsys.readouterr().out)
+    assert [tuple(map(float, row)) for row in rows] == [
+        pytest.approx(ms, abs=1e-6) for ms in late
+    ]
+
+
 @pytest.mark.parametrize("field", ["dtype", "host_cpu"])  # of both keys, of the host's
 def test_records_of_both_schedules_that_differ_in_more_are_refused(
     sgl, tmp_path, field  # noqa: F811
