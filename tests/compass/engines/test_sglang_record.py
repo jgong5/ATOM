@@ -103,7 +103,7 @@ def serve(monkeypatch, tmp_path):
     0.25 of it before the replay, 0.1 of it blocked, and 0.25 in it, after 1 of the
     metadata, the copy's 1, and what follows the read 3. An event of the recorder's
     takes 0.2, and on a busy device `event_ms`. SGLang's own work on it ahead of a
-    decode's start takes `between`, by whether it replays a graph."""
+    step's start takes `between`, by the step's rows."""
     evicted = tmp_path / "kfd/proc/7/stats_1/evicted_ms"
     evicted.parent.mkdir(parents=True)
     evicted.write_text("0\n")
@@ -131,7 +131,7 @@ def serve(monkeypatch, tmp_path):
     def tick(ms):
         device.now += ms / 1e3
 
-    def run(batches, overlap=True, hold=True, event_ms=0, between=(0, 0), **moved):
+    def run(batches, overlap=True, hold=True, event_ms=0, between=(0,) * 6, **moved):
         device.event_s = event_ms / 1e3
         view = NS(resolved_view=lambda args: resolved(overlap=overlap, **moved))
         monkeypatch.setitem(sys.modules, srt + "arg_groups.overrides", view)
@@ -151,7 +151,7 @@ def serve(monkeypatch, tmp_path):
             device.blocked += 0 if batch.graph else 0.002
 
         def launch_and_copy(scheduler, batch):
-            device.run(between[batch.graph] / 1e3)
+            device.run(between[len(batch.seq_lens_cpu)] / 1e3)
             forward(launch, None, batch)
             tick(1)
             done = None
@@ -237,14 +237,16 @@ def test_a_recorded_serve_reads_back_pass_by_pass(serve, overlap):
 
 def test_a_decodes_device_seconds_hold_the_gap_before_it_less_the_recorders_part(serve):
     eager, graph, prompt = step(*[7] * 5), step(9, 9, 9), step(prompt=6)
-    load = [prompt, graph, graph, *[eager] * 5, prompt, graph, graph, None, graph, None]
-    steps = serve(load, event_ms=0.005, between=(0.05, 0.02))["steps"]
+    late = step(9)  # by a gap that moves the mean of its kind and not the median
+    load = [prompt, graph, graph, *[eager] * 5, prompt, graph, late, None, graph, None]
+    between = (0.05, 0.3, 0, 0.02, 0, 0.05)
+    steps = serve(load, event_ms=0.005, between=between)["steps"]
     # A prompt step has its own events' time alone, as before.
     timed = {0: 20.005, 1: 20.02, 2: 20.02, 4: 20.05, 8: 20.005, 9: 20.02, 10: 20.02}
     assert ms(steps, "device_s") == timed
     # The steps that waited: not 12, on an idle card, nor the two a long kernel held.
-    gaps = dict.fromkeys((3, 5, 6, 7), 0.055) | dict.fromkeys((1, 2, 9, 10), 0.025)
-    assert ms(steps, "gap_s") == gaps
+    gaps = dict.fromkeys((3, 5, 6, 7), 0.055) | dict.fromkeys((1, 2, 9), 0.025)
+    assert ms(steps, "gap_s") == gaps | {10: 0.305}
     # So a queued step's result is `device_s` and the recorder's 0.01 ms after the last's.
     assert 1e3 * (steps[2]["arrived"] - steps[1]["arrived"]) == pytest.approx(20.03)
 

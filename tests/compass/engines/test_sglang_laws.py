@@ -136,8 +136,8 @@ HOST = {
 }
 
 
-def _resolved(overlap=True):
-    graphs = NS(decode=NS(bs=[4], backend="full"), prefill=NS(backend="disabled"))
+def _resolved(overlap=True, graphs="full"):
+    graphs = NS(decode=NS(bs=[4], backend=graphs), prefill=NS(backend="disabled"))
     view = NS(**RESOLVED | {"tp_size": 1}, cuda_graph_config=graphs)
     view.disable_overlap_schedule = not overlap
     return view
@@ -269,10 +269,10 @@ def fitted(sgl, tmp_path):  # noqa: F811
 @pytest.fixture
 def start(sgl, registered, monkeypatch):  # noqa: F811
     """Starts a server on the run file `run`, with the settings `server` and the
-    overlap schedule or not."""
+    overlap schedule or not, its decode graphs by the backend `graphs`."""
 
-    def start(run, server=(), overlap=True):
-        view = NS(resolved_view=lambda args: _resolved(overlap))
+    def start(run, server=(), overlap=True, graphs="full"):
+        view = NS(resolved_view=lambda args: _resolved(overlap, graphs))
         monkeypatch.setitem(sys.modules, "sglang.srt.arg_groups", NS())
         monkeypatch.setitem(sys.modules, "sglang.srt.arg_groups.overrides", view)
         roofline = None if run.get("step_linear") else True
@@ -421,6 +421,13 @@ def test_a_start_the_laws_are_not_of_is_refused_by_name(
         held[last] = json.loads(json.dumps(value))  # as a run file holds it
     with pytest.raises(ValueError, match=match):
         start(run, server)
+
+
+def test_a_server_that_replays_no_graph_takes_a_law_without_their_vector(fitted, start):
+    run = fitted()
+    del run["step_linear"]["decode"]["graph"]
+    run["host"]["key"]["decode_graph_backend"] = "disabled"
+    start(run, ALONE, graphs="disabled")
 
 
 def test_the_normal_schedule_refuses_an_overlap_serves_host_law(fitted, start):
