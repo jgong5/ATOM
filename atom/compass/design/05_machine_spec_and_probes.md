@@ -374,13 +374,13 @@ precision, never a structured-sparsity figure: `fp8_flops` covers OCP FP8 and MX
 `fp4_flops` is OCP MXFP4. On H100, whose datasheet lists no matrix rate in fp32,
 `fp32_flops` is the vector peak. `fp4_flops` and `fp32_flops` are the optional rates. A
 device with no FP4 matrix-core path (gfx942) omits the one, a device for which no
-datasheet or assumed value gives an fp32 rate the other, and a law asked to price such a
-leaf on that spec refuses by name rather than borrowing another precision's rate.
-`intra_node` is the scale-up fabric: it carries TP collectives, the DP group's gather and
-MORI's all-to-all, and `topology` says how it joins its `domain_devices`,
-`fully_connected` (a link per pair) or `switched` (MI455X's UALoE). `inter_node` is the
-scale-out network, a network file's: it carries Mooncake's KV transfer between the prefill
-and the decode node (`01` D6).
+datasheet or assumed value gives an fp32 rate the other, and a law asked to price such
+a leaf on that spec refuses by name rather than borrowing another precision's rate.
+`intra_node` is the
+scale-up fabric: it carries TP collectives, the DP group's gather and MORI's all-to-all,
+and `topology` says how it joins its `domain_devices`, `fully_connected` (a link per pair)
+or `switched` (MI455X's UALoE). `inter_node` is the scale-out network, a network file's:
+it carries Mooncake's KV transfer between the prefill and the decode node (`01` D6).
 
 ### Schema rules
 
