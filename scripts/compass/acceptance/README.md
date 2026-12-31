@@ -368,7 +368,7 @@ the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 a
   ([#6626](https://github.com/jgong5/ATOM/issues/6626)) gave +9.3%, +0.9% and +5.5%, where errors
   offset: TPOT p90's move to +2.4% is accepted.
 - **Past 131,072 tokens the laws are wrong.** No bar holds the one request of 140,000 tokens. Its TTFT is
-  1.1% low, but each decode takes 501 ms and is priced at 19: vLLM leaves its own attention kernel there,
+  1.5% low, but each decode takes 501 ms and is priced at 19: vLLM leaves its own attention kernel there,
   and no recording holds such a step ([#6877](https://github.com/jgong5/ATOM/issues/6877)).
 - **`k` is 16 for decodes and for prompts**, held out 3.0% and 13.1% off at p90 (13.0% and 82.3% at 1).
 - **Recordings:** #6315's is left out. Its one-request decodes take 19.30 ms at the median, those of seeds
