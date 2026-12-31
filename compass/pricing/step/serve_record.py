@@ -425,6 +425,17 @@ def median(*timing) -> dict[object, float]:
     return {k: statistics.median(s) for k, s in timed(*timing).items()}
 
 
+def reader() -> Callable[[int], None]:
+    """What launches a kernel that reads 1 GB and writes 8 bytes, `times` over."""
+    held = torch.ones(1 << 27, device="cuda", dtype=torch.int64)
+
+    def ahead(times):
+        for _ in range(times):
+            held.sum()
+
+    return ahead
+
+
 def products(
     config: Mapping,
     rows: int,
@@ -467,7 +478,7 @@ def time_operators(
     key: Mapping,
     product: Callable,
     step_rows: int,
-    ahead: Callable | None = None,
+    ahead: Callable,
 ) -> None:
     """Time the matrix products of the model of `config` alone on the one GPU
     `args.gpu`, and write them to `args.out` for the start `key` describes but for its
@@ -475,19 +486,14 @@ def time_operators(
     `product` is `products`' `step`, for a step of up to `step_rows` rows. With 0 of
     them none is timed and `product` launches the layer's.
 
-    A step's products run behind the kernel `ahead` launches, a matrix product unless
-    given; the layer's run behind a given one too, and else on an idle card."""
+    Each timed launch runs behind the kernels `ahead` launches."""
     platform, (card,) = measure._platform(args.gpu), node._device(args.gpu)
     measure._quiet(args.gpu, "before the launches")
     card, began = _card(card), time.monotonic()
     with torch.inference_mode():
-        idle = ahead
-        if ahead is None:
-            long = torch.randn(12000, 12000, device="cuda", dtype=torch.bfloat16)
-            ahead = partial(torch.mm, long, long)
         layer = products(config, args.rows, layer=None if step_rows else product)
         calls = {n: partial(layer, n) for n in range(1, args.rows + 1)}
-        by_rows = median(calls, PRODUCT_PASSES, idle)
+        by_rows = median(calls, PRODUCT_PASSES, ahead)
         if step_rows:
             step = products(config, step_rows, product)
             steps = {n: partial(step, n) for n in range(1, step_rows + 1)}

@@ -22,7 +22,6 @@ memory takes longer.
 import argparse
 import json
 import os
-from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
@@ -55,19 +54,6 @@ FREE = {
     "decode_graphs",
     "disable_cuda_graph_padding",
 }
-
-
-def reader(times: int) -> Callable[[], None]:
-    """What launches a kernel that reads 1 GB and writes 8 bytes, `times` over."""
-    import torch
-
-    read = torch.ones(1 << 27, device="cuda", dtype=torch.int64)
-
-    def ahead():
-        for _ in range(times):
-            read.sum()
-
-    return ahead
 
 
 def main(argv=None) -> None:
@@ -112,8 +98,9 @@ def main(argv=None) -> None:
         p.error("name the server's --context-length")
     # `tgemm.mm` takes its tuned kernel at some row counts.
     linear = partial(tgemm.mm, otype=torch.bfloat16)
+    ahead = partial(serve_record.reader(), 8)
     # AITER keeps 4,096 of the shapes it looked up, so a launch looks its products up again
-    serve_record.time_operators(args, config, key, linear, 0, reader(8))
+    serve_record.time_operators(args, config, key, linear, 0, ahead)
 
 
 if __name__ == "__main__":

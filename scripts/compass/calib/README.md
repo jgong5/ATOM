@@ -54,7 +54,7 @@ These artifacts depend on the deployment, each through its key
   offload connectors and RapidServe.
 
 An argument or variable outside these lists moves no key, except on DeepSeek-V4.1: `MONO` is
-keyed only where `mono_plan.refusal` names none, so a setting ATOM's mono refusals read
+keyed only where `mono_plan.refusal` names none or `HI`, so a setting ATOM's mono refusals read
 (`atom/models/deepseek_v41/mono/config.py` `config_refusal` and `atom_refusal`,
 `atom/models/deepseek_v41/mono/hi_gate.py` `refusal`) moves the key wherever it starts or stops
 mono, listed or not. The what-if skill's `reference/coverage.md` section 1 names those settings.

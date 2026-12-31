@@ -29,7 +29,7 @@ what-if 由入口 skill [`compass`](../compass/SKILL_zh.md) 转到这里。不�
 | **calibration**（校准） | 录制加拟合：几个小时 | TP、DP、EP、DP attention、PP、DCP、PCP、TBO、KV dtype、block size、量化、投机方法或 K、扩大的 capture 列表、`--enforce-eager`、`--level`、MoE 后端、EPLB、键控环境变量（含 `AITER_LOG_LEVEL`、`OMP_NUM_THREADS`）、会改动 DeepSeek-V4.1 mono 条目的设置（见下）、换 ATOM 树、换平台或 host CPU |
 | **refused**（拒绝） | 当前 head 上做不了 | mixed prefill-decode、dynamic chunking、SP > 1、decode 侧 PP、MoRI-IO 或 UMBP 传输、`power_of_two` 路由、router 限流器、前向中途发起 Store 加载、异步 Store 续租、保存模型逐请求状态的 Store（Kimi-K3；开了 `draft_window_state` 的 MiniMax-M3）、DSpark 的 confidence schedule（与强制接受长度互斥）；ATOM 自身还按模型拒绝某些设置（DeepSeek-V4.1：PP、PCP、DCP、decode TBO、不开 DP attention 的 DP、level 3 下的 TR_HYBRID 图模式、K 不等于 5 的 DSpark、relaxed MTP、`--spec-decode-kv-cache-dtype`；见 `reference/parallel.md` 的 "Model support"） |
 
-  **DeepSeek-V4.1 的 mono 条目跨越各档。** 只有 ATOM 自己的 mono decode（不是 hi monokernels）生效时，它的键里才有这个条目；所以一个设置只要启用或停掉这条 decode 路径，或者改动条目里的某个字段，就会改变键，不管它在别处是哪一档：EPLB 下冗余专家大于 0 或 `ATOM_EPLB_DECODE_STATS=1`、`ATOM_DSV41_SIDE_STREAMS`、`ATOM_DSV41_MONO_HI`、KV connector（例如单个 server 上的 offload 层）、`ATOM_MONO_POLL_SLEEP_UNITS`、`ATOM_USE_CUSTOM_ALL_GATHER`、`--dspark-config` 的 `draft_kv_dtype`。改动了条目，就是 calibration；在哪些情况下会改动条目，见 `reference/coverage.md` 第 1 节。
+  **DeepSeek-V4.1 的 mono 条目跨越各档。** 只有 ATOM 自己的 mono decode 生效时（单独生效，或与 hi monokernels 并存），它的键里才有这个条目；所以一个设置只要启用或停掉其中任何一条 decode 路径，或者改动条目里的某个字段，就会改变键，不管它在别处是哪一档：EPLB 下冗余专家大于 0 或 `ATOM_EPLB_DECODE_STATS=1`、`ATOM_DSV41_SIDE_STREAMS`、`ATOM_DSV41_MONO_HI`、KV connector（例如单个 server 上的 offload 层）、`ATOM_MONO_POLL_SLEEP_UNITS`、`ATOM_USE_CUSTOM_ALL_GATHER`、`--dspark-config` 的 `draft_kv_dtype`。改动了条目，就是 calibration；在哪些情况下会改动条目，见 `reference/coverage.md` 第 1 节。
 
   在 step roofline 后端下：凡是 calibration 档的改动都降为 readings 档；host 侧的改动完全不计价。
 

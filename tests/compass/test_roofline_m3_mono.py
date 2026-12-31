@@ -182,9 +182,13 @@ def test_the_final_norm_reduces_no_rows_the_last_layers_kernel_reduced(name):
         [m for m in w if m.name.endswith("model.norm")] for w in walks
     )
     alone = dataclasses.replace(norm, ranks=1, fused=False)
-    for rows, runs in (12, alone), (13, norm):
+    for rows, runs, opened in (12, alone, 1.458), (13, norm, 0):
         step = _step(*[(1, 1024, True)] * rows)
-        assert _seconds([served], step) == _seconds([runs], step)
+        price = _seconds([served], step)
+        # The launch that opens a step Mono serves, a floor.
+        opening = price.pop("roofline.launch", 0)
+        assert opening * 1e6 == pytest.approx(opened, abs=0.001)
+        assert price == _seconds([runs], step)
         assert _seconds([alone], step) != _seconds([norm], step)
 
 
@@ -209,7 +213,7 @@ def test_m31s_last_dense_output_is_summed_and_copied_by_launches_of_their_own(
     name, rows
 ):
     walked, step = _walks(name)[0], _step(*[(1, 1024, True)] * rows)
-    assert not [m for m in _walks("m3")[0] if m.again or m.apart]
+    assert not [m for m in _walks("m3")[0] if m.again]
     (norm,) = [m for m in walked if m.again]
     assert norm.name.endswith("layers.3.input_layernorm")
     summed, copied = norm.apart

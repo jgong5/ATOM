@@ -64,6 +64,8 @@ DEPLOYED["fp8 pool"] = (*DEPLOYED["tp8"], "--kv-cache-dtype=fp8")
 FP8_DRAFT = '--dspark-config={"draft_kv_dtype":"fp8"}'
 DEPLOYED["fp8 draft"] = (*DEPLOYED["fp8 pool"], FP8_DRAFT)
 DEPLOYED["dp8 fp8 pool"] = (*DEPLOYED["dp8 draft"], "--kv-cache-dtype=fp8")
+DEPLOYED["dp8 fp4"] = (*DP, *DEPLOYED["fp4"][2:])
+DEPLOYED["dp4 fp4"] = (4, *DEPLOYED["dp8 fp4"][1:])  # Mono serves its indexer alone
 DEPLOYED["tp2 fp4"] = (2, *DEPLOYED["fp8 pool"][1:], *DEPLOYED["fp4"][2:])
 DEPLOYED["sampled"] = (8, "gfx950", *DSPARK)  # its block draws from its q
 DEPLOYED["fp4 sampled"] = (*DEPLOYED["fp4"], *DSPARK)  # hi serves it unsampled
@@ -148,7 +150,7 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
     step, walked = _decode(rows, group), _walks(name)[0]
     ran, price = collections.defaultdict(list), collections.Counter()
     for m in walked:
-        if not m.draft and (kernel := _at(m, rows)):
+        if not m.draft and (kernel := _at(m, rows)) not in (None, m.kind):
             m = dataclasses.replace(m, dims=m.mono_dims or m.dims, quantized=())
             ran[kernel].append(m)
     for kernel, held in ran.items():
@@ -160,6 +162,14 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
 
 
 WIDE = 5120  # the hidden size
+PEER = dataclasses.replace(_decode(13, 104), group_prefills=True)
+
+
+def _opens(m, *kinds) -> tuple:
+    """What ATOM launches beside `m`'s kernel, of the draft or of `kinds`."""
+    return m.apart if m.draft else tuple(a for a in m.apart if a.kind in kinds)
+
+
 COLUMNS, TAPS = {(WIDE, 8): 1}, {(3 * WIDE, 1): 1}
 ROWS = {(4 * WIDE, 8): 1, (WIDE // 2, 1): 1, (WIDE, 1): 4}
 
@@ -189,7 +199,9 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
     once and copied out one by one, or the hidden state's columns of a sharded one,
     whose taps may take a launch more."""
     walked, step = _walks(name)[0], _decode(rows, 8 * rows if name == "dp8" else None)
-    without = [m if m.draft else dataclasses.replace(m, apart=()) for m in walked]
+    without = [
+        dataclasses.replace(m, apart=_opens(m, "launch", "embedding")) for m in walked
+    ]
     ran, bare = (
         collections.Counter(dict(_held(StepRooflineBackend(_machine(), w), step, rows)))
         for w in (walked, without)
@@ -202,8 +214,49 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
     assert us is None or more * 1e6 == pytest.approx(us, abs=0.001)
 
 
+@pytest.mark.parametrize(
+    "name,step,us",
+    [
+        ("tp8", _decode(8), 2.915),
+        ("tp8", _decode(49), 0),
+        ("tp2", _decode(13), 2.915),
+        ("fp4", _decode(24), 3.030),
+        ("dp8", _decode(12, 96), 2.915),
+        ("dp8", _decode(13, 104), 0),
+        ("tp8", _step((512, 1024, False)), 0),
+        ("tp8", _step((1, 1024, True), (3, 1024, True)), 2.915),
+        # The indexer alone: 9,760, 16,352, 9,472, 8,608 and 8,224 bytes.
+        ("fp4", _decode(49), 1.572),
+        ("fp4", _decode(255), 1.573),
+        ("fp4", _decode(256), 0),  # a plan holds 255 requests' pieces
+        ("fp4", _step((512, 1024, False)), 0),
+        ("hi off", _step(*[(6, 1024, True)] * 64), 0),  # a lower bound
+        ("hi off", _step(*[(6, 1024, True)] * 9, (5, 1024, True)), 1.572),
+        ("hi", _decode(49), 0),
+        ("tp2 fp4", _decode(40), 1.572),
+        ("dp8 fp4", _decode(13, 104), 1.572),
+        ("dp8 fp4", PEER, 0),
+        ("dp8 fp4", _decode(193, 8 * 193), 0),
+        ("dp4 fp4", _decode(1, 4), 1.572),
+    ],
+)
+def test_a_decode_opens_in_the_launches_atom_writes_its_state_in(name, step, us):
+    """One that every kernel of a layer waits at, a floor, and one that writes the step's
+    metadata, for those kernels or for the indexer alone: 12 bytes read and 20 written a
+    row, and for each compression ratio whose full layers score an fp4 index, 4,096 bytes
+    of tasks."""
+    walked = _walks(name)[0]
+    without = [
+        dataclasses.replace(m, apart=_opens(m, "embedding", "norm", "hc_mix"))
+        for m in walked
+    ]
+    more = sum(_seconds(walked, step).values()) - sum(_seconds(without, step).values())
+    assert more * 1e6 == pytest.approx(us, abs=0.001)
+
+
 LAST, TAP, BLOCK = "layers.39.streams", ".tap", "drafter.streams"
 STATE = "drafter.state"
+WINDOWS, LISTS, SOURCES = "drafter.windows", "drafter.lists", "drafter.src_lists"
 PROMPT = _step((512, 1024, False))
 CHUNK = dataclasses.replace(PROMPT, produces_output=False)  # of a longer prompt
 PASS = dataclasses.replace(_decode(1, 8), draft_group_bs=1)  # over a DP group
@@ -242,17 +295,39 @@ _dummy = functools.partial(dataclasses.replace, dp_dummy=True)
         ("tp8", BLOCK, _decode(9), 1.982, 1.982),
         ("dp8 draft", BLOCK, PASS, 1.722, 1.722),
         # A block's first state: a request's anchor read, and of each of its five rows
-        # written the four streams and pre-mix, or one stream from the peers' shards.
-        ("tp8", STATE, _decode(1), 1.707, 1.714),
-        ("tp8", STATE, _decode(8), 1.754, 1.879),
+        # written the four streams and pre-mix, or one stream from the peers' shards. Mono
+        # opens a pass in two floors more, 2.915: a clear, and what writes its rows'
+        # positions and key ranges, 140 bytes a request.
+        ("tp8", STATE, _decode(1), 4.622, 1.714),
+        ("tp8", STATE, _decode(8), 4.669, 1.879),
         ("tp8", STATE, _decode(9), 1.904, 1.904),
-        ("tp8", STATE, PROMPT, 1.707, 1.714),
+        ("tp8", STATE, PROMPT, 4.622, 1.714),
         ("tp8", STATE, CHUNK, 0, 0),
-        ("dp8 draft", STATE, PASS, 1.714, 1.714),
+        ("fp8 pool", STATE, _decode(8), 4.669, 1.879),
+        ("dp8 draft", STATE, PASS, 4.629, 1.714),
         ("dp8 draft", STATE, IDLE, 0, 0),
+        # The three windows of 133 slots a bf16 draft decodes, 528 bytes a slot read and
+        # 1,024 written. Mono's kernels read the pool, and so can an attention in the
+        # pool's own format: no launch.
+        ("fp8 pool", WINDOWS, _decode(8), 0, 2.223),
+        ("fp8 pool", WINDOWS, _decode(9), 2.314, 2.314),
+        ("fp8 pool", WINDOWS, PROMPT, 0, 1.768),
+        ("fp8 pool", WINDOWS, CHUNK, 0, 0),
+        ("tp8", WINDOWS, _decode(9), 0, 0),
+        ("fp8 draft", WINDOWS, _decode(8), 0, 0),
+        ("dp8 fp8 pool", WINDOWS, PASS, 0, 1.768),
+        ("dp8 fp8 pool", WINDOWS, IDLE, 0, 0),
+        # The positions of its rows and 138 indices each, 2,808 bytes a request with its
+        # anchor, but at TP1 in the first state's launch; and an fp8 draft's own lists.
+        ("tp8", LISTS, _decode(8), 0, 1.608),
+        ("tp8", LISTS, _decode(48), 1.713, 1.713),
+        ("fp8 draft", LISTS, _decode(48), 1.458, 1.458),
+        ("dp8 draft", LISTS, PASS, 0, 0),
+        ("tp8", SOURCES, _decode(48), 0, 0),
+        ("fp8 draft", SOURCES, _decode(8), 1.458, 1.458),
     ],
 )
-def test_the_streams_are_reduced_once_by_a_kernel_or_a_launch(
+def test_a_launch_beside_the_layers_is_charged_once_where_atom_launches_it(
     name, part, step, us, off
 ):
     for walked, price in zip(_walks(name), (us, off)):
@@ -315,8 +390,12 @@ def test_a_step_mono_does_not_serve_prices_its_modules_alone():
     prefill, decode = (512, 1024, False), (1, 1024, True)
     uneven = _step(decode, (3, 1024, True))
     peer = dataclasses.replace(_decode(1), group_prefills=True)
-    for step in _decode(49), _step(prefill), _step(prefill, decode), peer:
+    for step in _decode(256), _step(prefill), _step(prefill, decode), peer:
         assert _seconds(served, step) == _seconds(off, step)
+    # But for the launch its indexer opens in.
+    own, bare = _seconds(served, _decode(49)), _seconds(off, _decode(49))
+    more = own.pop("roofline.launch") - bare.pop("roofline.launch")
+    assert more * 1e6 == pytest.approx(1.572, abs=0.001) and own == bare
     cost = StepRooflineBackend(_machine(), served)  # one backend, both steps
     alone, fused = (cost.price(s).terms for s in (peer, _decode(1)))
     assert not any(".mono_" in t.name for t in alone)
@@ -360,8 +439,10 @@ def test_atoms_draft_plan_places_a_drafts_modules(name, requests, k1, k2, head):
     seams, stages = collections.Counter(), collections.defaultdict(set)
     for m in _drafts(name):
         part, kernel = m.name.removeprefix("drafter."), head
-        if part == "state":  # a launch of its own, from the peers' shards
-            kernel = "hc_mix" if k1 and name[:2] != "dp" else None
+        if part == "state":  # a launch of its own, which two more open the pass with
+            kernel = k1 and "hc_mix"
+        elif part in ("windows", "lists", "src_lists"):
+            kernel = k1 and f"{k1}.mtp.0"
         elif part not in HEAD:
             _, stage, part = f"{part}.".split(".", 2)
             part = f"seam {seams[stage]}" if m.kind == "mhc" else part.rstrip(".")
@@ -394,7 +475,7 @@ def test_a_served_draft_pass_prices_each_kernel_as_one_launch(name, requests):
     step = dataclasses.replace(step, draft_group_bs=requests if dp > 1 else None)
     own = {k: s for k, s in _seconds(_walks(name)[0], step).items() if "draft r" in k}
     assert {k: s for k, s in own.items() if ".mono_" in k} == pytest.approx(dict(price))
-    apart = {"draft roofline.hc_mix"}  # its first state alone
+    apart = {"draft roofline.hc_mix", "draft roofline.launch"}  # what precedes them
     assert dp > 1 or own.keys() - price.keys() == apart
 
 
@@ -545,6 +626,7 @@ def test_the_hi_path_launches_a_verify_once_a_layer_and_a_draft_once_a_stage():
             "mono_engram": 1,
             "mono_layer": 40,
             "mono_head": 1,
+            "launch": 2,  # what opens the verify, and what accepts its drafts
         }
     names = {_at(m, 5 * 8) for m in walked if m.draft > 0}  # None: its first state
     assert names == {None, "mono_head", *(f"mono_layer.mtp.{n}" for n in range(3))}
@@ -553,8 +635,8 @@ def test_the_hi_path_launches_a_verify_once_a_layer_and_a_draft_once_a_stage():
 @pytest.mark.parametrize("tp", [8, 2])
 def test_a_hi_launch_moves_what_its_rank_reads_and_writes(tp):
     """Every weight, KV entry and row once: both Engrams' in one launch, and the head
-    no logits. Past 65,536 tokens the ranks share a request's index keys, but where the
-    pool of candidates is capped. The draft's streams are whole."""
+    no logits. Past 32,768 keys the ranks share a request's, but where the pool of
+    candidates is capped. The draft's streams are whole."""
     walked, hidden, rows = _walks("hi" if tp == 8 else "hi tp2")[0], 5120, 6
     heads, inter, step = 4096 * 8 // tp, 2304 // tp, _step((rows, 1024, True))
     entry, pool, pad = 1024, 512 * 1024, {8: 3, 2: 4}[tp]
@@ -569,9 +651,10 @@ def test_a_hi_launch_moves_what_its_rank_reads_and_writes(tp):
     moves(walked, "mono_layer.3", step, layer + pool)
     moves(walked, "mono_layer.2", step, layer + pooled + (512 + 3) * 64)
     moves(walked, "mono_layer.24", step, layer + scorer + 1024 * 64)
-    for context, ranks in (65536, 1), (65538, tp):
-        long, keys = _step((rows, context, True)), context * 64
-        moves(walked, "mono_layer.2", long, layer + pooled + keys / 2 / ranks + 3 * 64)
+    for context, ranks in (65537, 1), (65538, tp):
+        long, keys = _step((rows, context, True)), context // 2 * 64
+        moves(walked, "mono_layer.2", long, layer + pooled + keys / ranks + 3 * 64)
+        moves(walked, "mono_layer.24", long, layer + scorer + 16384 * 64)
     vocab, ids = 129280 // tp, 6144
     moves(walked, "mono_engram", step, (2 * 25600 // tp + rows * 3 * 2) * ids)
     drafts = [m for m in walked if m.draft > 0]  # whose head has the target's name
@@ -586,20 +669,105 @@ def test_a_hi_launch_moves_what_its_rank_reads_and_writes(tp):
     moves(drafts, "mono_head", step, 2 * (vocab + 5) * (hidden + 256))
 
 
-def test_only_a_verify_the_hi_path_serves_moves():
+def _apart(prices: dict) -> tuple[dict, dict]:
+    """`prices` but the draft's passes, and those."""
+    drafts = {k: s for k, s in prices.items() if "draft r" in k}
+    return {k: s for k, s in prices.items() if k not in drafts}, drafts
+
+
+def test_a_decode_the_hi_path_leaves_runs_in_ordinary_mono():
+    """Where Mono's plan serves it, by its rows; the draft's pass, for as many requests,
+    is the hi path's after either."""
     (served, off, unread), ordinary = _walks("hi"), _walks("hi off")[0]
     assert off == [dataclasses.replace(m, **NATIVE) for m in served]
-    query = (6, 1024, True)
-    other = [_step((5, 1024, True)), _decode(1), _decode(6), _step(*[query] * 9)]
-    other += [_step((512, 1024, False)), _step(query, (5, 1024, True))]
-    for step in other:
-        now, was = _seconds(served, step), _seconds(off, step)
-        assert {k: s for k, s in now.items() if "draft r" not in k} == {
-            k: s for k, s in was.items() if "draft r" not in k
-        }
-    one = _step(query)
-    assert _seconds(unread, one) == _seconds(off, one)
-    for walked, us in (served, [821.935, 64.991]), (ordinary, [830.268, 63.273]):
-        cost = StepRooflineBackend(_machine(), walked).price(one)
+    assert all(m.mono for m in served if m.other)
+    query, five = (6, 1024, True), (5, 1024, True)
+    ragged = _step(five, (4, 1024, True))
+    prefill = _step((512, 1024, False))
+    for step in _step(five), _decode(1), _decode(6), _decode(48), ragged:
+        target, drafts = _apart(_seconds(served, step))
+        assert target == _apart(_seconds(ordinary, step))[0]
+        verify = _step(*[query] * len(step.requests))
+        assert drafts == _apart(_seconds(served, verify))[1]
+    for step in _step(*[query] * 9), _decode(49), prefill:
+        assert _apart(_seconds(served, step))[0] == _apart(_seconds(off, step))[0]
+    for step, said in (_step(query), True), (_decode(1), True), (_decode(49), False):
+        assert _seconds(unread, step) == _seconds(off, step)
+        terms = StepRooflineBackend(_machine(), unread).price(step).terms
+        assert said == any("do not import" in t.provenance.detail for t in terms)
+    kinds = collections.Counter()
+    for m, count in _held(StepRooflineBackend(_machine(), served), _decode(1), 1):
+        kinds[m.kind] += count
+    # Four runs of layers 3-7, 9-13, 15-19 and 21-23, three of 25-27, 29-31 and 33-35,
+    # and thirteen layers alone: those that select or tap, and 0 and 1.
+    assert (kinds["mono_layer"], kinds["mono_engram"]) == (20, 2)
+    # Ordinary Mono opens a target step in a floor and its metadata launch, 1.572 us for
+    # 4,096 bytes of each of its two ratios, and a draft pass in two floors. The hi path
+    # opens a verify and accepts its drafts in a floor each.
+    for walked, step, us in (
+        (served, _step(query), [821.935 + 2 * 1.4575, 64.991]),
+        (ordinary, _step(query), [830.268 + 3.030, 63.273 + 2 * 1.4575]),
+        (served, _decode(1), [402.738 + 3.030, 64.991]),
+        (served, _step(five), [747.663 + 3.030, 64.991]),
+    ):
+        cost = StepRooflineBackend(_machine(), walked).price(step)
         both = [sum(t.seconds for t in part) for part in (cost.terms, cost.draft_terms)]
         assert [s * 1e6 for s in both] == pytest.approx(us, abs=0.001)
+
+
+def test_a_hi_deployment_leaves_ordinary_mono_the_widths_of_the_standalone_indexer():
+    for name, mono in ("hi tp2", True), ("tp2 fp4", False):
+        own = _apart(_seconds(_walks(name)[0], _decode(40)))[0]
+        assert any("roofline.mono_k" in k for k in own) == mono
+
+
+def test_ordinary_mono_splits_a_long_requests_index_keys_over_the_ranks():
+    """At the layers that compress two tokens into an entry, where a share's tree has a
+    level less or the step 16 rows. A token-parallel step's ranks split its rows."""
+    walked, every = _walks("hi off")[0], {32769, 65536, 65537, 131072, 131073}
+    held = [m for m in walked if m.kind == "sparse_attention" and m.mono_dims[8:]]
+    assert [m.layer for m in held] == [2, 8, 14]
+    d, levels = held[0].mono_dims, {32769, 65536, 131073}
+    for rows, split in (1, levels), (15, levels), (16, every), (47, every), (48, set()):
+        for keys in {32768} | every:
+            step, own = _step((rows, 2 * keys, True)), []
+            for dims in d[:8], d:
+                m = dataclasses.replace(held[0], dims=dims)
+                own.append(_work(m, step, rows, rows).bytes)
+            assert own[0] - own[1] == (keys * 64 * 7 / 8 if keys in split else 0)
+    cost = StepRooflineBackend(_machine(), walked).price(_step((6, 100000, True)))
+    # 836.467 less seven eighths of 50,000 keys of 64 bytes at each of three layers.
+    assert sum(t.seconds for t in cost.terms) * 1e6 == pytest.approx(
+        832.091 + 3.030, abs=0.002
+    )
+
+
+@pytest.mark.parametrize(
+    "rows, query, graph, padded, split, us",
+    [
+        # 16 rows split 100,000 keys, 12 alone do not: at each of three layers a rank
+        # reads 67.2 MB less, 10.609 us of the bandwidth curve between 222.9 and 290.1.
+        (12, 1, 16, True, True, 1416.914 - 3 * 10.609),
+        (3, 4, 4, True, True, 1322.345),
+        # 33 rows split them, but 48 are divided over the ranks instead.
+        (33, 1, 48, True, False, 3063.724),
+        # Mono has no kernel of 64 rows; the real rows are priced in one all the same.
+        (41, 1, 64, False, False, 3473.060),
+    ],
+)
+def test_a_graphs_pad_rows_count_where_its_index_keys_split(
+    rows, query, graph, padded, split, us
+):
+    """As in ATOM's `write_step_meta`, which writes the shares over every row it runs."""
+    walked = _walks("hi off")[0]
+    step = _step(*[(query, 200000, True)] * rows)
+    step = dataclasses.replace(step, graph_rows=graph)
+    held = next(m for m in walked if m.kind == "sparse_attention" and m.mono_dims[8:])
+    d = held.mono_dims
+    whole, own = (
+        _work(dataclasses.replace(held, dims=dims), step, 0, 0).bytes
+        for dims in (d[:8], d)
+    )
+    assert whole - own == split * rows * 100000 * 64 * 7 / 8
+    cost = StepRooflineBackend(_machine(), walked, padded=padded).price(step)
+    assert sum(t.seconds for t in cost.terms) * 1e6 == pytest.approx(us, abs=0.002)

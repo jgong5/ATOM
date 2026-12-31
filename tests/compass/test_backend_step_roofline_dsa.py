@@ -366,6 +366,13 @@ def _glm53(*atom_args: str, env: tuple = ()) -> tuple:
     return _stages(BUILD, {"model": GLM53}, atom_args, env)
 
 
+def _module_of(held):
+    """The module a `BUILD` printed as `held`, those it holds alike."""
+    if isinstance(held, dict):
+        return Module(**{k: _module_of(v) for k, v in held.items()})
+    return tuple(map(_module_of, held)) if isinstance(held, list) else held
+
+
 def _stages(build: str, configs: dict, atom_args, env=()) -> tuple:
     """The models of `configs`, each written to its name under a root, walked
     by `build` at `atom_args`, ``<root>`` in them that root, and the `env`
@@ -394,13 +401,7 @@ def _stages(build: str, configs: dict, atom_args, env=()) -> tuple:
 
     with concurrent.futures.ThreadPoolExecutor(pp) as pool:
         stages = list(pool.map(stage, range(pp)))
-    return tuple(
-        tuple(
-            Module(**{k: tuple(v) if isinstance(v, list) else v for k, v in m.items()})
-            for m in walked
-        )
-        for walked in stages
-    )
+    return tuple(map(_module_of, stages))
 
 
 def _counts(walked):
@@ -649,6 +650,29 @@ def test_kimi_k3_1_at_tp8_dcp8_prices_its_dsa_layer_over_the_group(drafted):
 
 
 PROMPT = RequestShape(128, 128, False)
+
+
+def test_a_decode_whose_indexers_run_in_the_shared_kernel_opens_in_a_floor():
+    # Unquantized, as that kernel reads its operands.
+    served, off = (
+        StepRooflineBackend(_machine(), _glm53("-tp", "4", *MTP3, env=env)[0])
+        for env in ((), (("ATOM_MONO_ENABLE", "0"),))
+    )
+    decode, verify = RequestShape(1, 1024, True), RequestShape(4, 1024, True)
+    uneven, floor = RequestShape(3, 1024, True), _machine().value(
+        "device.kernel_floor_s"
+    )
+    for rows, launches in (
+        ((decode,), 1),
+        ((verify,) * 16, 1),
+        ((verify,) * 17, 0),
+        ((verify, uneven), 0),
+        ((PROMPT,), 0),
+        ((PROMPT, decode), 0),
+    ):
+        step = BatchView(rows, produces_output=True)
+        own, bare = (sum(t.seconds for t in b.price(step).terms) for b in (served, off))
+        assert own - bare == pytest.approx(launches * floor, abs=1e-12)
 
 
 def _dcp_drafted(drafter: str, *args, env=()):
