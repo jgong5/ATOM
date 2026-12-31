@@ -114,18 +114,22 @@ def mixes(rng: random.Random) -> list[list[tuple[int, int]]]:
 
 
 def drive(url: str, model: str, seed: str, log: str, layout: str, rank="") -> None:
+    from sglang_laws import worded
+
     headers = {"Content-Type": "application/json"}
     if rank:
         headers["X-data-parallel-rank"] = rank
     answers = ANSWER if layout == "tp1" else SHORT
+    said = worded(model) if layout == "pd" else None
 
     def send(prompts: list, tokens: int) -> list[list[int]]:
-        if layout == "pd" and len(prompts) > 1:  # atomesh takes one prompt a request
+        if said and len(prompts) > 1:  # atomesh takes one prompt a request
             with ThreadPoolExecutor(len(prompts)) as each:
                 sent = [each.submit(send, [prompt], tokens) for prompt in prompts]
                 return [ids for one in sent for ids in one.result()]
         # Drawn as the model's generation_config.json says, as a chat request's are.
-        body = {"model": model, "prompt": prompts, "max_tokens": tokens}
+        prompt = said(prompts[0]) if said else prompts
+        body = {"model": model, "prompt": prompt, "max_tokens": tokens}
         body |= {"ignore_eos": True, "return_token_ids": True}
         asked = urllib.request.Request(
             f"{url}/v1/completions", json.dumps(body).encode(), headers

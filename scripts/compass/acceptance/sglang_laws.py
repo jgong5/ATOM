@@ -3,8 +3,9 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """sglang_laws.sh's parts in Python, and mvp_serve.sh's closed loops:
 
-loops ADDRESS MODEL SEED OUT ENGINE: sends the server of ENGINE at ADDRESS the loads of
-    `_asked`, on a simulated run's clock where ATOM_COMPASS_RUN names one
+loops ADDRESS MODEL SEED OUT ENGINE [pd]: sends the server of ENGINE, or with pd its pair
+    behind atomesh, at ADDRESS the loads of `_asked`, on a simulated run's clock where
+    ATOM_COMPASS_RUN names one
 drive ADDRESS MODEL SEED LOG: sends the server at ADDRESS the recording's load
 ones LAWS RECORD...: the step law's errors on the prompt steps of the RECORDs whose
     requests all have one new token, apart from the others'
@@ -28,7 +29,7 @@ import threading
 import time
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from itertools import accumulate
@@ -66,7 +67,19 @@ REST, DECODED, DECODES = (500, 1000) * 4, (5, 10, 20, 40), 200
 GRADED = "ttft p90 ms", "tpot p90 ms", "requests/s", "output tokens/s"
 
 
-def _body(model: str, prompt: list[int], tokens: int) -> bytes:
+def worded(model: str) -> Callable[[list[int]], str]:
+    """The text of as many of `model`'s tokens as a prompt has, a word for each: atomesh,
+    before a pair, takes no token ids."""
+    from transformers import AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(model)
+    words = [tok.decode([n]) for n in range(1000, 100000)]
+    words = [w for w in words if re.fullmatch(" [a-z]+", w)]
+    words = [w for w, ids in zip(words, tok(words)["input_ids"]) if len(ids) == 1]
+    return lambda prompt: "".join(words[n % len(words)] for n in prompt)
+
+
+def _body(model: str, prompt: list[int] | str, tokens: int) -> bytes:
     asked = {"model": model, "prompt": prompt, "max_tokens": tokens, "stream": True}
     # As the model's generation_config.json says, which a chat request takes.
     asked |= {"temperature": 0.6, "top_k": 20, "top_p": 0.95, "ignore_eos": True}
@@ -104,9 +117,10 @@ def _asked(engine: str, seed: str) -> Iterator[tuple]:
         yield "1 past", False, [[(draw(rng, PAST), 64)]]
 
 
-def loops(address: str, model: str, seed: str, out: str, engine: str) -> None:
+def loops(address: str, model: str, seed: str, out: str, engine: str, pd="") -> None:
     run, began = os.environ.get("ATOM_COMPASS_RUN"), time.time() - time.perf_counter()
     events: queue.SimpleQueue = queue.SimpleQueue()
+    text = worded(model) if pd else list
     if run:
         from compass import engines
         from compass.core import clock_transport, runfile
@@ -148,7 +162,7 @@ def loops(address: str, model: str, seed: str, out: str, engine: str) -> None:
             events.put(error)
 
     def send(stream: int, prompt: list[int], tokens: int) -> dict:
-        body, headers = _body(model, prompt, tokens), {}
+        body, headers = _body(model, text(prompt), tokens), {}
         told = {"inputs": len(prompt), "outputs": tokens, "from": now()}
         if run:
             headers["tracestate"] = tracestate_with(None, *clock.stamp_send(asked.name))

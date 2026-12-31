@@ -71,9 +71,10 @@ mvp_aiperf() {
 }
 
 # mvp_loops MODEL PORT SEED OUT: the closed loops of sglang_laws.py that follow the
-# conversation of the caller's engine under LAWS: one client run, on the clock of the run
-# ATOM_COMPASS_RUN names, if any. OUT gets a line a request, or OUT.apart.
-mvp_loops() { python3 "$(dirname "${BASH_SOURCE[0]}")/sglang_laws.py" loops "127.0.0.1:$2" "$1" "$3" "$4" "$engine"; }
+# conversation of the caller's engine, and of its two servers for a pair, under LAWS: one
+# client run, on the clock of the run ATOM_COMPASS_RUN names, if any. OUT gets a line a
+# request, or OUT.apart.
+mvp_loops() { python3 "$(dirname "${BASH_SOURCE[0]}")/sglang_laws.py" loops "127.0.0.1:$2" "$1" "$3" "$4" "$engine" ${servers[1]:+pd}; }
 
 # mvp_small_copy ENGINE GPU: builds on HIP's GPU the kernels SGLang copies inputs by.
 # SGLang copies a prefill's inputs by a Triton kernel built for each kind of token
