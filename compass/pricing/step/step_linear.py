@@ -11,11 +11,11 @@ reads:
     decode, rung r: [1, Sum N_KV, r.max N_KV - Sum N_KV]
 
 An engine that batches prefill and decode rows in one, as vLLM and SGLang do, has
-a law of the mixed form, whose vectors are over `ENGINE_COLUMNS`, as `engine_counts`
+a law of the mixed form, whose vectors are over `engine_columns`, as `engine_counts`
 counts them:
 
     `prefill`:       [1, Sum N_Q, n, slot(N_Q^2), slot(N_Q.cached), slot(cached),
-                     max cached, products]
+                     max cached, products], the max for `BY_TOKENS` alone, vLLM's order
     `PREFILL_ONES`:  the same, its one-token rows weighing 0 in the slots and the max,
                      and `ones_context`, their Sum cached, before the products
     decode, `EAGER`: [1, n, Sum N_KV, n.max N_KV - Sum N_KV, slot(N_KV), products]
@@ -413,8 +413,8 @@ KDA = ("kda_seqs", "kda_saves", "kda_forks", "kda_moves", "kda_pad_blocks")
 #: `chunk_kimi_delta_attn` takes at Kimi-K3's K = V = 128 with a safe gate; its
 #: default pipeline runs 64.
 KDA_CHUNK = 32
-#: The mixed form's features by vector (`engine_key`). `GIVEN` are seconds the law's
-#: `Operators` give, each at a coefficient of 1.
+#: The mixed form's features by vector (`engine_key`), less what `engine_columns` leaves
+#: out. `GIVEN` are seconds the law's `Operators` give, each at a coefficient of 1.
 GIVEN = ("products",)
 PREFILL_ONES = "prefill_ones"
 _PROMPT = ("step", "tokens", "rows", "query_square", "query_cached", "history")
@@ -426,6 +426,15 @@ ENGINE_COLUMNS = {
 }
 #: The orders a mixed-form prompt vector takes a step's rows in.
 SCHEDULED, BY_TOKENS = "scheduled", "query_tokens"
+
+
+def engine_columns(key: str, order: str | None) -> tuple[str, ...]:
+    """The features of the mixed form's vector `key` whose rows are in `order`; none for
+    a key it has no vector of. A prompt in the order `SCHEDULED` has no `longest_cached`."""
+    columns = ENGINE_COLUMNS.get(key, ())
+    return tuple(f for f in columns if order != SCHEDULED or f != "longest_cached")
+
+
 #: The prefill vector's optional features, in the order they follow `PREFILL`.
 PREFILL_EXTRA = (
     "history",
@@ -731,7 +740,8 @@ def _prefill_vector(name: str, spec: Mapping) -> _Vector:
     so a vector that holds one and states none is refused."""
     extra = tuple(f for f in PREFILL_EXTRA if f in spec["coefficients"])
     mixed = "products" in spec["coefficients"]
-    vector = _Vector(name, ENGINE_COLUMNS[name] if mixed else PREFILL + extra, spec)
+    features = engine_columns(name, spec.get("order")) if mixed else PREFILL + extra
+    vector = _Vector(name, features, spec)
     if EAGER_KEY in spec:
         if not vector.buckets:
             raise ValueError(
@@ -1133,8 +1143,9 @@ def engine_counts(
         slot([q * q for q in weighs], k),
         slot([q * c for q, c in zip(weighs, cached)], k),
         slot(history, k),
-        max(history),
     )
+    if order == BY_TOKENS:
+        counts += (max(history),)
     if key == PREFILL_ONES:
         counts += (sum(c for q, c in zip(weighs, cached) if not q),)
     tokens = sum_tokens(rows)
@@ -1163,7 +1174,7 @@ def _propose_features(spec: Mapping) -> tuple[str, ...]:
 
 
 def _is_mixed(law: Mapping) -> bool:
-    """Whether `law` is of the mixed form, whose vectors are each over `ENGINE_COLUMNS`;
+    """Whether `law` is of the mixed form, whose vectors are each over `engine_columns`;
     a ValueError refuses one that is over others, a vector fitted before those among them."""
     prompts = {k: law[k] for k in ("prefill", PREFILL_ONES) if k in law}
     vectors = prompts | law["decode"]
@@ -1171,7 +1182,7 @@ def _is_mixed(law: Mapping) -> bool:
     if not named & {"rows", "attention", "products"}:
         return False
     for key, spec in vectors.items():
-        stated, columns = spec["coefficients"], ENGINE_COLUMNS.get(key, ())
+        stated, columns = spec["coefficients"], engine_columns(key, spec.get("order"))
         if set(stated) != set(columns):
             raise ValueError(
                 f"the law's {key} vector is over {', '.join(stated)}, and an engine's law "

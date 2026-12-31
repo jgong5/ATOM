@@ -20,6 +20,7 @@ from compass.pricing.step.step_linear import (
     SCHEDULED,
     SOURCE,
     Operators,
+    engine_columns,
     engine_counts,
 )
 from compass.pricing.step.step_linear_fit import fit
@@ -31,9 +32,9 @@ OPERATORS = {
 ROWS = [50_000, 1500, 1500, 1500, 1500]
 FORM = {"form": "mixed", "operators": OPERATORS, "order": SCHEDULED}
 #: Seconds per unit of each feature.
-PREFILL = (9e-3, 4e-6, 2e-4, 4e-9, 5e-9, 6e-7, 7e-7, 1)
+PREFILL = (9e-3, 4e-6, 2e-4, 4e-9, 5e-9, 6e-7, 1)
 DECODE = (1e-3, 5e-6, 5e-8, 3e-8, 6e-8, 1)
-PREFILL = dict(zip(ENGINE_COLUMNS["prefill"], PREFILL))
+PREFILL = dict(zip(engine_columns("prefill", SCHEDULED), PREFILL))
 DECODE = dict(zip(ENGINE_COLUMNS["eager"], DECODE))
 
 
@@ -110,6 +111,15 @@ def test_sglangs_prompts_take_plain_sums_where_the_rule_would_pick_4(law):
     assert stated["slots"]["prefill"]["why"] == STATED["slots"]["prefill"]["why"]
     assert stated["slots"]["decode"] == law["slots"]["decode"]
     assert stated["decode"] == law["decode"]
+
+
+def test_sglangs_law_has_no_column_for_the_longest_cached_context():
+    stated = fit(_run(1) + _run(2), STATED | {"operators": OPERATORS})[0]
+    even, uneven = _prompt(*[(300, 500)] * 2), _prompt((300, 900), (300, 100))
+    assert _price(stated, even)[0] == pytest.approx(_price(stated, uneven)[0])
+    stated["prefill"]["coefficients"]["longest_cached"] = 0.0
+    with pytest.raises(ValueError, match="prefill vector is over .*longest_cached, and"):
+        StepLinearLaw(stated)
 
 
 def test_the_check_of_a_serves_elapsed_times_prices_its_longest_contexts(law):

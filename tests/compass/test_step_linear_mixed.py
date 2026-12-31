@@ -104,7 +104,7 @@ INSIDE = {
 
 
 #: (N_Q, N_KV) as scheduled; less N_Q, their cached tokens are 8, 4, 4, 0, 3 and 5: the
-#: longest is 8, or 5 where the one-token rows weigh nothing.
+#: longest is 5 where the one-token rows weigh nothing.
 UNEVEN = [(1, 9), (1, 5), (6, 10), (2, 2), (4, 7), (3, 8)]
 LASTS = [(1, 9, False), (1, 5, False), *UNEVEN[2:]]
 
@@ -113,7 +113,7 @@ LASTS = [(1, 9, False), (1, 5, False), *UNEVEN[2:]]
     "order, rows, graph, k, key, counts",
     [
         # Every second row's sum, twice the larger: 1 + 36 + 16 over 1 + 4 + 9.
-        (SCHEDULED, UNEVEN, None, 4, "prefill", (17, 6, 106, 88, 30, 8, 34)),
+        (SCHEDULED, UNEVEN, None, 4, "prefill", (17, 6, 106, 88, 30, 34)),
         # By N_Q: 1, 1, 2, 3, 4, 6, the ones weighing nothing: 9 + 36 over 4 + 16.
         (BY_TOKENS, UNEVEN, None, 4, "prefill_ones", (17, 6, 90, 78, 18, 5, 12, 34)),
         # The same with two prompts' last tokens for the decode rows.
@@ -349,6 +349,16 @@ def _old_prompts(law):
     )
 
 
+def _no_longest_context(law):
+    law["prefill"]["coefficients"].pop("longest_cached")
+
+
+def _two_orders(law):
+    _no_longest_context(law)
+    law["prefill"].update(order=SCHEDULED)
+    law["prefill"]["hull"]["facets"] = [[1] * 5 + [-1e9]]
+
+
 def _old_decode(law):
     law.pop("prefill"), law.pop("prefill_ones")
     names = ("step", "rows", "context", "launched_context")
@@ -365,7 +375,8 @@ def _old_decode(law):
             "eager_wide vector is over .*no such vector: fit the law again",
         ),
         (lambda law: law.pop("operators"), "the law states no operators"),
-        (lambda law: law["prefill"].update(order=SCHEDULED), "rows in two orders"),
+        (_no_longest_context, "has it over .*longest_cached.*: fit the law again"),
+        (_two_orders, "rows in two orders"),
         (lambda law: law["prefill"].pop("order"), "order"),
         (lambda law: law["decode"]["eager"].pop("slot"), "slot"),
     ],

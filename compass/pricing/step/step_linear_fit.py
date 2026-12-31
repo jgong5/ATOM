@@ -249,7 +249,7 @@ an intercept per rung; `cached_seqs`, prefill plus its rows with cached
 context, each a cost whatever its history's length.
 `MIXED_FORM` is a form of its own, `fit`'s and not the command's: `StepLinearLaw`'s
 mixed form, for the steps of an engine that batches prefill and decode rows in one.
-Its vectors are over `ENGINE_COLUMNS`, the products of `fit`'s `operators` option at a
+Its vectors are over `engine_columns`, the products of `fit`'s `operators` option at a
 coefficient of 1, the prompt ones in the row order of its `order` option. `slots`
 gives `slot`'s `k` by kind, `pick_slots` those left out. No step is dropped as an
 outlier, nor so called warm: where nearly every step has one row, those of more are the
@@ -411,6 +411,7 @@ from compass.pricing.step.step_linear import (
     decode_key,
     dummy_view,
     eager_dummy,
+    engine_columns,
     engine_counts,
     engine_key,
     gather_column,
@@ -4104,7 +4105,7 @@ def pick_slots(samples, options) -> dict:
             ]
             errors[k], counts = [], []
             for load, key in dict.fromkeys((load, r[0]) for load, r in rows):
-                names = ENGINE_COLUMNS[key]
+                names = engine_columns(key, cols["order"])
                 on = [[(0, *r)] for o, r in rows if o != load and r[0] == key]
                 if len(on) <= len(names):
                     continue  # as `fit` has it, no vector: nothing prices these
@@ -4332,8 +4333,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         solves += [(k, base) for k in rungs]
     if mixed:
         solves = [
-            (k, list(columns))
-            for k, columns in ENGINE_COLUMNS.items()
+            (k, list(engine_columns(k, cols["order"])))
+            for k in ENGINE_COLUMNS
             if k != PREFILL_ONES or cols["order"] == BY_TOKENS
         ]
     for key, names in solves:
