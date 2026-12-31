@@ -63,7 +63,7 @@ def _form(path: Path, records: Mapping[str, dict], form: dict) -> tuple[dict, di
     return form, told
 
 
-def _one_node(records: Mapping[str, dict], apart: str) -> dict:
+def _one_node(records: Mapping[str, dict], apart: str = "") -> dict:
     """The node of `records`, refused where a law's key but for `apart`, the host, a
     card but for its clock, or what a process may use differs between two. Of several
     serves, a card's `core_mhz` lists each one's."""
