@@ -1508,7 +1508,7 @@ Each wait is one `max`, so it counts once: host time behind a running step delay
 steps that start on an idle card. Here an eager step has it too, up to its first kernel after
 `init_forward_metadata`, since `D` starts there; ATOM's multi labels run from the entry. A law
 without it starts each step at its launch.
-A control that slept 1, 2 and 4 ms before the graph's launch moved the end of a step on an idle
+A control that held the launch 1, 2 and 4 ms before the graph moved the end of a step on an idle
 card by 0.97 to 4.02 ms under either schedule, and of one behind a running step by at most 0.05.
 
 | Case | Priced or refused |

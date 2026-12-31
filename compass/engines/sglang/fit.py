@@ -15,6 +15,11 @@ or not; the host law's kinds are `laws.KINDS`, of which `idle`, a pass that
 launches nothing, has `E` alone, and a step has `W_graph` too where the records time
 its first kernel on an idle card; and `host.json` gets the API server's
 ``http_intake`` term beside its laws, where the records' stamps give one.
+
+RECORDs may be of both schedules, which run the same kernels: the step law is fitted on
+all of them, the host law and ``http_intake`` on those of the first one's schedule. A
+server of `--disable-overlap-schedule` needs its own first and an overlap one behind it,
+since each of its graph's steps starts on an idle card and gives no device seconds.
 """
 
 from compass.engines.sglang import laws
@@ -39,7 +44,8 @@ def _kind(view) -> str:
 
 
 def main(argv=None) -> None:
-    serve_fit.main(argv, __doc__, FORM, "sglang_key", laws.KINDS, _kind, charge)
+    apart = "disable_overlap_schedule"
+    serve_fit.main(argv, __doc__, FORM, "sglang_key", laws.KINDS, _kind, charge, apart)
 
 
 if __name__ == "__main__":

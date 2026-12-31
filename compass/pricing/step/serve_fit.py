@@ -63,10 +63,10 @@ def _form(path: Path, records: Mapping[str, dict], form: dict) -> tuple[dict, di
     return form, told
 
 
-def _one_node(records: Mapping[str, dict]) -> dict:
-    """The node of `records`, refused where a law's key, the host, a card but for
-    its clock, or what a process may use differs between two. Of several serves, a
-    card's `core_mhz` lists each one's."""
+def _one_node(records: Mapping[str, dict], apart: str = "") -> dict:
+    """The node of `records`, refused where a law's key but for `apart`, the host, a
+    card but for its clock, or what a process may use differs between two. Of several
+    serves, a card's `core_mhz` lists each one's."""
     (name, first), *others = records.items()
     for other, record in others:
         told = {
@@ -74,7 +74,7 @@ def _one_node(records: Mapping[str, dict]) -> dict:
         }
         told["nodes"] = (_fixed(first["node"]), _fixed(record["node"]))
         for what, (ours, theirs) in told.items():
-            if moved := differ(ours, theirs):
+            if moved := [f for f in differ(ours, theirs) if f != apart]:
                 raise ValueError(
                     f"{name} and {other}: their {what} differ in {', '.join(moved)}, "
                     "so no one law holds for both"
@@ -205,11 +205,13 @@ def fit_host(
     return fitted, report, errors
 
 
-def elapsed(ranks, law: dict, host: dict, kind_of: Callable, charge: Callable) -> dict:
+def elapsed(
+    ranks, law: dict, host: dict, kind_of: Callable, charge: Callable, alone=False
+) -> dict:
     """Per kind, the (recorded, recurrence's) elapsed seconds of the first free step two
     or three behind each held one, whose recorded launch end and arrival the recurrence
     starts from; None for one it cannot price: no law for it or a step between, or a
-    queue KFD stopped."""
+    queue KFD stopped. Where each step runs `alone`, the next one behind any step."""
     backend, out = StepLinearBackend(StepLinearLaw(law)), {k: [] for k in host}
 
     def seconds(s):
@@ -227,9 +229,10 @@ def elapsed(ranks, law: dict, host: dict, kind_of: Callable, charge: Callable) -
         rank = [(step, s) for step, s in passes if s.view]
         for at, (held, _) in enumerate(rank):
             # Two behind in a record from before the recorder's "after" steps.
-            ahead = enumerate(rank[at + 2 : at + 4], at + 3)
+            first, last = (1, 2) if alone else (2, 4)
+            ahead = enumerate(rank[at + first : at + last], at + first + 1)
             stop = next((n for n, (s, _) in ahead if s["kind"] == "free"), None)
-            if "device_s" not in held or stop is None:
+            if stop is None or not (alone or "device_s" in held):
                 continue
             behind = rank[at + 1 : stop]
             free, sample = behind[-1]
@@ -240,7 +243,9 @@ def elapsed(ranks, law: dict, host: dict, kind_of: Callable, charge: Callable) -
                 continue
             for (step, _), p in zip(behind, priced):
                 launched = launch(step["now"], p["E"], launch_end)
-                start, read_end = max(launched, end), launched + step["read_s"]
+                # `elapsed_s` starts at an eager step's first kernel, before a graph's.
+                late = 0.0 if step.get("graph_rows") else p.get(GRAPH, 0.0)
+                start, read_end = max(launched + late, end), launched + step["read_s"]
                 launch_end, end = charge(
                     read_end, p["W_launch"], p["D"], end, p.get(GRAPH, 0.0)
                 )
@@ -284,10 +289,12 @@ def main(
     kinds: Sequence[str],
     kind_of: Callable,
     charge: Callable,
+    apart: str = "",
 ) -> None:
     """The command `doc` describes, on `argv`: fit laws of the form `form`, the step
     law's key in its field `key`, host laws of `kinds`, each view's `kind_of`, and check
-    both by `charge`."""
+    both by `charge`. Records may differ in `apart`, the host law key's field that says
+    each step runs alone; the host law is then of those that agree with the first."""
     p = argparse.ArgumentParser(
         description=doc, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -304,12 +311,24 @@ def main(
             p.error(f"{record} holds no {', '.join(missing)}: no whole recorded serve")
 
     records = {str(r): read(r) for r in args.records}
-    node = _one_node(records)
+    node = _one_node(records, apart)
     form, timed = _form(args.operators, records, form)
     ranks = [rank for name, r in records.items() for rank in _ranks(name, r)]
     samples = [s for rank in ranks for _, s in rank]
     held = [s for s in samples if s.device_s is not None]
-    free = [s for s in samples if s.host and s.cut is None]
+    modes = {n: r["keys"][Kind.HOST_LAWS.value].get(apart) for n, r in records.items()}
+    alone = modes[str(args.records[0])]
+    own = [name for name, mode in modes.items() if mode == alone]
+    timing = [rank for rank in ranks if rank[0][1].provenance["source"] in own]
+    hosted = [s for rank in timing for _, s in rank if s.host]
+    free = [s for s in hosted if s.cut is None]
+    graphs = [s for s in samples if s.view and s.view.graph_rows]
+    if alone and not any(s.device_s for s in graphs or held):
+        p.error(
+            f"{', '.join(records)}: no graph's step gives its device_s, and under {apart} "
+            "none can, as each starts on an idle card; add an overlap record where one "
+            "starts behind a running step: the same server's without it, named after these"
+        )
     for steps, what in ((held, "held step's device_s"), (free, "free step's E")):
         if not steps:
             p.error(f"{', '.join(records)}: no {what}, so there is no law to fit")
@@ -322,7 +341,7 @@ def main(
     left = left_out(held, law, form)
     law["provenance"] = f"the held steps of {', '.join(records)}; held out: {HELD_OUT}"
     host, law["host_fit"], errors = fit_host(free, kinds, kind_of)
-    for s in (s for s in samples if s.host and s.cut not in (None, MET)):
+    for s in (s for s in hosted if s.cut not in (None, MET)):
         coef = host[kind_of(s.view)].get("W_launch", [np.nan] * 3)
         price = np.dot(coef, fitting._host_x(s))
         left.append(f"{s.cut} | {_told(s, s.host['W_launch'], price)}")
@@ -338,10 +357,10 @@ def main(
     tried = {k: told.keys() - {LOOP, GRAPH} for k, told in law["host_fit"].items()}
     whole = {k: c for k, c in host.items() if c.keys() >= tried[k]}
     entry = {"key": keys[Kind.HOST_LAWS.value], "node": node, "laws": whole}
-    intake, told_intake = fit_intake(args.records)
+    intake, told_intake = fit_intake([Path(name) for name in own])
     if intake:
         entry["http_intake"] = intake
-    checked = elapsed(ranks, law, host, kind_of, charge)
+    checked = elapsed(timing, law, host, kind_of, charge, alone)
     args.out.mkdir(parents=True)
     json_file.write_json(law, args.out / "step_linear.json")
     json_file.write_json(entry, args.out / "host.json")
@@ -349,7 +368,7 @@ def main(
     print(f"node: {json.dumps(node)}")
     print(f"steps: {len(samples)}, {len(held)} held and {len(free)} free with labels")
     print(f"host state: {json.dumps(law['host_state'])}")
-    print(f"free steps left out: {sum(s.cut == MET for s in samples)} {MET}")
+    print(f"free steps left out: {sum(s.cut == MET for s in hosted)} {MET}")
     for name, r in records.items():
         if any(s["burst"] is None for s in r["steps"]):
             print(f"{name} states no host state: none of its steps is left out")
