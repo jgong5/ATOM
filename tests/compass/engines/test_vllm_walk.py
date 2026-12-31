@@ -169,11 +169,15 @@ def test_an_embedding_that_is_the_head_is_priced_as_both(named):
     assert walk.walk(tree) == walk.walk(_qwen3_8b())
 
 
+@pytest.mark.parametrize("head", [HEAD_DIM, HEAD_DIM + 32])
 @pytest.mark.parametrize("offsets, kernels", [(False, 15), (True, 17)])
-def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels):
+def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels, head):
+    # Where the whole head rotates, vLLM joins Q and K each with nothing.
+    kernels -= 2 * (head == HEAD_DIM)
     tree = _qwen3_8b()
     for layer in tree.model.layers:
-        rope = _with(LongRoPE, rotary_dim=HEAD_DIM, use_long_rope=offsets)
+        rope = _with(LongRoPE, rotary_dim=HEAD_DIM, head_size=head)
+        rope.use_long_rope = offsets
         layer.self_attn.rotary_emb = rope
     decode = BatchView((RequestShape(1, 512, decode=True),), produces_output=True)
     before = _terms(StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b())), decode)
@@ -394,9 +398,10 @@ def test_a_longrope_is_a_kernel_for_q_and_one_for_k_unless_of_one_size(graph, kv
 
     plain, moved = priced()
     attn.rotary_emb = _with(LongRoPE, rotary_dim=HEAD_DIM, use_long_rope=False)
+    attn.rotary_emb.head_size = HEAD_DIM
     long, still = priced()
     # The default mode takes two for a plain rope too, which modes 1 and 2 call.
-    more = 14 if graph == "eager" else graph in CALLS and kv_heads != HEADS
+    more = 12 if graph == "eager" else graph in CALLS and kv_heads != HEADS
     floors = more * MACHINE.value("device.kernel_floor_s")
     rope = plain.pop("roofline.rotary") + floors
     assert long.pop("roofline.rotary") == pytest.approx(rope)
