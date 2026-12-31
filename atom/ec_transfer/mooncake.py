@@ -101,6 +101,7 @@ def _open_engine(
             f"Mooncake TransferEngine.initialize() failed (ret={ret}) on ip={ip}, "
             f"protocol={protocol}, ib_device={devices}"
         )
+    mooncake_hca.refuse_rdma_without_hcas(engine, protocol, devices)
     return engine, f"{ip}:{engine.get_rpc_port()}"
 
 

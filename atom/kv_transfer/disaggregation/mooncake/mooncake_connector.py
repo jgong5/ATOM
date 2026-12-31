@@ -1765,6 +1765,9 @@ class MooncakeConnector(KVConnectorBase):
                 f"on ip={self.local_ip}, protocol={self.protocol}, "
                 f"ib_device={ib_device}"
             )
+        mooncake_hca.refuse_rdma_without_hcas(
+            self.transfer_engine, self.protocol, ib_device
+        )
         self.rpc_port = self.transfer_engine.get_rpc_port()
         self.engine_id = f"{self.local_ip}:{self.rpc_port}"
         logger.info(
