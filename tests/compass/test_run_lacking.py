@@ -8,6 +8,7 @@ tokenizer with no tokenizer.json.
 """
 
 import json
+import pathlib
 import re
 import shutil
 from types import SimpleNamespace
@@ -31,12 +32,18 @@ from compass.core import runtime as clock
 from compass.cost import node
 from compass.cost.artifacts import Axis, Kind, keyed_platform
 from compass.cost.records import STEPS
+from compass.cost.shape import RequestShape
+from compass.cost.spec import MachineSpec
 from compass.cost.spec import fit_device as device
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import run as drive_run
-from compass.engines.atom.drive import runfile, serve
+from compass.engines.atom.drive import lacking, runfile, serve
 from compass.engines.atom.kv.lmcache_offload import OffloadShell, tier_config
-from compass.pricing.roofline.step_roofline import UNCLASSIFIED, Module
+from compass.pricing.roofline.step_roofline import (
+    UNCLASSIFIED,
+    Module,
+    StepRooflineBackend,
+)
 
 #: Capture sizes whose rungs `step_linear`'s law has decode vectors for: rung 2,
 #: and the eager rung past it.
@@ -48,8 +55,22 @@ OFFLOAD_ENTRY = {
     "chunk_bytes": 2**20,
     **{term: [0.0, 0.0] for term in ("lookup_s", "store_s", "load_s")},
 }
+#: A platform stating no fp32 rate, one stating it, and the line refusing two
+#: fp32 modules on the first.
+MACHINES = pathlib.Path(__file__).with_name("machines")
+A0, B0 = (json.loads((MACHINES / f"mi455-{x}.json").read_text()) for x in ("a0", "b0"))
+UNRATED = "the step roofline refuses steps it is asked for: " + "; ".join(
+    f"{kind} reads device.compute.fp32_flops, device.compute.derate.fp32, which the "
+    "machine spec does not state"
+    for kind in ("gemm", "lm_head")
+)
 #: A deployment offloading KV through ATOM's ``lmcache_offload``.
 OFFLOADS = {"kv_connector": "lmcache_offload", "kv_role": "offload"}
+
+
+def on_side(role):
+    """ATOM's arguments of the side at `role` (`pd_kv`)."""
+    return ["--kv-transfer-config", json.dumps(pd_kv(role))]
 
 
 def pd_kv(role):
@@ -411,6 +432,57 @@ def test_modules_the_step_roofline_leaves_unclassified_print_apart(
 
     out = capsys.readouterr().out
     assert out.endswith("leaving these modules unclassified: Mystery at b\n")
+
+
+@pytest.fixture
+def unrated(monkeypatch):
+    """A walk in this process of two fp32 modules."""
+    walked = [Module(f"{k} at a", k, (8, 8), "fp32") for k in ("gemm", "lm_head")]
+    monkeypatch.setattr(node, "_child", lambda fn, *args: walked)
+
+
+def test_each_rate_the_platform_does_not_state_prints_apart_in_one_line(
+    tmp_path, monkeypatch, capsys, unrated
+):
+    served(monkeypatch, deployment(tmp_path).config)
+    flags = ["--step-stub", stub(tmp_path), "--step-roofline"]
+    for document, line in ((A0, [f"apart: {UNRATED}"]), (B0, [])):
+        platform = platforms.flags(tmp_path / "store", document, tmp_path)
+        checked(tmp_path, *flags, platform=platform)
+        said = capsys.readouterr().out.splitlines()
+        assert [x for x in said if "refuses" in x] == line
+
+
+PREFILL, DECODE = RequestShape(1, 1, False), RequestShape(1, 2, True)
+MTP3 = ["--method", "mtp", "--num-speculative-tokens", "3"]
+
+
+@pytest.mark.parametrize(
+    "args, asked, rows",
+    [
+        ([], [PREFILL, DECODE], None),
+        (["-pp", "2"], [PREFILL, DECODE] * 2, None),
+        (["-dp", "2"], [PREFILL, DECODE], 1),
+        (MTP3, [PREFILL, RequestShape(4, 5, True)], None),
+        (on_side("kv_producer"), [PREFILL], None),
+        (on_side("kv_consumer"), [DECODE], None),
+    ],
+    ids=["one", "pp2", "dp2", "mtp3", "prefill-side", "decode-side"],
+)
+def test_the_steps_asked_of_the_roofline_are_those_the_arguments_schedule(
+    tmp_path, monkeypatch, unrated, args, asked, rows
+):
+    views, price = [], StepRooflineBackend.price
+    monkeypatch.setattr(
+        StepRooflineBackend, "price", lambda s, view: views.append(view) or price(s, view)
+    )
+
+    machine = MachineSpec.from_mapping(A0)
+    found = lacking._unclassified(["--model", str(tmp_path), *args], machine)
+
+    assert found == [UNRATED]
+    assert [r for v in views for r in v.requests] == asked
+    assert {v.moe_routed_rows for v in views} == {rows}
 
 
 def test_check_refuses_beside_join_and_a_run_without_it_still_needs_out(tmp_path):
