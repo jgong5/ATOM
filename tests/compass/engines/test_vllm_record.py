@@ -575,12 +575,10 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
 
     # A worker outside the engine core: a step is taken from its end on the device, or
     # from when the worker was done with its launch where that is later.
-    ran = list(
-        map(json.loads, (out / "engine-dp0.jsonl").read_text().split("\n")[1:-1])
-    )
+    engine = (out / "engine-dp0.jsonl").read_text()
+    ran = [json.loads(line) for line in engine.splitlines()[1:]]
     assert "W_loop" in read()["steps"][3]  # by the engine core's own worker
     width["executor"] = "mp"
-    engine = (out / "engine-dp0.jsonl").read_text()
     (out / "engine-dp0.jsonl").write_text(engine.replace("W_take", "own"))
     for late, longer in ((2e-4, 0), (0, 3e-4)):
         told = [dict(line) for line in lines]

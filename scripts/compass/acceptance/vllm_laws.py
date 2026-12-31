@@ -4,8 +4,8 @@
 """vllm_laws.sh's parts in Python, and mvp_compare.sh's check of its card:
 
 gpu GPUS: the rocm-smi indexes of HIP's GPUs GPUS
-check GPUS HOST: refuses cards at another PTL state than the step law's on stdin,
-    and warns where they are not the cards the law was recorded on
+check GPUS HOST: refuses a card at another PTL state than the step law's on stdin,
+    and warns where it is not the card the law was recorded on
 drive URL MODEL SEED LOG LAYOUT [RANK]: sends the server at URL, of LAYOUT, or its DP rank
     RANK alone, the recording's load, drawn from SEED
 card GPUS OUT: writes OUT, until SIGTERM, the state of the rocm-smi GPUs, and beside it, in
@@ -39,9 +39,8 @@ from types import SimpleNamespace
 from compass.cost import node
 
 #: The recording's sessions: SESSIONS at each concurrency, of two turns, whose first
-#: prompts take PROMPTS' tokens in rotation and whose second adds ADDED new ones. Each
-#: answer takes ANSWER tokens at TP1 and SHORT elsewhere, whose laws have the same terms:
-#: the steps then meet the same rows and contexts in half of TP1's card time.
+#: prompts take PROMPTS' tokens in rotation and whose second adds ADDED new ones.
+#: An answer takes ANSWER tokens at TP1, and SHORT elsewhere, for half the card time.
 CONCURRENCY, SESSIONS, PROMPTS = (1, 2, 4, 8, 16), 22, (500, 8000, 24000, 72000)
 ADDED, ANSWER, SHORT = 1000, 300, 100
 #: Then STREAMS' texts, one at a time, and `mixes`, each of COUNTS requests whose contexts
@@ -262,20 +261,32 @@ def simulated(run: Path) -> list[tuple]:
 def real(run: Path) -> list[tuple]:
     """The steps of the real run's loads in order, each its requests that take prompt
     tokens, those tokens, its requests that decode and its elapsed seconds."""
+    from sglang_laws import CHUNK
+
     pattern = (
         r"pid=(\d+)\).*Engine (\d+): Iteration\((\d+)\): (\d+) context requests, "
         r"(\d+) context tokens, \d+ generation requests, (\d+) generation tokens, "
         r"iteration elapsed time: ([\d.]+) ms"
     )
-    placed, ends = [], {}
+    placed, ends, last, full = [], {}, None, False
     logged = re.findall(pattern, (run / "server.log").read_text())
+    decode = {server for server, *_, rows, _ in logged if int(rows)}
     for at, (server, rank, i, *step, ms) in enumerate(logged):
-        steps, before = ends.get((server, rank), (0, -1))
+        steps, ran, *before = ends.get((server, rank), (0, -1, -1, -1))
         if int(i) != steps:
             sys.exit(f"vllm_laws: the iteration log of {run} lacks a step")
-        # Logged as its rank's next step runs, it ran as the one before it was logged.
-        placed.append((before, (*map(int, step), float(ms) / 1e3)))
-        ends[server, rank] = steps + 1, at
+        # Logged up to two of its rank's steps late, maybe behind other ranks' later ones, a
+        # step ran by the second line before; one without decodes may end a wait, and goes last.
+        # A pair's prefill server logs a request's last steps once the next has come: the line
+        # behind the decode server's, and one more where that step filled its budget.
+        late = server not in decode and (server != last or full)
+        if int(step[2]):
+            ran = max(ran, before[0])
+        else:
+            ran = before[server != last] if late else at
+        last, full = server, late and int(step[1]) == CHUNK
+        placed.append((ran, (*map(int, step), float(ms) / 1e3)))
+        ends[server, rank] = steps + 1, ran, before[1], at
     found = [step for _, step in sorted(placed, key=itemgetter(0))]
     prompts = [i for i, step in enumerate(found) if step[0]]
     # A pair's prefill server runs such a request in one step, which stays unlogged.

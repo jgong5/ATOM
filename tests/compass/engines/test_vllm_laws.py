@@ -218,20 +218,29 @@ def test_the_split_reads_both_sides_steps_in_the_order_run(monkeypatch, tmp_path
     with pytest.raises(SystemExit, match="do not fit"):
         cut(whole + whole[2:], [1])  # one decode more than the load asks for
 
-    def line(rank, i, prompts, tokens, rows, ms):
+    def line(rank, i, prompts, tokens, rows, ms, pid=1):
         return (
-            f"(APIServer pid=1) INFO Engine {rank:03}: Iteration({i}): {prompts} context "
+            f"(APIServer pid={pid}) INFO Engine {rank:03}: Iteration({i}): {prompts} context "
             f"requests, {tokens} context tokens, {rows} generation requests, {rows} "
             f"generation tokens, iteration elapsed time: {ms} ms, GPU"
         )
 
-    # Rank 1 runs its second step first, and logs it as a request behind the loads runs.
-    first = line(0, 0, 1, 7, 0, 1), line(1, 0, 1, 8, 0, 2)
-    logged = line(1, 1, 0, 0, 1, 3), line(1, 2, 1, 4, 0, 9), line(0, 2, 1, 4, 0, 9)
-    ran = read(real, (*first, line(0, 1, 0, 0, 2, 4), *logged))
-    assert ran == [(1, 7, 0, 1e-3), (1, 8, 0, 2e-3), (0, 0, 2, 4e-3), (0, 0, 1, 3e-3)]
+    # Rank 1 runs once rank 0 has ended, whose last two steps the log tells behind it, with
+    # the request each rank runs after the loads.
+    first = line(0, 0, 1, 7, 0, 1), line(0, 1, 0, 0, 2, 2), line(1, 0, 1, 8, 0, 5)
+    late = line(1, 1, 0, 0, 1, 6), line(0, 2, 0, 0, 2, 3), line(0, 3, 0, 0, 2, 4)
+    ran = read(real, (*first, *late, line(0, 4, 1, 4, 0, 9), line(1, 2, 1, 4, 0, 9)))
+    assert [ms for *_, ms in ran] == [1e-3, 2e-3, 3e-3, 4e-3, 5e-3, 6e-3]
+    assert ran[-2:] == [(1, 8, 0, 5e-3), (0, 0, 1, 6e-3)]
     with pytest.raises(SystemExit, match="lacks a step"):
-        read(real, (*first, *logged[1:]))
+        read(real, first[1:])
+
+    # A pair's prefill server tells a request's last two steps once the next has come.
+    asked = line(0, 0, 1, 1, 0, 3, 2), line(0, 1, 0, 0, 1, 4, 2)
+    late = line(0, 0, 1, 16384, 0, 1), line(0, 1, 1, 7, 0, 2)
+    ends = line(0, 2, 1, 1, 0, 6, 2), line(0, 3, 0, 0, 1, 7, 2), line(0, 2, 1, 9, 0, 5)
+    ran = read(real, (*asked, *late, *ends, line(0, 4, 1, 1, 0, 9, 2)))
+    assert [round(1e3 * s) for *_, s in ran] == [1, 2, 3, 4, 5, 6, 7]
 
 
 def test_a_step_kind_the_host_laws_do_not_price_ends_the_run():

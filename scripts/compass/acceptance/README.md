@@ -199,7 +199,7 @@ with its logs and aiperf's artifacts.
 
 Under `mvp.sh`'s `LAWS` the table states each metric's error and the
 script exits 3 where one is past its bar, 10%. Before either run it reads the real serve's
-cards with the host's rocm-smi. It stops, naming `ptl`, where a card's PTL state is not the
+card with the host's rocm-smi. It stops, naming `ptl`, where the card's PTL state is not the
 step law's. It prints a warning naming both nodes where the laws were recorded on another
 node or card, since the errors then hold the two cards' difference. The real server gets one
 more request on each DP rank after the load, because vLLM logs a step only once a later one has run.
@@ -337,7 +337,7 @@ named alone reads the earlier ones' there:
   kind of step. It states the errors of the loads no bar holds, the card's and the host's state
   over the graded ones, and when KFD stopped the card's queues.
 
-No other process may use a card from the first stage to the last, and its PTL state,
+No other process may use the card from the first stage to the last, and its PTL state,
 partitions and power cap must stay as they are: `OUT/record-<seed>/node.json` and `OUT/card.json`
 state them for the two serves. `vllm_laws.sh` changes none of them.
 
@@ -400,7 +400,7 @@ GPUS=0 OUT=<directory> DURATION_S=130 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl>
   scripts/compass/acceptance/sglang_laws.sh
 ```
 
-`vllm_laws.sh tp1` for SGLang: the same card, container, inputs and exit code, with
+`vllm_laws.sh` for SGLang: the same card, container, inputs and exit code, with
 `SGLANG_LAWS_RC=<rc>` as its last line. It times no operator: `OUT` must hold `operators.json`,
 which `python -m compass.engines.sglang.operators` writes on that card, with the servers'
 `--context-length 262144` among its server arguments.
