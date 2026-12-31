@@ -522,7 +522,7 @@ def test_an_olmo2_norms_q_and_k_an_operator_a_kernel(ranks):
         assert kernels == [own, own, 1, 1]
 
 
-@pytest.mark.parametrize("rope, rotation, own", [(Rotary, 5, 4), (MRope, 17, 5)])
+@pytest.mark.parametrize("rope, rotation, own", [(Rotary, 2, 4), (MRope, 14, 5)])
 def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(
     rope, rotation, own
 ):
@@ -557,9 +557,9 @@ def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(
 @pytest.mark.parametrize("head, joins", [(HEAD_DIM, 0), (2 * HEAD_DIM, 2)])
 @pytest.mark.parametrize(
     "attention, kernels, own",
-    [("llama.LlamaAttention", 3, [2, 1]), ("qwen3.Qwen3Attention", 5, [4, 4])],
+    [("llama.LlamaAttention", 2, [2, 1]), ("qwen3.Qwen3Attention", 2, [4, 4])],
 )
-def test_a_native_rotary_embedding_is_spared_its_empty_joins_unless_compiled(
+def test_a_native_rotary_embedding_is_spared_what_sglang_could_skip_unless_compiled(
     attention, kernels, own, head, joins
 ):
     layer = _around(attention)
@@ -576,7 +576,7 @@ def test_a_native_rotary_embedding_a_vision_tower_holds_is_counted():
     tower = nn.Module()
     rope = _with(Rotary, rotary_dim=64, head_size=128, _force_native=True)
     tower.rotary_pos_emb = rope
-    assert _kernels(walk.walk(tower, torch.bfloat16), "rotary") == [5]
+    assert _kernels(walk.walk(tower, torch.bfloat16), "rotary") == [4]
 
 
 SCALE = torch.ones((), device="meta")
@@ -1108,7 +1108,7 @@ def test_any_model_under_rl_on_policy_target_runs_an_operator_a_kernel(
     # A layer's Q and K norms and the third come first. Layer 10 is no first layer.
     want = [first] * 4 + [later] + ([first] * 3 + [later] * 2) * 10 + [later]
     assert _kernels(walked, "norm") == want
-    assert _kernels(walked, "rotary") == [3] * 11
+    assert _kernels(walked, "rotary") == [2] * 11
     assert _kernels(walked, "act") == [2] * 11
     compiled = walk.compiled(walked, 8)
     assert _kernels(compiled, "norm") == [1] * 56
@@ -2051,7 +2051,7 @@ def test_a_deepseeks_rotary_embedding_is_a_launch_an_operator_but_in_its_write(
     assert counts == list(launches)
     # A checkpoint without a `rope_scaling` keeps the plain class.
     eager, fused = rotary(Rotary)
-    assert _kernels(eager, "rotary") == [3 if native else 1]
+    assert _kernels(eager, "rotary") == [2 if native else 1]
     # A kernel that writes the keys rotates them in a compiled decode too.
     assert _kernels(fused, "rotary") == [2 if native else launches[-1]]
 
