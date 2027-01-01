@@ -24,6 +24,7 @@ from test_vllm_record import HOST, STEP, WIDTHS, start  # noqa: F401  (a fixture
 from test_vllm_runner import MACHINE, _params, init_device  # noqa: F401  (a fixture)
 from test_vllm_walk import _new, _so
 
+from compass.core import loop
 from compass.cost.artifacts import machine_platform
 from compass.cost.resolver import CostRefused
 from compass.cost.spec.machine import MachineSpec
@@ -387,10 +388,14 @@ def test_each_side_is_charged_by_its_own_laws_and_refuses_the_others(
             run[law] = [theirs, run[law]]
         run["router_s"] = 0.0
         kv.pick_laws(run)
+        run["host"]["http_intake"] = INTAKE
 
     def alone(run):
         run["step_linear"]["vllm_key"]["kv_role"] = other
 
+    register = MagicMock(side_effect=InterruptedError)  # before it changes vLLM
+    monkeypatch.setattr(loop, "register", register)
+    monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")  # put back after
     for role, side in kv.ROLES.items():
         other = next(r for r in kv.ROLES if r != role)
         monkeypatch.setenv(kv.SIDE, side)
@@ -398,6 +403,10 @@ def test_each_side_is_charged_by_its_own_laws_and_refuses_the_others(
         run = load(listed).run
         assert run["step_linear"]["vllm_key"]["kv_role"] == role
         assert run["host"]["key"]["kv_role"] == role
+        with pytest.raises(InterruptedError):
+            plugin._frontend(run)
+        charged = register.call_args.kwargs["intake_terms"]()
+        assert charged.intake == (1e-3, 1e-6, 3e-3)
         with pytest.raises(ValueError, match=f"another engine's: kv_role '{other}'"):
             load(alone)
 

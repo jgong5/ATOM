@@ -523,6 +523,7 @@ def tokenizer(model: str, laws: str, at: str) -> None:
         streamed.append((time.perf_counter() - began) / len(ids[:ANSWER]))
     intake, told = intake_term(model, TAKEN, BURSTS)
     print(f"http_intake{'' if intake else ' not stated'}: {told}")
+    entry.pop("http_intake", None)  # an earlier timing's
     entry |= {"http_intake": intake} if intake else {}
     state_term(
         path, entry, tok, calls, {"decode_stream": {"fixed_s": median(streamed)}}
