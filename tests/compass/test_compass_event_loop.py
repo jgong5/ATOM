@@ -44,6 +44,7 @@ from compass.core.loop import (
     HttpChannel,
     Station,
     charge,
+    conn_reads,
     intake_order,
     wrap_decode,
     wrap_encode,
@@ -1737,6 +1738,27 @@ def test_a_body_past_two_windows_is_in_after_those_it_lets_pass(
         at.append(arrival + t)
     assert [seq for seq, _ in entered] == order
     assert [t for _, t in entered] == pytest.approx(at, rel=1e-12)
+
+
+def test_a_body_is_passed_by_no_more_of_those_that_come_while_it_waits(monkeypatch):
+    # Request 1 takes six reads. 2 and 3 are in before it, then 4, 5 and 6 come:
+    # the loop has gone on by 3's read, so of them only 4 is.
+    monkeypatch.delenv(INTAKE_ORDER_ENV, raising=False)
+    fake = SimpleNamespace(
+        executor=SimpleNamespace(station=None),
+        turns=[],
+        conns={},
+        passes=0,
+        time=lambda: 1.0,
+        _read_first=lambda: CompassEventLoop._read_first(fake),
+    )
+    got = []
+    for seqs, turns in [(range(4), 3), (range(4, 7), 4)]:
+        for seq in seqs:
+            fake.conns[seq, "c"] = [conn_reads(1_000_000 if seq == 1 else 99), None]
+            fake.turns.append(((0.0, 0.0, seq, "c"), seq))
+        got += [CompassEventLoop.next_turn(fake)[1] for _ in range(turns)]
+    assert got == [0, 2, 3, 4, 1, 5, 6]
 
 
 @pytest.mark.parametrize("value", [None, "", "body"])

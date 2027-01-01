@@ -1256,8 +1256,8 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
   command keeps every timed step ([Ruling](https://github.com/jgong5/ATOM/pull/6957#issuecomment-8268122643)):
   so fitted it reads +2.8% and **+15.3%**, and the streams' TPOT p90 **+11.5%**, a miss. #5988's row is not graded again.
 - *Revised (2027-01-01, #7034):* a new connection's body of three reads or more is in behind those it lets
-  pass. No row simulated again moves, since the one scheduler takes the swapped bodies in one batch.
-  #5988's was not: it sends one request at a time.
+  pass. No row with one scheduler moves, since it takes the swapped bodies in one batch. Both engines' DP2
+  rows do, and vLLM's reads further off (#6970). #5988's was not simulated again: it sends one request at a time.
 - vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
   sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
   mean, 80% past 4. On vLLM the totals held while the decodes with the longest contexts were priced

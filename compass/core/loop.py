@@ -1723,18 +1723,14 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         order, _ = self.turns[0]
         if order[1] >= self.time() or order[2:] not in self.conns:
             return None
-        waiting = sorted(
-            (order[1:], i)
-            for i, (order, _) in enumerate(self.turns)
-            if order[2:] in self.conns
-        )
+        at = {order[2:]: i for i, (order, _) in enumerate(self.turns)}
         ends = []
-        for _, i in waiting:
-            conn = self.conns[self.turns[i][0][2:]]
-            if conn[1] is None:
-                self.passes += 1
-                conn[1] = self.passes
-            ends.append((sum(conn), conn[1], i))
+        for key, conn in self.conns.items():  # by (arrival, seq): `_accept`
+            if key in at:
+                if conn[1] is None:
+                    self.passes += 1
+                    conn[1] = self.passes
+                ends.append((sum(conn), conn[1], at[key]))
         end, _, i = min(ends)
         self.passes = max(self.passes, end)
         return i
@@ -2292,8 +2288,9 @@ UV_READ_BYTES = 256000
 #: reads a readable stream gets per poll stop at the pause.
 H11_HIGH_WATER = 65536
 #: What a new connection holds before its server first reads it: half of the
-#: default of Linux's ``tcp_rmem`` (131,072 bytes), which no server here sets
-#: for itself. The kernel grows it once two windows have been read.
+#: default of Linux's ``tcp_rmem``, 131,072 bytes as read on the node that
+#: served the real runs; no server here sets its own. The kernel grows it once
+#: two windows have been read.
 CONN_WINDOW_BYTES = 65536
 
 
