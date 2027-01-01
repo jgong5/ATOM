@@ -46,6 +46,8 @@ COLLECTIVE_RPC_METHODS = frozenset(
         # Request admission; compilation only, no GPU work or collectives.
         "prepare_structured_output",
         "release_constraints",
+        # Reads every weight on the device; no collectives.
+        "weight_sums",
         # Joining and leaving the trainer's RDMA weight group; the stream it
         # carries is the receive_weights_rdma utility command.
         INIT_RDMA_WEIGHT_GROUP_CMD,

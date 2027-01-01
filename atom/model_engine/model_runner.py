@@ -7,6 +7,7 @@ import dataclasses
 import gc
 import hashlib
 import inspect
+import itertools
 import logging
 import math
 import os
@@ -114,6 +115,7 @@ from atom.model_loader.weight_cache.client import (
     load_from_cache,
 )
 from atom.model_loader.weight_cache.export import has_post_load, run_post_load_hooks
+from atom.model_loader.weight_cache.values import _checksum, release_checksum_buffers
 from atom.model_loader.weight_utils import params_on_meta
 from atom.model_ops.attentions.pool_layout.entry_arena import plan_regions
 from atom.model_ops.attentions.pool_layout.sub_pool_spec import (
@@ -3877,6 +3879,32 @@ class ModelRunner:
         """Return once everything this rank sent to its device has run: a
         weight cache daemon's `stop` waits for it."""
         torch.cuda.synchronize(self.device)
+
+    @torch.inference_mode()
+    def weight_sums(self) -> dict[str, list]:
+        """{name: [checksum, count of NaN and inf]} of the weights and buffers
+        this rank holds now. Two good loads of a checkpoint give the same,
+        except buffers of host addresses (`shard_bases`)."""
+        models = {"model": self.model}
+        if getattr(self, "drafter", None) is not None:
+            models["draft"] = self.drafter.model
+        sums = {}
+        try:
+            for part, model in models.items():
+                for name, t in itertools.chain(
+                    model.named_parameters(), model.named_buffers()
+                ):
+                    if t.is_meta:
+                        continue
+                    bad = 0
+                    if t.is_floating_point():
+                        for c in t.reshape(-1).split(1 << 27):
+                            bad = bad + (~c.float().isfinite()).sum()
+                    sums[f"{part}.{name}"] = [_checksum(t), int(bad)]
+        finally:
+            release_checksum_buffers()
+            torch.cuda.empty_cache()
+        return sums
 
     def other_weights_refusal(self) -> str | None:
         """Why this rank could not go on once the weights it maps hold other

@@ -4323,6 +4323,17 @@ async def get_cache_stats():
         ) from e
 
 
+@_engine_route("/debug/weight_sums")
+async def get_weight_sums():
+    """Checksum and NaN count of every weight, per rank: names the tensor that
+    a damaged load left. Leaves out an n-gram table in host memory. Seconds
+    long, and generation waits for it."""
+    if engine is None:
+        raise HTTPException(status_code=503, detail="Engine is not initialized")
+    replies = await asyncio.to_thread(engine.core_mgr.collective_rpc, "weight_sums")
+    return [{"error": r.error} if r.error else r.value for r in replies]
+
+
 @app.get("/debug/gc_census")
 async def get_gc_census(top: int = 30, types_per_owner: int = 2):
     """Break the collector's scan set down by type, for this process.
