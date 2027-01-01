@@ -242,6 +242,8 @@ def test_a_compressor_state_update_counts_no_kv_or_score_row():
     assert work(op, rows((4096, 4096), decode=False), 1, "fp8") == Work({}, moved)
 
 
+#: A bf16 cache, and a packed fp4 one whose rows the attention reads unpacked.
+@pytest.mark.parametrize("cache", ["bf16", "fp4"])
 @pytest.mark.parametrize(
     "kind",
     [
@@ -249,7 +251,7 @@ def test_a_compressor_state_update_counts_no_kv_or_score_row():
         "aiter.ops.triton.attention.pa_decode_sparse:pa_decode_sparse",
     ],
 )
-def test_a_bf16_cache_s_decode_reads_the_same_entries_at_its_width(kind):
+def test_a_bf16_cache_s_decode_reads_the_same_entries_at_its_width(kind, cache):
     op = leaf(
         kind,
         [],
@@ -266,11 +268,12 @@ def test_a_bf16_cache_s_decode_reads_the_same_entries_at_its_width(kind):
     # 4-byte index read once, two products of width 16 per head and entry.
     entries = 4 + 1 + 4 + 37
     moved = 2 * 2 * 4 * 16 * 2 + 4 * 4 + entries * (16 * 2 + 4)
-    assert work(op, rows((1, 9), (1, 300)), 1, "bf16") == Work(
+    assert work(op, rows((1, 9), (1, 300)), 1, cache) == Work(
         {"bf16": 4 * 4 * 16 * entries}, moved
     )
 
 
+@pytest.mark.parametrize("cache", ["bf16", "fp4"])
 @pytest.mark.parametrize(
     "kind",
     [
@@ -279,19 +282,24 @@ def test_a_bf16_cache_s_decode_reads_the_same_entries_at_its_width(kind):
     ],
 )
 @pytest.mark.parametrize("out", [{"out": t([3, 2, 16])}, {}], ids=["out", "returned"])
-def test_a_bf16_cache_s_triton_prefill_prices_as_the_one_it_replaces(kind, out):
+def test_a_bf16_cache_s_triton_prefill_prices_as_the_one_it_replaces(kind, out, cache):
     args = {"q": t([3, 2, 16]), "attn_sink": t([2], F32, role="weight")}
+    args |= {"unified_kv": t([POOL, 16], role="kv"), "kv": t([3, 16])}
     stated = {"stated": {"window_size": 4, "compress_ratio": 4, "index_topk": 1}}
     view = rows((3, 9), decode=False)
     triton, opus = (
-        work(leaf(k, [], **args, **o) | stated, view, 1, "bf16")
+        work(leaf(k, [], **args, **o) | stated, view, 1, cache)
         for k, o in (
             (kind, out),
             ("aiter.pa_sparse_prefill_opus.default", {"out": t([3, 2, 16])}),
         )
     )
 
-    assert triton == opus
+    # The queries at 7, 8 and 9 attend 4 tokens and 1 compressed entry each, 7
+    # entries of 16 bf16 values read once between them; Q, its output and the sink.
+    keys, entries = 3 * (4 + 1), 6 + 1
+    moved = 2 * 3 * 2 * 16 * 2 + 2 * 4 + keys * 4 + entries * 16 * 2
+    assert triton == opus == Work({"bf16": 4 * 2 * 16 * keys}, moved)
 
 
 FLYDSL = "aiter.ops.flydsl.kernels."
