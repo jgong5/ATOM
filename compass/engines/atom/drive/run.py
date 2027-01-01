@@ -118,7 +118,7 @@ from compass.cost.records import (
 )
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking, runfile, serve
-from compass.engines.atom.features import tbo_split
+from compass.engines.atom.features import step_split
 from compass.engines.atom.run import OP_GRAPH, STEP_GRID, step_grid
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.step.launch import ENGINE
@@ -422,7 +422,9 @@ def check(inputs, run: dict, atom_args) -> dict:
             "covered; compass fit ops publishes one"
         )
     here = step_grid.keyed(config) | {name: getattr(config, name) for name in BOUNDS}
-    steps = [s for name in inputs for s in _steps(name, store, here, config.enable_tbo)]
+    # The step grid prices a decode by its rung, split or not.
+    tbo = config.enable_tbo, config.enable_tbo_decode and bool(run.get(OP_GRAPH))
+    steps = [s for name in inputs for s in _steps(name, store, here, *tbo)]
     if run.get(OP_GRAPH):
         # ATOM's MoE shards no experts without expert parallelism.
         ep = _ep_width(atom_args, machine) if config.enable_expert_parallel else 1
@@ -515,12 +517,12 @@ def op_coverage(backend, steps) -> dict:
     }
 
 
-def _steps(name: str, store, here: dict, tbo: bool) -> list:
+def _steps(name: str, store, here: dict, tbo: bool, tbo_decode=False) -> list:
     """The steps of the record directory or `shape_population` token `name`,
     less DP's dummy runs, each named `<name> dp<r> step <n>`; a rank whose
     engine states other `SHAPING` fields than `here` refuses, naming each.
-    Whatever a line states, its `tbo_tokens` is, under two-batch overlap
-    (`tbo`, ATOM's `enable_tbo`), the split `features.tbo_split` agrees over every
+    Its `tbo_tokens` is, under two-batch overlap (`tbo`, `tbo_decode`: ATOM's
+    `enable_*`), the split `features.step_split` takes off every
     rank's line at that step, one rank's included, else None; and, in a DP
     group, its `group_max_tokens`, the most tokens a rank's line runs at
     that step (`records.group_peaks`), and its `group_rows`, the rows each
@@ -561,10 +563,11 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
         rank: {s["step"]: s for s in map(json.loads, text.splitlines())}
         for rank, (text, _) in sorted(records.items())
     }
-    # Dummy runs join the split, and a step some rank lacks splits none, as
-    # `trace ops --population` reads it.
-    every = set.intersection(*map(set, at.values())) if tbo and at else ()
-    splits = {n: tbo_split([r[n] for r in at.values()]) for n in every}
+    engine = json.loads(records[min(records)][1]) if records else {}
+    splits = {
+        n: step_split([r.get(n) for r in at.values()], tbo_decode, name, engine)
+        for n in sorted(set().union(*at.values()) if tbo else ())
+    }
     ran = [{n: s for n, s in r.items() if "rows" in s} for r in at.values()]
     peaks = group_peaks(r.values() for r in ran) if len(at) > 1 else {}
     dummies = group_dummies(r.values() for r in at.values()) if len(at) > 1 else {}
@@ -575,7 +578,6 @@ def _steps(name: str, store, here: dict, tbo: bool) -> list:
         buckets = json.loads(records[min(records)][1]).get(PREFILL_BUCKETS)
     if len(records) > 1:
         sent = group_rows([list(r.values()) for r in at.values()], buckets, tbo)
-    engine = json.loads(records[min(records)][1]) if records else {}
     widths = group_draft_widths([list(r.values()) for r in at.values()], engine)
     return [
         (

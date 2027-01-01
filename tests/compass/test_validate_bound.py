@@ -285,12 +285,14 @@ def test_a_step_s_view_holds_the_kda_counts_its_line_states(tmp_path):
     assert counted == dataclasses.replace(plain, recurrent_state=(1, 2, 3, 4))
 
 
-def _main(monkeypatch, tmp_path, records, tp=1, more=(), ep=1, document=ROOFLINE):
+def _main(
+    monkeypatch, tmp_path, records, tp=1, more=(), ep=1, document=ROOFLINE, tbo=False
+):
     config = SimpleNamespace(
         tensor_parallel_size=tp,
         kv_cache_dtype="bf16",
-        enable_tbo=False,
-        enable_tbo_decode=False,
+        enable_tbo=tbo,
+        enable_tbo_decode=tbo,
         enable_expert_parallel=False,
         speculative_config=None,
         parallel_config=SimpleNamespace(data_parallel_size=1),
@@ -330,6 +332,15 @@ def test_main_refuses_a_record_its_key_states_another_tp_for(monkeypatch, tmp_pa
 
     with pytest.raises(ValueError, match="tensor_parallel_size 2 there, 1 here"):
         _main(monkeypatch, tmp_path, [slow])
+
+
+def test_main_refuses_a_recorded_decode_that_states_no_split(monkeypatch, tmp_path):
+    old = record(tmp_path / "old", [{"rows": [[1, 50, True]] * 4, "rung": 4}])
+    engine = {"tensor_parallel_size": 1, "kv_cache_dtype": "bf16"}
+    (old / "steps" / "dp0.engine.json").write_text(json.dumps(engine))
+
+    with pytest.raises(ValueError, match="a decode states no `tbo_tokens`"):
+        _main(monkeypatch, tmp_path, [old], tbo=True)
 
 
 def plan(path, points):
@@ -537,13 +548,15 @@ def test_a_measured_point_prices_at_the_ep_width(tmp_path):
     assert q["median"] == pytest.approx(1)
 
 
-def _config(drafts=0, dp=1, tbo=False, low_latency=False, block=False):
+def _config(
+    drafts=0, dp=1, tbo=False, low_latency=False, block=False, tbo_decode=False
+):
     drafter = SimpleNamespace(num_speculative_tokens=drafts, use_dspark=lambda: block)
     return SimpleNamespace(
         tensor_parallel_size=1,
         kv_cache_dtype="bf16",
         enable_tbo=tbo,
-        enable_tbo_decode=False,
+        enable_tbo_decode=tbo_decode,
         enable_expert_parallel=low_latency,
         enable_low_latency=low_latency,
         speculative_config=drafts and drafter,
@@ -716,6 +729,32 @@ def test_one_rank_under_tbo_prices_a_split_prefill_as_two_micro_batches(
     assert view.micro_batch_tokens == ((4500,), (4500,))
     assert set(asked) == {(4500, True)}
     assert [report[k]["steps_refused"] for k in ("step", "op")] == [0, 0]
+
+
+@pytest.mark.parametrize("traced", [True, False])
+def test_a_split_decode_is_refused_by_the_backend_alone_that_cannot_price_it(
+    monkeypatch, tmp_path, traced
+):
+    # Each of two ranks decodes 3 rows padded to 4, one of them in the second
+    # micro-batch. The graph at the whole step's shape is held either way.
+    halves = {"target_bs": 4, "tbo_tokens": [[2, 2], [2, 2]], "moe_tokens": 6}
+    for rank in range(2):
+        record(tmp_path, [_line([[1, 50, True]] * 3, **halves)], rank=rank)
+
+    def lookup(*shape, micro_batch=False, width=None):
+        return graph(*shape) if traced or not micro_batch else None
+
+    config = _config(dp=2, tbo=True, tbo_decode=True)
+    priced = _backends(monkeypatch, tmp_path, config, lookup=lookup)
+    run = {"tbo": True, "tbo_decode": True}
+
+    report = bound.gate([tmp_path], priced, **run)
+    held = bound.law([tmp_path], priced["step"], {tmp_path: priced["op"]}, **run)
+
+    left = 0 if traced else 2
+    assert [report[k]["steps_refused"] for k in ("step", "op")] == [0, left]
+    assert report["op"]["refused"] == held["refused"]
+    assert all("micro-batch" in reason for reason in held["refused"])
 
 
 TREE = pathlib.Path(__file__).resolve().parents[2]

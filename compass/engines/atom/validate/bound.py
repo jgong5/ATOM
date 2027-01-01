@@ -45,7 +45,7 @@ A step on one rank states none of them; every step states its line's
 `group_needs_eager`, and a step some rank prefills the token-graph bucket ATOM
 replays it at, of those the record states (`graph_tokens`). Under `--enable-tbo` a
 step's two-batch-overlap split, one rank's included, is the one ATOM's
-prefill rule agrees over its ranks' lines (`features.tbo_split`).
+rules agree over its ranks' lines (`features.step_split`).
 
 Gate: a step priced above its measured time is a violation, named by its
 costliest term, an op kind (`op.<kind>`) or a module kind (`roofline.<kind>`).
@@ -80,7 +80,7 @@ its reason. Not gated: a law below the roofline is no violation.
 Refused: a record whose engine block (`dp<r>.engine.json`, else the `engine`
 of `dp<r>.key.json`) states another TP width, KV cache format or
 context-parallel width, 1 where it states none, than ATOM's arguments
-resolve; two-batch overlap of decode steps, whose split no step line states;
+resolve; a split decode whose lines state no split (`features.step_split`);
 a data-parallel step some rank's record lacks; a
 step of an MTP record without `d_target_ns`, whose `d_busy_ns` holds the
 draft, which the gate does not compare. Refused too: a record, or an `--ops`
@@ -109,7 +109,7 @@ from compass.cost.records import (
 )
 from compass.cost.shape import sum_tokens, token_graph_bucket
 from compass.cost.work import COMM, KERNEL
-from compass.engines.atom.features import tbo_split
+from compass.engines.atom.features import step_split
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.step.step_labels import (
     empty_dummies,
@@ -138,10 +138,10 @@ UNSPLIT = (
 )
 
 
-def steps(record, tbo=False, mtp=False):
+def steps(record, tbo=False, mtp=False, tbo_decode=False):
     """Each forward of `record`'s ranks but DP dummy runs, as its name, its
     batch view or the `Refusal` it is counted by, and its measured device
-    seconds. `tbo` is ATOM's `enable_tbo`; `mtp` says the run drafts, which
+    seconds. `tbo`, `tbo_decode`: ATOM's `enable_*`; `mtp` says the run drafts, which
     any line with `d_target_ns` also says."""
     paths = sorted(Path(record, "steps").glob("dp*[0-9].jsonl"))
     read = [list(map(json.loads, p.read_text().splitlines())) for p in paths]
@@ -150,7 +150,8 @@ def steps(record, tbo=False, mtp=False):
     prefills, tails = group_prefills(read), group_tails(read)
     decodes = group_decodes(read)
     dummies, peaks = group_dummies(read), group_peaks(read)
-    widths = group_draft_widths(read, stated_engine(paths[0])) if paths else {}
+    engine = stated_engine(paths[0]) if paths else {}
+    widths = group_draft_widths(read, engine)
     buckets = stated_buckets(paths[0], "atom") or () if paths else ()
     duties = [
         {s["step"]: d for s, d in zip(lines, prefill_duties(lines, prefills))}
@@ -161,7 +162,7 @@ def steps(record, tbo=False, mtp=False):
         whole = None not in lines
         # Every rank's scheduled tokens, a dummy's one: an older line's count.
         group = group_tokens(lines)
-        split = tbo_split(lines) if tbo and whole else None
+        split = step_split(lines, tbo_decode, record, engine) if tbo else None
         for rank, (path, s) in enumerate(zip(paths, lines)):
             if s is None or s["is_dummy_run"]:
                 continue
@@ -192,6 +193,7 @@ def steps(record, tbo=False, mtp=False):
                 draft_blocks=s.get("draft_blocks"),
                 produces_output=s["produces_output"],
                 micro_batch_tokens=split,
+                dp_rank=split and rank,
                 moe_tokens=tokens if dp else None,
                 empty_dummies=dp and empty_dummies(s, lines),
                 group_dummies=dummies[step] if dp else 0,
@@ -217,9 +219,9 @@ def _phase(view: BatchView) -> str:
     return "prefill" if view.prefill else "decode"
 
 
-def gate(records, backends: dict, tbo=False, mtp=False) -> dict:
+def gate(records, backends: dict, tbo=False, mtp=False, tbo_decode=False) -> dict:
     """The gate and its reports for `records`, every step priced by each of
-    `backends`, a granularity's name to its `CostBackend`; `tbo` and `mtp` as
+    `backends`, a granularity's name to its `CostBackend`; the flags as
     `steps` reads them."""
     report = {}
     for level, backend in backends.items():
@@ -229,7 +231,7 @@ def gate(records, backends: dict, tbo=False, mtp=False) -> dict:
         drafts = Counter()  # the drafter's seconds by phase
         for record in records:
             tokens = measured_s = priced_s = 0.0
-            for name, view, measured in steps(record, tbo, mtp):
+            for name, view, measured in steps(record, tbo, mtp, tbo_decode):
                 cost = _priced(backend, view)
                 if isinstance(cost, tuple):
                     refused.update(str(r) for r in dict.fromkeys(cost))
@@ -296,8 +298,8 @@ def _priced(backend, view):
         return e.declined
 
 
-def law(records, roofline, laws: dict, tbo=False, mtp=False) -> dict:
-    """Each step of `records` that `steps` yields, `tbo` and `mtp` as it reads
+def law(records, roofline, laws: dict, tbo=False, mtp=False, tbo_decode=False) -> dict:
+    """Each step of `records` that `steps` yields, the flags as it reads
     them, priced by the step roofline `roofline` and by its record's step
     linear law, `laws`' backend for that record: per phase the law's price
     over the roofline's; the lowest ratio, with its step; and the margin, 1
@@ -305,7 +307,7 @@ def law(records, roofline, laws: dict, tbo=False, mtp=False) -> dict:
     counted by each reason."""
     ratios, refused, unpriced, lowest = {p: [] for p in PHASES}, Counter(), 0, None
     for record in records:
-        for name, view, _ in steps(record, tbo, mtp):
+        for name, view, _ in steps(record, tbo, mtp, tbo_decode):
             roof, by_law = (_priced(b, view) for b in (roofline, laws[record]))
             declined = [c for c in (roof, by_law) if isinstance(c, tuple)]
             if declined:
@@ -512,7 +514,7 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
     as a simulated run's (`run.op_graph`) over the op_graphs `store` holds for
     its arch. Refused: a record, or the `measure ops` run
     `ops`, that ran under another engine or other performance variables than
-    this process's; two-batch overlap of decode steps."""
+    this process's."""
     from compass.cost.deployment import Deployment
     from compass.engines.atom.run import CONTEXT_PARALLEL, ep_width, op_graph, step_grid
     from compass.engines.atom.run.modules import _build, drafter, walk
@@ -522,11 +524,6 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
     with tempfile.TemporaryDirectory(prefix="compass-bound-") as tmpdir:
         config, tree = _build(model, tp, atom_args, arch, tmpdir)
         drafted = drafter(config)
-    if config.enable_tbo_decode:
-        raise ValueError(
-            "two-batch overlap of decode steps: no step line states its split, "
-            "and only a prefill split is rebuilt from the step's lines"
-        )
     engines = []
     for record in records:
         for path in sorted(Path(record, "steps").glob("dp*[0-9].jsonl")):
@@ -681,12 +678,13 @@ def main(argv: list[str]) -> None:
         args.ops,
     )
     mtp = config.speculative_config is not None
+    run = config.enable_tbo, mtp, config.enable_tbo_decode
     if args.law:
         laws = {r: law_at(store, r, config, machine) for r in args.records}
-    report = gate(args.records, priced, config.enable_tbo, mtp)
+    report = gate(args.records, priced, *run)
     print(text(report))
     if args.law:
-        held = law(args.records, priced["step"], laws, config.enable_tbo, mtp)
+        held = law(args.records, priced["step"], laws, *run)
         print(law_text(held))
     if args.ops:
         print(

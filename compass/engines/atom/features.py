@@ -473,6 +473,24 @@ def tbo_split(lines):
     return (first, second) if any(meets) and all(can) else None
 
 
+def step_split(lines, tbo_decode, record, engine):
+    """A step's two-batch-overlap split off its ranks' `lines`, None for a rank
+    of `record` that lacks it: where every rank decodes, as they state it, under
+    the reader's `tbo_decode` alone; else `tbo_split`'s. Refused: a decode ATOM
+    splits that states none, unless `engine`, the record's, ran it whole."""
+    from atom.utils.tbo.ubatch_splitting import decode_bucket_splits
+
+    held = [s for s in lines if s]
+    if not (tbo_decode and all(d for s in held for *_, d in s["rows"])):
+        return None if None in lines else tbo_split(lines)
+    if split := held[0].get("tbo_tokens"):
+        return tuple(map(tuple, split))
+    bs = max(s.get("rung") or s.get("target_bs") or len(s["rows"]) for s in held)
+    splits = None not in lines and decode_bucket_splits(bs)
+    if splits and engine.get("enable_tbo_decode", True):
+        raise ValueError(f"{record}: a decode states no `tbo_tokens`: rerecord it")
+
+
 def with_recorded(plan: dict | None, recorded: dict | None, where: str) -> dict | None:
     """`plan`, a run's, with the widths `recorded`, a record's plan summary
     found `where`, refused; `plan` as it is without one, and None where

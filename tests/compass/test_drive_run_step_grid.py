@@ -23,6 +23,7 @@ from test_drive_run import (
     unstarted,
 )
 from test_drive_runfile import build
+from test_memory_readings import DOCUMENT
 from test_run_step_grid import KEY, deployment
 from test_step_grid_plan import (
     ENGINE,
@@ -89,6 +90,16 @@ def test_steps_the_grid_cannot_answer_start_the_run_and_are_counted_by_name(
     assert [d["step"] for d in coverage["declined"]] == declined
     assert coverage["fallback"] == len(declined)
     assert coverage["covered"] == len(named) - len(declined)
+
+    # The grid prices a split decode by its rung: lines that state no split pass.
+    engine = directory / "steps/dp0.engine.json"
+    stated = json.loads(engine.read_text()) | {"enable_tbo_decode": True}
+    engine.write_text(json.dumps(stated))
+    vars(drive_run._config([])).update(enable_tbo=True, enable_tbo_decode=True)
+    monkeypatch.setattr(drive_run.step_grid, "load", lambda *args: (backend, None))
+    run = {"store": str(tmp_path / "store"), "machine": DOCUMENT, "step_grid": token}
+    again = drive_run.check([str(directory)], run, ["--model", str(tmp_path)])
+    assert again["declined"] == coverage["declined"]
 
 
 def test_a_bundle_measured_under_another_engine_config_refuses_before_any_server(

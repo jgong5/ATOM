@@ -284,9 +284,18 @@ GROUP = [
 ALONE = [[([FIRST, SECOND], None, False)]]
 
 
-@pytest.mark.parametrize("ranks", [GROUP, ALONE], ids=["group", "one-rank"])
+#: Each of two ranks decoding 3 rows, padded to 4, which `--enable-tbo all` splits.
+DECODES = [[([[1, 900, True]] * 3, 8, False)]] * 2
+SPLIT = {"target_bs": 4, "tbo_tokens": [[2, 2], [2, 2]]}
+
+
+@pytest.mark.parametrize(
+    "ranks,stated",
+    [(GROUP, {}), (ALONE, {}), (DECODES, SPLIT)],
+    ids=["group", "one-rank", "decodes"],
+)
 def test_coverage_under_tbo_reads_a_step_its_dp_group_split_as_its_micro_batches(
-    tmp_path, monkeypatch, ranks
+    tmp_path, monkeypatch, ranks, stated
 ):
     # The store holds the graphs `trace ops --population` traces from the
     # record, all priced.
@@ -298,6 +307,7 @@ def test_coverage_under_tbo_reads_a_step_its_dp_group_split_as_its_micro_batches
         lines = [
             {"step": n, "dp_rank": rank, "is_dummy_run": dummy, "rows": rows}
             | {"rung": None, "produces_output": True}
+            | stated
             | ({} if gathered is None else {"moe_rows": gathered})
             for n, (rows, gathered, dummy) in enumerate(steps)
         ]
@@ -307,16 +317,15 @@ def test_coverage_under_tbo_reads_a_step_its_dp_group_split_as_its_micro_batches
         path.with_suffix(".engine.json").write_text(json.dumps(engine))
     bounds = {k: ENGINE[k] for k in ("max_num_seqs", "max_num_batched_tokens")}
     dp = SimpleNamespace(data_parallel_size=len(ranks), data_parallel_rank=0)
-    r = deployment(
-        tmp_path, **bounds, capture_sizes=LADDER, enable_tbo=True, parallel_config=dp
-    )
+    tbo = {"enable_tbo": True, "enable_tbo_decode": True}
+    r = deployment(tmp_path, **bounds, **tbo, capture_sizes=LADDER, parallel_config=dp)
     monkeypatch.setattr(drive_run, "_config", lambda atom_args, arch=None: r.config)
-    traced = set(population_shapes([str(directory)], tbo=True))
+    traced = set(population_shapes([str(directory)], tbo=True, tbo_decode=True))
 
-    def graph(phase, tokens, seqs, output, gathered=None, micro_batch=False):
-        shape = Shape(phase, tokens, seqs, gathered, None, micro_batch)
+    def graph(phase, t, seqs, output, gathered=None, micro_batch=False, width=None):
+        shape = Shape(phase, t, seqs, gathered, width, micro_batch)
         if shape.at(len(ranks)) in traced:
-            return {"seq": [g(tokens, 64, 64)]}
+            return {"seq": [g(t, 64, 64)]}
 
     monkeypatch.setattr(compass_run, "_op_graphs", lambda *args, **kw: graph)
     monkeypatch.setattr(compass_run, "_price_list", lambda *args: Asked())
@@ -327,7 +336,8 @@ def test_coverage_under_tbo_reads_a_step_its_dp_group_split_as_its_micro_batches
 
     served = sum(not dummy for steps in ranks for *_, dummy in steps)
     assert report["left out, by leaf kind"] == {}
-    assert report["by phase"] == {"prefill": {"steps": served, "covered": served}}
+    phase = "decode" if stated else "prefill"
+    assert report["by phase"] == {phase: {"steps": served, "covered": served}}
 
 
 def test_coverage_under_tbo_reads_one_rank_s_split_step_as_split(tmp_path):
@@ -344,6 +354,54 @@ def test_coverage_under_tbo_reads_one_rank_s_split_step_as_split(tmp_path):
     [(_, read)] = drive_run._steps(str(tmp_path), None, here, tbo=True)
 
     assert read["tbo_tokens"] == ((4500,), (4500,))
+
+
+DECODE = step_line(*DECODES[0][0][0]) | {"target_bs": 4}
+PAIR = step_line(*[(1, 900, True)] * 2)
+
+
+@pytest.mark.parametrize(
+    "ranks,tbo_decode,engine,split",
+    [
+        ([DECODE | SPLIT] * 2, True, {}, ((2, 2), (2, 2))),
+        ([DECODE | SPLIT] * 2, False, {}, None),
+        # Beside a prefilling rank no decode splits, nor does one of two rows.
+        ([DECODE, step_line((9000, 9000, False))], True, {}, None),
+        ([PAIR] * 2, True, {}, None),
+        # Lines older than the field, and ones of `--enable-tbo prefill`.
+        ([DECODE] * 2, True, {}, ValueError),
+        ([DECODE] * 2, True, {"enable_tbo_decode": False}, None),
+        # The rank whose record lacks the step may have prefilled.
+        ([DECODE, None], True, {}, None),
+    ],
+    ids=["split", "prefill-mode", "beside", "pair", "older", "ran-whole", "lacks"],
+)
+def test_coverage_and_the_bound_gate_take_a_decode_s_split_off_its_lines(
+    tmp_path, ranks, tbo_decode, engine, split
+):
+    (tmp_path / STEPS).mkdir()
+    (tmp_path / RUN_JSON).write_text(json.dumps(IDENTITY))
+    line = {"step": 0, "is_dummy_run": False, "moe_rows": 8, "d_busy_ns": 10**6}
+    for rank, own in enumerate(ranks):
+        path = tmp_path / STEPS / f"dp{rank}.jsonl"
+        path.write_text(json.dumps(line | own) if own else "")
+        path.with_suffix(".engine.json").write_text(json.dumps(engine))
+    here = dict.fromkeys(drive_run.SHAPING)
+
+    def coverage():
+        read = drive_run._steps(str(tmp_path), None, here, True, tbo_decode)
+        return {own["tbo_tokens"] for _, own in read}
+
+    def gate():
+        views = [v for _, v, _ in bound.steps(tmp_path, True, tbo_decode=tbo_decode)]
+        return {getattr(v, "micro_batch_tokens", None) for v in views}
+
+    for reader in (coverage, gate):
+        if split is ValueError:
+            with pytest.raises(ValueError, match=f"{tmp_path}: .* no `tbo_tokens`"):
+                reader()
+        else:
+            assert reader() == {split}
 
 
 @pytest.mark.parametrize(

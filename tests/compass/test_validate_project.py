@@ -88,15 +88,15 @@ def test_bound_ratios_from_prices_records_at_the_other_devices_ratios(
     assert at_ratios != own
 
 
-def _priced_here(monkeypatch, drafter=None):
+def _priced_here(monkeypatch, drafter=None, tbo=False):
     """Each cell priced in this process, by the stack and graphs `_main` uses,
     under `drafter`, a speculative config."""
     config = SimpleNamespace(
         model="m",
         tensor_parallel_size=1,
         kv_cache_dtype="bf16",
-        enable_tbo=False,
-        enable_tbo_decode=False,
+        enable_tbo=tbo,
+        enable_tbo_decode=tbo,
         enable_expert_parallel=False,
         speculative_config=drafter,
         parallel_config=SimpleNamespace(data_parallel_size=1),
@@ -175,6 +175,14 @@ def test_a_cell_under_a_drafter_states_the_drafters_seconds_apart(
     op = cell["levels"]["op"]
     # The drafter costs more than the target, and is not in its seconds.
     assert op["draft_s"]["decode"] > op["analytical_s"]["decode"]["total"] > 0
+
+
+def test_a_cell_refuses_a_recorded_decode_that_states_no_split(monkeypatch, tmp_path):
+    _priced_here(monkeypatch, tbo=True)
+    old = ran(tmp_path / "old", [{"rows": [[1, 50, True]] * 4, "rung": 4}])
+
+    with pytest.raises(ValueError, match="a decode states no `tbo_tokens`"):
+        project.cell("m", 1, json.loads(MI455.read_text()), "s", str(old), [])
 
 
 def test_a_cell_at_atoms_default_level_names_no_level_in_its_engine(
