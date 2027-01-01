@@ -22,6 +22,7 @@ import pytest
 import torch
 from test_artifact_store import stanza
 from test_backend_step_linear import _installed, view
+from test_bench_ops_real_rows import _Asked
 from test_capture_ir import MAIN, TREE, _ops, _record
 from test_dp_step_max import runner
 from test_memory_readings import WORKER
@@ -39,12 +40,18 @@ from compass.cost.artifacts import (
 from compass.cost.cost import fold_seconds
 from compass.cost.spec import MachineSpec
 from compass.cost.work import Work, gemm, price
-from compass.engines.atom.bench.ops import parts
+from compass.engines.atom.bench.ops import _real, parts
 from compass.engines.atom.capture.forward import Shape, structure
+from compass.engines.atom.drive.run import op_coverage
 from compass.engines.atom.run import _op_graphs, traced_source
 from compass.engines.atom.runner import projection
 from compass.pricing import BatchView, CostRefused, RequestShape
-from compass.pricing.op.capture import graph_key, lookup, population_shapes
+from compass.pricing.op.capture import (
+    graph_key,
+    lookup,
+    population_shapes,
+    population_steps,
+)
 from compass.pricing.op.op_graph import DRAFT, DRAFT_KV, KV, OpGraphBackend
 from compass.pricing.op.op_work import work
 
@@ -705,38 +712,81 @@ def test_a_split_step_prices_its_block_drafter_s_draft_kv_pass_whole():
     assert kv.provenance.detail.endswith("of the graph at prefill T=9 B=1")
 
 
-def test_a_split_step_s_listed_shapes_hold_every_graph_its_drafter_is_priced_from(
-    tmp_path, monkeypatch
+def _decodes(*held, query=1, **at):
+    """Each rank's line of a decode step that runs 4 rows of `query` tokens on
+    every rank, cut at 2, rank r holding `held[r]` of them and none idle."""
+    line = {"moe_rows": 4 * query * len(held), "moe_tokens": query * sum(held)}
+    line |= {"tbo_tokens": [[2 * query] * len(held)] * 2, **at}
+    idle = {"is_dummy_run": True, "rows": [[1, 1, True]]}
+    return [line | ({"rows": [[query, 9, True]] * n} if n else idle) for n in held]
+
+
+@pytest.mark.parametrize(
+    "ranks,drafts",
+    [
+        # One rank splits 9000 tokens in two rows into micro-batches of 4500.
+        (
+            [
+                {
+                    "rows": [[6000, 6000, False], [3000, 3000, False]],
+                    "tbo_tokens": [[4500], [4500]],
+                }
+            ],
+            1,
+        ),
+        (_decodes(4, 4), 0),
+        (_decodes(3, 3, target_bs=4), 0),
+        (_decodes(3, 3, rung=4), 0),
+        # Rank 0's second micro-batch is one pad row.
+        (_decodes(1, 4, target_bs=4), 0),
+        (_decodes(4, 3, 0, 0, target_bs=4), 0),
+        (_decodes(3, 3, query=2, target_bs=4), 1),
+        # Rows of one token verify no draft.
+        (_decodes(4, 4), 1),
+    ],
+    ids=["prefill", "decode", "padded", "rung", "pad", "idle", "verify", "one"],
+)
+def test_a_split_step_s_listed_shapes_are_the_graphs_it_is_priced_from(
+    ranks, drafts, tmp_path, monkeypatch
 ):
-    # One rank splits 9000 tokens in two rows into micro-batches of 4500; its
-    # block drafter and draft-KV pass run past both, on the step's whole rows.
+    # A block drafter and its draft-KV pass run past both micro-batches, on the
+    # step's whole rows; with no drafter nothing reads the whole step.
     monkeypatch.setenv("ATOM_TBO_PREFILL_MIN_TOKENS", "8192")
-    rows = [[6000, 6000, False], [3000, 3000, False]]
-    line = {"step": 0, "is_dummy_run": False, "rows": rows, "rung": None}
     (tmp_path / "steps").mkdir()
     (tmp_path / "run.json").write_text("{}")
-    line |= {"produces_output": True}
-    (tmp_path / "steps" / "dp0.jsonl").write_text(json.dumps(line) + "\n")
-    asked = set()
+    line = {"step": 0, "is_dummy_run": False, "rung": None, "produces_output": True}
+    lines = [line | {"dp_rank": r} | own for r, own in enumerate(ranks)]
+    for r, own in enumerate(lines):
+        (tmp_path / "steps" / f"dp{r}.jsonl").write_text(json.dumps(own) + "\n")
+    asked, listed_at, dp = [], _Asked(), len(ranks)
 
-    def graph(phase, t, b, output, gathered=None, draft=False, width=None, **micro):
+    def graph(phase, t, b, output, gathered=None, draft=False, width=None, **marks):
         part = {True: DRAFT, KV: DRAFT_KV}.get(draft, "")
-        shape = Shape(phase, t, b, gathered, width, **micro).at(1)
-        asked.add((part, shape, output or not part, draft))
+        shape = Shape(phase, t, b, gathered, width, **marks).at(dp, drafts)
+        asked.append((part, shape, output or not part, draft))
         return g(4, 8, 8)
 
-    split = BatchView(
-        tuple(RequestShape(*r) for r in rows),
-        produces_output=True,
-        micro_batch_tokens=((4500,), (4500,)),
+    backend = OpGraphBackend(
+        SPEC,
+        graph,
+        kv="bf16",
+        dp=dp,
+        drafts=drafts,
+        block=bool(drafts),
+        price_list=listed_at,
     )
-    OpGraphBackend(SPEC, graph, kv="bf16", drafts=1, block=True).price(split)
+    op_coverage(backend, [("", own) for own in lines if not own["is_dummy_run"]])
 
-    spec = SimpleNamespace(use_dspark=lambda: True, num_speculative_tokens=1)
-    config = SimpleNamespace(enable_tbo=True, speculative_config=spec)
-    read = {r for _, reads in parts([str(tmp_path)], config) for r in reads}
-    assert asked == read
-    whole = Shape("prefill", 9000, 2)
-    assert (DRAFT, whole, True, True) in asked
-    listed = population_shapes([str(tmp_path)], tbo=True, run_drafts=1)
-    assert {shape for _, shape, *_ in asked} == set(listed)
+    spec = SimpleNamespace(use_dspark=lambda: True, num_speculative_tokens=drafts)
+    config = SimpleNamespace(enable_tbo=True, speculative_config=drafts and spec)
+    assert set(asked) == {
+        r for _, reads in parts([str(tmp_path)], config) for r in reads
+    }
+    held = list(population_steps([str(tmp_path)], True, True, run_drafts=drafts))
+    assert {shape for _, shape, *_ in asked} == {shape for shape, _ in held}
+    halves = [(shape, own) for shape, own in held if shape.micro_batch]
+    assert [s for _, s, *_ in asked if s.micro_batch] == [s for s, _ in halves]
+    # `measure ops --coverage` asks a decode's MoE at the real rows its line states.
+    assert {(b[6], b[9]) for b in listed_at.bounds if b[0] == "decode" and b[9]} == {
+        (_real(own), own["group_rows"]) for s, own in halves if s.phase == "decode"
+    }
