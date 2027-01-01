@@ -57,6 +57,7 @@ def local_ports(monkeypatch):
     frames dropped: an open one goes on sending them to whoever binds its port
     next."""
     context = zmq.Context()
+    context.linger = 0  # a socket the collector closes never reaches `destroy`
     monkeypatch.setattr(zmq.Context, "instance", lambda: context)
     with contextlib.ExitStack() as held:
         yield lambda n: held.enter_context(
