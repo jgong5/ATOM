@@ -1452,11 +1452,10 @@ reused, with the kinds `decode` and `prefill`. A mixed step is `prefill`: every 
 prompt row launches both attention kernels. Its launch provider and its other segments read
 ATOM's runner and are left out. Jitter and waits for another request stay out, as in `09`.
 *Revised (2027-01-02, #6941):* a decode's `W_launch` takes a constant and one more past five tokens, in place of its
-tokens and rows. There vLLM leaves its own matrix kernel for torch's, which takes longer to launch: 18.7 ms at 4 and
-at 5 rows, 23.1 and 23.3 at 6 and 8. It is a launch path as a column, which the engine's provider predicts, as in
-ATOM's host law ([#2958](https://github.com/jgong5/ATOM/issues/2958#issuecomment-6729555201)), and the law names no
-kernel. The products hold 3.2 ms of the rise; why the step's other launches take 1.3 ms longer is not explained. vLLM's
-README states where the column does not hold.
+tokens and rows. There vLLM leaves its own matrix kernel for torch's, which takes longer to launch. It is a launch
+path as a column, which the engine's provider predicts, as in ATOM's host law
+([#2958](https://github.com/jgong5/ATOM/issues/2958#issuecomment-6729555201)), and the law names no kernel. vLLM's
+README states the measured launches, the part of the rise that is not explained, and where the column does not hold.
 
 **Each law's key.** A run whose settings differ from a law's key is refused, naming the
 field.

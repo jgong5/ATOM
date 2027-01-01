@@ -232,6 +232,10 @@ def refuse_unfitted(
                 f"host.laws.{kind} is {segments!r}: state {' and '.join(kinds)}, "
                 f"each {', '.join(SEGMENTS)} as three finite coefficients of at "
                 "least 0, on the step, its tokens and its rows"
-                + f"; {' '.join(PATHED)} may have a fourth, on its path" * path
+                + (
+                    f"; {' '.join(PATHED)} may have a fourth, on its path"
+                    if path
+                    else ""
+                )
                 + (f"; {' and '.join(passes)}, E alone" if passes else "")
             )

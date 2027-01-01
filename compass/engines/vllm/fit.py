@@ -57,8 +57,9 @@ def _kind(view: BatchView) -> str:
 
 
 def main(argv=None) -> None:
-    how = (FORM, "vllm_key", laws.KINDS, _kind, laws.charge)
-    serve_fit.main(argv, __doc__, *how, path=laws.path)
+    serve_fit.main(
+        argv, __doc__, FORM, "vllm_key", laws.KINDS, _kind, laws.charge, path=laws.path
+    )
 
 
 if __name__ == "__main__":
