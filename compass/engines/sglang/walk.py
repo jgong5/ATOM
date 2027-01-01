@@ -18,7 +18,6 @@ from compass.cost.work import (
 )
 
 LAYERS = "sglang.srt.layers."
-# What a model that asks `get_rope_wrapper` holds but on a gfx1250, DeepSeek's too.
 AITER_ROPE = "aiter.rotary_embedding.RotaryEmbedding"
 TYPES = engines.LayerTypes(
     embedding=LAYERS + "vocab_parallel_embedding.VocabParallelEmbedding",
@@ -29,7 +28,7 @@ TYPES = engines.LayerTypes(
     # LongRoPE's class is no subclass of the plain one. It too reads one table row a
     # token, of the long or the short table, whose scale the build multiplied in.
     # For each of Q and K its kernels are 2 mul, neg, cat and add.
-    # DeepSeek's, a subclass of the plain one, never takes a kernel of Q and K: those and a cast.
+    # DeepSeek's, a subclass of the plain one, never takes aiter's kernel: those and a cast.
     rotary={
         AITER_ROPE: lambda rope: 1,
         LAYERS + "rotary_embedding.rope_variant"
