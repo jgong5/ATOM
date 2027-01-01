@@ -57,12 +57,18 @@ SIZING = dict(
     )
     for entry in entries.split()
 )
+#: The variables that choose an all-reduce's algorithm and protocol, which size nothing.
+#: RCCL drops choices of its own where one is set at all, to any value or to none.
+CHOOSING = "NCCL_ALGO", "NCCL_PROTO", "RCCL_OVERRIDE_ALGO", "RCCL_OVERRIDE_PROTO"
 
 
-def sizing_env(ranks: int, home: str | None, **image: str) -> dict[str, str]:
+def sizing_env(
+    ranks: int, home: str | None, also: tuple = (), **image: str
+) -> dict[str, str]:
     """The variables of `SIZING` this process's environment, or a configuration
     file of RCCL's, takes off the value they have unset, or off the one the engine
-    or its `image` sets, by name; one that names a file, with its digest.
+    or its `image` sets, by name; one that names a file, with its digest. And those
+    of `also` that are set.
     RCCL looks for the user's configuration file in `home`, and its variables size
     nothing in an engine of one of `ranks`, which connects to none."""
     env = dict(os.environ)
@@ -83,6 +89,7 @@ def sizing_env(ranks: int, home: str | None, **image: str) -> dict[str, str]:
         )
     # RCCL's graph/search.cc skips its preset graphs with one of these set, if empty.
     stated |= {n: "" for n in ("NCCL_RINGS", "RCCL_TREES") if env.get(n) == ""}
+    stated |= {n: env[n] for n in also if n in env}
     for name in sorted(stated.keys() & {"NCCL_TOPO_FILE", "NCCL_GRAPH_FILE"}):
         stated[name] = hashlib.sha256(Path(stated[name]).read_bytes()).hexdigest()
     return stated
