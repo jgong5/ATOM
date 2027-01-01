@@ -381,6 +381,10 @@ def test_inductor_turns_q_and_k_in_a_kernel_each_unless_of_one_size(
         # graph made for that one row, which the rope's kernels take.
         left = len(want) - 2 * ((graph, rows) == ("stock", 1) and "llama4" in model)
         assert round(price / MACHINE.value("device.kernel_floor_s")) == left
+    if norms == "qk_norm":
+        # For each of the two rows it reads and writes Q, then K, in bf16.
+        moved = [_work(m, decode, 2, 2).bytes for m in modules[-2:]]
+        assert moved == [8 * n for n in qk]
 
 
 @pytest.mark.parametrize("kv_heads", [KV_HEADS, HEADS])

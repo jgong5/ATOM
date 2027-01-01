@@ -51,6 +51,8 @@ Embedding = _cls(L + "vocab_parallel_embedding.VocabParallelEmbedding")
 LMHead = _cls(L + "vocab_parallel_embedding.ParallelLMHead", Embedding)
 RMSNorm = _cls(L + "layernorm.RMSNorm")
 Rotary = _cls(L + "rotary_embedding.base.RotaryEmbedding")
+Rotary._force_native = False
+LongRoPE = _cls(L + "rotary_embedding.rope_variant.Phi3LongRoPEScaledRotaryEmbedding")
 Attention = _cls(L + "radix_attention.RadixAttention")
 SiluAndMul = _cls(L + "activation.SiluAndMul")
 Logits = _cls(L + "logits_processor.LogitsProcessor")
@@ -228,9 +230,6 @@ def test_a_head_under_another_name_is_the_only_one_and_an_embedding_model_has_no
 # With part of the head not rotated, each rotation of Q and K ends in a join.
 @pytest.mark.parametrize("head, kernels", [(HEAD_DIM, 10), (2 * HEAD_DIM, 12)])
 def test_an_eager_longrope_is_priced_a_floor_a_kernel(head, kernels):
-    LongRoPE = _cls(
-        L + "rotary_embedding.rope_variant.Phi3LongRoPEScaledRotaryEmbedding"
-    )
     tree, plain = _qwen3_8b(), _qwen3_8b()
     for layer in (*tree.model.layers, *plain.model.layers):
         # Of another model than Qwen3, whose plain one's kernel runs its norms too.
@@ -471,6 +470,12 @@ def test_a_minicpm_casts_q_and_k_to_rotate_them_unless_sglang_compiles_the_rotat
     native = walk.walk(layer, torch.bfloat16)
     assert _launched(native, "launch") == []
     assert (_launched(native, "rotary"), _kernels(native, "rotary")) == (own, [2])
+    # A LongRoPE has no hand-written kernel: its products promote Q and K.
+    rope = _with(LongRoPE, rotary_dim=HEAD_DIM, head_size=HEAD_DIM)
+    layer.self_attn.rotary_emb = rope
+    native = walk.walk(layer, torch.bfloat16)
+    assert _launched(native, "launch") == []
+    assert (_launched(native, "rotary"), _kernels(native, "rotary")) == (own, [10])
 
 
 @pytest.mark.parametrize("beta", [0.1, 0.0, None])
@@ -2018,13 +2023,13 @@ def test_a_deepseeks_latent_norms_share_a_kernel_but_ahead_of_up_projected_keys(
     ("backends", "device", "sarvam", "launches"),
     [
         # On a decode, a prefill with nothing cached and one of a prefix; a compiled decode.
-        (("triton", "triton"), None, False, (12, 12, 12, 2)),
-        (("aiter", "aiter"), None, False, (12, 12, 12, 2)),
-        (("triton", "triton"), "gfx95", False, (12, 12, 12, 2)),
+        (("triton", "triton"), None, False, (10, 10, 10, 2)),
+        (("aiter", "aiter"), None, False, (10, 10, 10, 2)),
+        (("triton", "triton"), "gfx95", False, (10, 10, 10, 2)),
         # The kernel that writes a decode's keys rotates them.
-        (("aiter", "aiter"), "gfx95", False, (1, 12, 12, 1)),
-        (("triton", "triton"), "gfx1250", False, (1, 12, 12, 1)),
-        (("triton", "triton"), "gfx1250", True, (12, 12, 12, 2)),
+        (("aiter", "aiter"), "gfx95", False, (1, 10, 10, 1)),
+        (("triton", "triton"), "gfx1250", False, (1, 10, 10, 1)),
+        (("triton", "triton"), "gfx1250", True, (10, 10, 10, 2)),
     ],
 )
 @pytest.mark.parametrize("native", [False, True])
