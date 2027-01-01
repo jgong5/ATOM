@@ -275,23 +275,25 @@ def population_steps(
             if dp > 1:
                 line["group_max_tokens"] = peaks[line["step"]]
                 line["group_rows"] = sent.get(line["step"])
+            rows = [(row[0], row[2]) for row in line["rows"]]
+            width = line["rung"] or line.get("target_bs")
+            rows = ran_rows(rows, width, line.get("decode_tokens"), run_drafts)
             split = splits.get(line["step"])
-            view = BatchView(
-                tuple(RequestShape(q, c, bool(d)) for q, c, d in line["rows"]),
-                line["rung"],
-                target_bs=line.get("target_bs"),
-                moe_tokens=line.get("moe_tokens"),
-                decode_tokens=line.get("decode_tokens"),
-                dp_rank=rank,
-            )
-            rows = ran_rows(view)
             try:
                 drafts = min(q for q, _ in rows) - 1
                 phase, tokens, seqs = step_shape(rows, line["rung"], drafts)
                 if tbo_decode and phase == "decode":
                     split = line.get("tbo_tokens")
                 if split:
-                    view = dataclasses.replace(view, micro_batch_tokens=split)
+                    held = [RequestShape(q, c, bool(d)) for q, c, d in line["rows"]]
+                    view = BatchView(
+                        tuple(held),
+                        line["rung"],
+                        target_bs=line.get("target_bs"),
+                        moe_tokens=line.get("moe_tokens"),
+                        micro_batch_tokens=split,
+                        dp_rank=rank,
+                    )
                     halves = micro_batches(view)
             except ValueError as exc:
                 raise ValueError(f"{name} step {line['step']} {exc}") from None
@@ -318,10 +320,10 @@ def population_steps(
                     yield draft, line
             if split:
                 for half, each in zip(halves, split):
-                    # a decode's each at the step's length, which may be a peer's
-                    alike = rows[:1] * len(half.requests)
-                    ran = alike if phase == "decode" else ran_rows(half)
-                    _, tokens, seqs = step_shape(ran, None, drafts)
+                    ran = [(r.query_tokens, r.decode) for r in half.requests]
+                    if phase == "decode":  # at the step's length, maybe a peer's
+                        ran = rows[:1] * len(ran)
+                    _, tokens, seqs = step_shape(ran, None, min(ran)[0] - 1)
                     own = {"rows": [dataclasses.astuple(r) for r in half.requests]}
                     if dp > 1:
                         own |= {

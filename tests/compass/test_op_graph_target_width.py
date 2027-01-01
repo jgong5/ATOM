@@ -714,7 +714,7 @@ def padded_record(path, lines):
 def traced(record, drafts):
     """An op graph at DP2 under a drafter of `drafts`, over the graphs `trace ops
     --population` traces from `record`, one GEMM each, every leaf priced."""
-    shapes = set(population_shapes([str(record)]))
+    shapes = set(population_shapes([str(record)], run_drafts=drafts))
 
     def graph(phase, tokens, seqs, output=True, gathered=None, draft=False, width=None):
         if Shape(phase, tokens, seqs, gathered, width).at(2, drafts) in shapes:

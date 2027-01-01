@@ -453,15 +453,15 @@ def band(rows, decode: bool) -> tuple[int, int]:
     return sum(c) // len(c), max(c)
 
 
-def ran_rows(view: BatchView) -> list[tuple[int, bool]]:
-    """`view`'s rows, each its query tokens and whether it decodes, as ATOM runs
-    them: each of a padded decode at the group's longest verify. Rows padded to
-    (`BatchView.decode_tokens`) that no such length gives are a token graph's, which
-    packs the verifies: each row at its own."""
-    rows = [(r.query_tokens, r.decode) for r in view.requests]
-    width = view.graph_rows or view.target_bs or len(rows)
-    longest, rest = divmod(view.decode_tokens or 0, width)
-    return rows if rest or longest < max(rows)[0] else [(longest, True)] * len(rows)
+def ran_rows(rows, width: int | None, padded: int | None, drafts: int) -> list:
+    """`rows`, each its query tokens and whether it decodes, as ATOM runs them under
+    a drafter of `drafts` tokens: each of a decode padded to `padded` tokens
+    (`BatchView.decode_tokens`) over `width` rows, else its own, at the group's
+    longest verify. Where `padded` gives no such length, a token graph packs the
+    verifies: each row at its own."""
+    longest, rest = divmod(padded or 0, width or len(rows))
+    alike = not rest and max(rows)[0] <= longest <= drafts + 1
+    return [(longest, True)] * len(rows) if alike else rows
 
 
 def verified(rows: Sequence[tuple[int, bool]], drafts: int) -> int:
@@ -476,11 +476,11 @@ def step_shape(
     rows: Sequence[tuple[int, bool]], rung: int | None, drafts: int = 0
 ) -> tuple[str, int, int]:
     """The shape a step of `rows`, each its query tokens and whether it
-    decodes (`ran_rows`), runs at, ``(phase, tokens, seqs)``: a decode step at `rung` when
-    it replayed one, else at its width, and any other step as a prefill of its
-    query tokens over its rows. A decode step whose rows do not each verify a
-    drafter's `drafts` tokens and one, or each decode one token (`verified`),
-    is refused."""
+    decodes (`ran_rows`), runs at, ``(phase, tokens, seqs)``: a decode step at
+    `rung` when it replayed one, else at its width, and any other step as a
+    prefill of its query tokens over its rows. A decode step whose rows do not
+    each verify a drafter's `drafts` tokens and one, or each decode one token
+    (`verified`), is refused."""
     if not all(decode for _, decode in rows):
         return "prefill", sum(q for q, _ in rows), len(rows)
     if any(q != verified(rows, drafts) + 1 for q, _ in rows):
@@ -807,6 +807,12 @@ class OpGraphBackend(CostBackend):
         )
         return dict.fromkeys(later, replace(view, requests=rows))
 
+    def _rows(self, view: BatchView) -> list:
+        """`view`'s rows as ATOM runs them (`ran_rows`)."""
+        rows = [(r.query_tokens, r.decode) for r in view.requests]
+        width = view.graph_rows or view.target_bs
+        return ran_rows(rows, width, view.decode_tokens, self.drafts)
+
     def _bound(self, view: BatchView, draft: bool = False) -> tuple:
         """What a price list reads of a step: its phase, its T and B, the rows
         its MoE gathers, None at their default (`gathered_off_default`),
@@ -843,7 +849,7 @@ class OpGraphBackend(CostBackend):
         (`BatchView.group_rows`), which the DP exchanges on RCCL are priced
         by, a drafter's None."""
         rung = view.graph_rows if self.padded and not draft else None
-        rows = ran_rows(view)
+        rows = self._rows(view)
         phase, t, b = step_shape(rows, rung, self.drafts)
         drafts = verified(rows, self.drafts) if phase == "decode" else self.drafts
         width = self.padded and (view.draft_bs if draft else view.target_bs)
@@ -913,7 +919,7 @@ class OpGraphBackend(CostBackend):
         else:
             try:
                 rung = view.graph_rows if self.padded else None
-                rows = ran_rows(view)
+                rows = self._rows(view)
                 shape = step_shape(rows, rung, self.drafts)
             except ValueError as exc:
                 reason = f"a step that {exc}"
@@ -988,18 +994,18 @@ class OpGraphBackend(CostBackend):
         except ValueError as exc:
             raise CostRefused(view, [Refusal(SOURCE, str(exc))]) from None
         at, runs, notes, origins, why = [], [], [], [], []
-        listed, longest = bool(self.resolver), ran_rows(view)[0][0]
+        listed, rows = bool(self.resolver), self._rows(view)
         for k, half in enumerate(halves):
             output = k == 1 and view.produces_output
             # the tokens each rank of the group runs in this micro-batch
             each = tuple(view.micro_batch_tokens[k])
-            ran = view.decode_tokens and longest * len(half.requests)
+            alike = view.decode_tokens and len(set(rows)) == 1
             half = replace(
                 half,
                 produces_output=output,
                 group_max_tokens=max(each),
                 group_rows=each,
-                decode_tokens=ran,
+                decode_tokens=rows[0][0] * len(half.requests) if alike else None,
             )
             shape, region = self._region(half, micro_batch=True)
             at.append(shape)

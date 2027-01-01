@@ -265,10 +265,12 @@ FINAL = BatchView((RequestShape(9, 9, False),), produces_output=True)
     [
         (VERIFY, ("decode", 2, 2, True)),
         (UNLIKE, ("decode", 2, 2, True)),
+        # A token graph of 6 rows holds the 4, and no verify is of 3.
+        (replace(VERIFY, decode_tokens=6), ("decode", 2, 2, True)),
         (FINAL, ("prefill", 9, 1, True)),
         (MIDDLE, ("prefill", 9, 1, False)),
     ],
-    ids=["verify", "unlike", "final-chunk", "middle-chunk"],
+    ids=["verify", "unlike", "packed", "final-chunk", "middle-chunk"],
 )
 def test_a_step_reads_its_drafter_s_graph_as_draft_terms(batch, shape):
     asked = []
