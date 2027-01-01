@@ -408,7 +408,7 @@ def api_server(model: str, out: Path, sock: socket.socket) -> None:
     from vllm.v1.engine.core_client import AsyncMPClient
     from vllm.v1.serial_utils import MsgpackEncoder
 
-    from compass.pricing.step.serve_record import Intake, _clocks
+    from compass.pricing.step.serve_record import Intake
 
     # It asks for the packages the CPU's kernels need, which this image lacks.
     CpuPlatform.check_and_update_config = classmethod(lambda *a: None)
@@ -426,15 +426,15 @@ def api_server(model: str, out: Path, sock: socket.socket) -> None:
         setattr(cls, name, wraps(orig)(lambda *a, **k: hook(orig, *a, **k)))
 
     async def handle(orig, serving, request, raw_request):
-        now = _clocks()
+        now = intake._clocks()
         intake.body(raw_request.scope, now)
         intake._stamp("prep", now, now)  # of a token-ID prompt no pool job is made
         return await orig(serving, request, raw_request)
 
     async def send(orig, client, request):
-        since = _clocks()
+        since = intake._clocks()
         await orig(client, request)
-        intake._stamp("send", since, _clocks())
+        intake._stamp("send", since, intake._clocks())
         held.append(
             EngineCoreOutput(request.request_id, [1], finish_reason=FinishReason.LENGTH)
         )
