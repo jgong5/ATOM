@@ -407,13 +407,12 @@ the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 a
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 
 **On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout; DP2's other is void.
-The simulated runs state `http_intake` and take a burst in as a real server does: as sent, but for a body of three reads
-or more ([#7034](https://github.com/jgong5/ATOM/issues/7034)), which swaps two of the unequal streams. The laws are
-fitted again on the same recordings with each layer of a decode step's products timed on weights of its own
-([#6962](https://github.com/jgong5/ATOM/issues/6962)). The laws before gave the unequal streams +15.6% on TPOT p90 and
--11.4% on requests/s on the pair, +43.8%, +64.0% and +12.2% at DP2, and the rest of this table the same. Without the swap
-DP2 is less far off, +16.8%, -31.6% and +9.2% under either laws. No DP2 result counts as met. The TP1 table above is
-under the laws before; under these, serve 1's unequal streams read +3.2%, +2.6% and +3.4%.
+The simulated runs state `http_intake` and take a burst in as a real server does, which swaps two of DP2's unequal
+streams ([#7034](https://github.com/jgong5/ATOM/issues/7034)). The laws are fitted again on the same recordings, each
+layer of a decode step timed on its own weights ([#6962](https://github.com/jgong5/ATOM/issues/6962)). The laws before
+gave the unequal streams +15.6% on TPOT p90 and -11.4% on requests/s on the pair, +43.8%, +64.0% and +12.2% at DP2, and
+the same elsewhere. Without the swap DP2 reads +16.8%, -31.6% and +9.2% under either laws. No DP2 result counts as met.
+The TP1 table above is under the laws before; under these, serve 1's unequal streams read +3.2%, +2.6% and +3.4%.
 
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
@@ -451,9 +450,8 @@ GPUS=0 OUT=<directory> DURATION_S=130 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl>
   On both sides a loop's first request leaves 10 ms before the rest: at an equal start, a race on
   the real host decides whether the first prompt batch takes one request or two, and where it
   took two, at 8 streams, the simulated TTFT p90 was 152% and 158% over. Each request comes on a
-  connection of its own, so the simulated server takes a burst in as sent, not smallest first, but for a
-  body over 131,072 bytes: one later body passes it for each read it needs past its second, as on a
-  real server (#7034).
+  connection of its own, so the simulated server takes a burst in as sent, not smallest first, but for
+  a body over 131,072 bytes: one later body passes it for each read it needs past its second (#7034).
   `loops.log` states each first batch's size. The conversation and the loops are this
   comparison's only loads: cc-traces from end to end is yet to be compared;
 - `stamped` records the same serve with its loads, no step held. It is not a compared serve;
