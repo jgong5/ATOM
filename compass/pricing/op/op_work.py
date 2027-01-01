@@ -1223,7 +1223,7 @@ EXTRACTORS |= {
     ),
     f"{V41}index_write:write_index_rows": _only("keys", "plan"),
     f"{V4}indexer_weights:scale_indexer_weights": _only("weights", "q_scale"),
-    # V4.1's sparse attention, bf16's (V4's bf16 prefill attentions too) and
+    # V4.1's sparse attention, bf16's (V4's bf16 prefill attention too) and
     # gfx1250's FP8 with an FP8 Q. The index lists are left out: a traced
     # prefill caches nothing, so its lists miss a later chunk's cached keys.
     **dict.fromkeys(
