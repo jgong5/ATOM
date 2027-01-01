@@ -1034,6 +1034,9 @@ EXTRACTORS = {
     f"{V4}paged_decode:_sparse_attn_v4_paged_decode_triton": _v4_decode(
         "q", "attn_sink"
     ),
+    "aiter.ops.triton.attention.pa_decode_sparse:pa_decode_sparse": _v4_decode(
+        "q", "attn_sink"
+    ),
     FLYDSL + "fused_compress_attn:flydsl_fused_compress_attn": COMPRESS,
     FLYDSL + "fused_compress_attn_hca:flydsl_hca_compress_attn": COMPRESS,
     # gfx1250's kernels for the same work, at the same arguments.
@@ -1220,12 +1223,14 @@ EXTRACTORS |= {
     ),
     f"{V41}index_write:write_index_rows": _only("keys", "plan"),
     f"{V4}indexer_weights:scale_indexer_weights": _only("weights", "q_scale"),
-    # V4.1's sparse attention, bf16's (V4's bf16 prefill attention too) and
+    # V4.1's sparse attention, bf16's (V4's bf16 prefill attentions too) and
     # gfx1250's FP8 with an FP8 Q. The index lists are left out: a traced
     # prefill caches nothing, so its lists miss a later chunk's cached keys.
     **dict.fromkeys(
         (
             "aiter.pa_sparse_prefill_opus.default",
+            "aiter.ops.triton.attention.pa_prefill_sparse:pa_prefill_sparse",
+            f"{V4}paged_2src:_sparse_attn_v4_paged_2src_triton",
             "aiter.mla_sparse_prefill_v41.default",
         ),
         _v4_decode("q", "attn_sink", "out", queries=_last),

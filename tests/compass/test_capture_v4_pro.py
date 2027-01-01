@@ -468,6 +468,11 @@ def test_the_attention_body_runs_as_a_real_step_then_the_batch_is_dummy_again(
         nm, asm = "aiter.mla:mla_decode_fwd_v4_nm", "aiter.mla_decode_v4_asm.default"
         whole = (nm, DECODE, asm, BF16_DECODE, PS_DECODE, BF16_PREFILL)
         whole += CORE["prefill"], "aiter.mla_sparse_prefill_fp8_asm.default"
+        whole += (
+            "aiter.ops.triton.attention.pa_decode_sparse:pa_decode_sparse",
+            "aiter.ops.triton.attention.pa_prefill_sparse:pa_prefill_sparse",
+            V4 + "paged_2src:_sparse_attn_v4_paged_2src_triton",
+        )
         ratios = dict.fromkeys((INDEXER, QKN, QKN_BF16), ratio)
         return {**dict.fromkeys(whole, geometry), **ratios}
 
