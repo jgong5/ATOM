@@ -2052,6 +2052,9 @@ def test_a_deepseeks_rotary_embedding_is_a_launch_an_operator_but_in_its_write(
     assert _kernels(eager, "rotary") == [2 if native else 1]
     # A kernel that writes the keys rotates them in a compiled decode too.
     assert _kernels(fused, "rotary") == [2 if native else launches[-1]]
+    # aiter's rotates Q and K in one kernel, which a compiled decode keeps.
+    for walked in rotary(_cls("aiter.rotary_embedding.RotaryEmbedding")):
+        assert _kernels(walked, "rotary") == [1]
 
 
 @pytest.mark.parametrize("cached", [0, 6144])

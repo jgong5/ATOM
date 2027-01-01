@@ -68,6 +68,7 @@ REGISTERED = [
         + ".CompressedTensorsConfig._check_scheme_supported",
         "around",
     ),
+    ("sglang.srt.layers.rotary_embedding.factory.get_rope_wrapper", "around"),
     ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"),
     ("sglang.srt.runtime_context.publish", "around"),
     (M + "prefill_delayer._State.__init__", "around"),
@@ -104,6 +105,10 @@ NAMED = {
     ): "_init_tp_model_worker",
     (M + "prefill_delayer._State.__init__", "around"): "_delay_start",
     ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"): "_resolve",
+    (
+        "sglang.srt.layers.rotary_embedding.factory.get_rope_wrapper",
+        "around",
+    ): "_rope",
     (M + "scheduler.Scheduler.on_idle", "around"): "_on_idle",
     (
         "sglang.srt.entrypoints.http_server._setup_and_run_http_server",
@@ -493,6 +498,19 @@ def test_a_qwen3_under_rl_on_policy_target_prices_a_step_without_a_card(tmp_path
         steps += [float(x.split()[1]) for x in out if x.startswith("step ")]
     plain, native = steps
     assert 0 < plain < native  # which runs a kernel an operator
+
+
+def test_a_deepseeks_rotary_embedding_is_the_gpus_with_and_without_a_scaling(tmp_path):
+    v3 = Path(__file__).parents[1] / "deepseek_v3_config.json"
+    dense = json.loads(v3.read_text()) | {"num_hidden_layers": 3}
+    plain, steps = dense | {"rope_scaling": None}, []
+    for config, *flags in (dense,), (plain,), (plain, "--rl-on-policy-target", "fsdp"):
+        (tmp_path / "config.json").write_text(json.dumps(config))
+        out = _under_a_run(tmp_path, STEP, tmp_path, *flags, machine="mi308x-node1")
+        steps += [float(x.split()[1]) for x in out if x.startswith("step ")]
+    # aiter's rotates by one kernel, whatever table it reads.
+    scaled, plain, native = steps
+    assert 0 < scaled == plain < native  # whose norms run a kernel an operator
 
 
 def test_the_mi455_b0_readings_are_at_that_machines_platform_alone():

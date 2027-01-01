@@ -145,6 +145,7 @@ def _install() -> None:
         ".CompressedTensorsConfig._check_scheme_supported",
         _check_scheme,
     )
+    around("sglang.srt.layers.rotary_embedding.factory.get_rope_wrapper", _rope)
     around("sglang.srt.runtime_context.publish", _publish(run))
     replace(MANAGERS + "io_struct.sock_recv", _sock_recv)
     # The server's own GC freeze after warmup is no request of the run's traffic:
@@ -323,6 +324,25 @@ def _check_scheme(orig, config, *args, **kwargs) -> bool:
     capability = _machine().value("device.capability")
     with mock.patch("torch.cuda.get_device_capability", lambda: capability):
         return orig(config, *args, **kwargs)
+
+
+def _rope(orig, *args, device=None, **kwargs):
+    """The rotary embedding SGLang builds on the run's GPU, where `device` names the
+    host's CPU: aiter's, or on a gfx1250, which cannot run that, SGLang's own."""
+    import torch
+    from aiter.rotary_embedding import get_rope
+    from sglang.srt.runtime_context import get_exec
+    from sglang.srt.utils.device import is_gfx1250_supported
+
+    if is_gfx1250_supported():
+        return orig(*args, **kwargs)
+    # aiter makes the table of a `rope_scaling` on the card by name.
+    arange = torch.arange
+    with mock.patch("torch.arange", lambda *a, device=None, **k: arange(*a, **k)):
+        rope = get_rope(*args, **kwargs)
+    # The walk reads the option off this, which SGLang's own class holds.
+    rope._force_native = get_exec().deterministic.rl_on_policy_target is not None
+    return rope
 
 
 def _publish(run: dict):

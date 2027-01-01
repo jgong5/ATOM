@@ -18,6 +18,8 @@ from compass.cost.work import (
 )
 
 LAYERS = "sglang.srt.layers."
+# What a model that asks `get_rope_wrapper` holds but on a gfx1250, DeepSeek's too.
+AITER_ROPE = "aiter.rotary_embedding.RotaryEmbedding"
 TYPES = engines.LayerTypes(
     embedding=LAYERS + "vocab_parallel_embedding.VocabParallelEmbedding",
     lm_head=LAYERS + "vocab_parallel_embedding.ParallelLMHead",
@@ -27,8 +29,9 @@ TYPES = engines.LayerTypes(
     # LongRoPE's class is no subclass of the plain one. It too reads one table row a
     # token, of the long or the short table, whose scale the build multiplied in.
     # For each of Q and K its kernels are 2 mul, neg, cat and add.
-    # DeepSeek's, a subclass of the plain one, never takes aiter's kernel: those and a cast.
+    # DeepSeek's, a subclass of the plain one, never takes a kernel of Q and K: those and a cast.
     rotary={
+        AITER_ROPE: lambda rope: 1,
         LAYERS + "rotary_embedding.rope_variant"
         ".DeepseekScalingRotaryEmbedding": lambda rope: 12,
         LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
@@ -420,6 +423,8 @@ def walk(
                 dims = (sum(n.dims[0] for n in (m, *norms)),)
                 past = 2 * off + (one and _turns(rope, 14) - 1)
                 m = dataclasses.replace(m, dims=dims, launches=(0, past, past))
+            elif engines._is(rope, AITER_ROPE):  # a compiled decode keeps its kernel
+                m = dataclasses.replace(m, launches=(0, 0, 0))
             elif (one or native) and (m.kind, m.kernels) == ("rotary", 1):
                 # An M-RoPE's 4 mul, sub, add and cat for each of Q and K, where no kernel
                 # takes one position a token, or a plain one's, which SGLang compiles.

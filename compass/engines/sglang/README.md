@@ -155,9 +155,9 @@ A tied model's LM head is its embedding, priced as the head it is and once more 
 Under `--enable-fp32-lm-head` a head that is not quantized writes fp32 logits, which its all-gather
 carries past one TP rank. Its product stays at the bf16 rate.
 LongRoPE's rotary embedding costs 10 launches, 12 where it rotates part of the head.
-DeepSeek's, of a checkpoint with a `rope_scaling`, costs 12, two of them casts to bf16, as PyTorch
-adds in the fp32 of its table, and two if compiled, with the option below or without, but
-one on a decode whose KV write rotates too: aiter's on a gfx95, and any on a gfx1250.
+DeepSeek's is aiter's on a gfx942 or a gfx95: one launch, compiled or not, with the option below or without.
+SGLang's own, which a gfx1250 and Sarvam take, costs 12 with a `rope_scaling`, two of them casts to bf16, as PyTorch
+adds in the fp32 of its table, and two if compiled, but one on a DeepSeek decode, whose KV write rotates too.
 A plain attention's KV write is a launch too, but a Qwen3 decode with a plain RoPE or an M-RoPE norms, rotates and writes in one,
 and a plain RoPE's prefill norms and rotates in one, or in three under `--no-enable-fused-qk-norm-rope` or `--enable-deterministic-inference`.
 Under `--rl-on-policy-target` each operator of a model's RMS norms, SiLU-and-multiply activation and
@@ -166,7 +166,7 @@ what its norms write in fp32 and, if tied, casts its head's weight in a launch, 
 as do those aiter runs for DeepSeek: its two latents', and one that also quantizes, for blocks under `weight_scale`.
 Linears in other blocks quantize their own input. A decode compiled by `--enable-torch-compile` runs its norms, activations and
 rotary embeddings in PyTorch with or without the option: a norm or an activation in one launch, and any
-rotary embedding in two, one where K is as wide as Q.
+rotary embedding but aiter's in two, one where K is as wide as Q.
 A Qwen3's kernel that writes K and V stays one. The walk reads the option
 from the rotary embedding, so that a model without one, or with LongRoPE's, keeps its price.
 On Triton an fp8 one costs two more, with KV scales four or, on a prefill, six; one if compiled.
@@ -225,7 +225,7 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
 - Over a cached prefix it projects the new tokens' keys and values twice and drops the
   first result, up to 131072 context tokens a batch. Not priced: for DeepSeek-V3 cut to
   4 dense layers on MI355X, 2k tokens over 6k cached would take 0.00017 s more than
-  their 0.008452 s.
+  their 0.008520 s.
 - It scales Devstral-2-123B's Q by 1, in eight launches a layer, for a `llama_4_scaling_beta` of
   0.0 (#6668). Not priced: at TP1 on one MI308X, a prefill of 8192 tokens would take 8.99 ms more
   (0.19%), and 32 decodes at 8192 tokens, not compiled, 1.27 ms more (2.52%).
@@ -241,8 +241,8 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
 - On Triton it writes the up-projected K of a DeepSeek prefill in two launches, where one `torch.cat` would
   do. Not priced: on one MI308X, a prefill of 512 tokens by DeepSeek-V3, cut to 4 dense layers of 12 heads,
   would take 7.0 us more (0.17%).
-- On Triton and aiter such a prefill, of a checkpoint with a `rope_scaling`, copies Q's rotated half back into Q, where
-  the cast that ends the rotary embedding could write it. Not priced: that prefill would take 7.0 us more (0.17%).
+- On Triton and aiter such a prefill copies Q's rotated half back into Q, where aiter's rotary embedding wrote it and,
+  with a `rope_scaling` on a gfx1250, SGLang's last cast could. Not priced: that prefill would take 7.0 us more (0.17%).
 - It joins the rotated Q and K of a LongRoPE or an M-RoPE each with the part of the head left as it was (#6899), which is
   empty where the whole head rotates. Not priced there: 32 decodes of MiniCPM4-8B at 512 tokens, at TP1 on one MI308X,
   not compiled, would take 112.3 us more (1.9%).
