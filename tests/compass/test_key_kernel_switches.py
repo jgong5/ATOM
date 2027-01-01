@@ -4,7 +4,7 @@ tuned-table variables (`TABLES`) change the kernels a step runs, so a law, host
 law or memory reading taken under them is keyed apart: each switch by its value
 where ATOM reads it off its default, each table by its file's content. A server
 that sets none, or sets a switch at its default, keys as before. On more than
-one rank RCCL's choice of algorithm (`CHOOSING`) is keyed too.
+one rank RCCL's settings (`CHOOSING`, `SIZING`) are keyed too.
 
 No device: `keyed_env` reads only this process's environment and RCCL's files.
 """
@@ -18,7 +18,7 @@ from test_run_step_grid import deployment
 from test_validate_bound import ENGINE, LINES, _main, record
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
-from compass.cost.measure import CHOOSING
+from compass.cost.measure import CHOOSING, SIZING
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking
 from compass.engines.atom.run import prewarm
@@ -93,7 +93,7 @@ def clean(monkeypatch, tmp_path):
     for name in list(os.environ):
         if name.startswith(TABLES):
             monkeypatch.delenv(name)
-    for name in (*CHOOSING, "NCCL_CONF_FILE"):
+    for name in (*CHOOSING, *SIZING, "NCCL_CONF_FILE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
 
@@ -197,14 +197,15 @@ WIDTHS = ("tensor", "data", "pipeline", "prefill_context")
 
 
 @pytest.mark.parametrize("width", [f"{name}_parallel_size" for name in WIDTHS])
-def test_above_one_rank_rccls_choice_of_algorithm_alone_is_keyed(monkeypatch, width):
+def test_above_one_rank_rccls_settings_alone_are_keyed(monkeypatch, width):
     assert keyed_env({width: 2}) == {}
-    monkeypatch.setenv("NCCL_MIN_NCHANNELS", "4")  # of `SIZING`
-    for name in CHOOSING:
-        monkeypatch.setenv(name, "")
+    off = {"NCCL_MAX_NCHANNELS": "4", "RCCL_CE_ALLREDUCE": "1"}
+    alone = {"PYTORCH_ALLOC_CONF": "backend:native", "NCCL_BUFFSIZE": "4194304"}
+    for name, value in (dict.fromkeys(CHOOSING, "") | off | alone).items():
+        monkeypatch.setenv(name, value)
 
     assert keyed_env({width: 1}) == {}
-    assert keyed_env({width: 2}) == dict.fromkeys(CHOOSING, "")
+    assert keyed_env({width: 2}) == dict.fromkeys(CHOOSING, "") | off
 
 
 @pytest.mark.parametrize("file", [False, True])
@@ -251,3 +252,5 @@ def test_each_reader_of_an_engines_key_states_the_algorithm(monkeypatch, tmp_pat
     for width, env in (("1", {}), ("2", engine["env"])):
         args = ["--model", str(tmp_path), "-tp", width]
         assert lacking.calibrate_inputs(args, config)["env"] == env
+    monkeypatch.setenv("NCCL_MAX_NCHANNELS", "4")
+    assert bundle._recorded()["NCCL_MAX_NCHANNELS"] == "4"

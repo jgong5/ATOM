@@ -44,7 +44,8 @@ These artifacts depend on the deployment, each through its key
     MoE merge (`ATOM_PCP_MOE_MERGE`) and the prefill token-graph buckets
     (`ATOM_TOKEN_GRAPH_SIZES`) among them; each of `KERNEL_SWITCHES` set off its default;
     each aiter tuned table (`TABLES`, an `AITER_CONFIG_*` variable) by its file's content; and,
-    above one rank, each of RCCL's `CHOOSING` (`compass/cost/measure.py`) that is set.
+    above one rank, each of RCCL's `CHOOSING` that is set and of its `SIZING` that is off its
+    unset value (`compass/cost/measure.py`).
 - **The host laws** (`Kind.HOST_LAWS`) are keyed by the host CPU, the ATOM source, the model
   and the same engine config (`compass/engines/atom/run/__init__.py` `host_key_of`).
 - **The memory readings** (`Kind.MEMORY_READINGS`) are keyed by the model, the layout

@@ -41,7 +41,7 @@ context-parallel width above one, the model config's
 variable of `READ_OFF_DEFAULT` in it when ATOM reads it off its default too,
 each of MiniMax-M3.1's amd-kernels switches (`KERNEL_SWITCHES`) set off ATOM's
 default, each aiter tuned-table variable (`TABLES`) by its file's content,
-above one rank each of RCCL's `CHOOSING` that is set,
+above one rank RCCL's settings (`RCCL`),
 and, under speculation, its method and draft width, and the digest of the
 draft's config.json where it is not the target's.
 
@@ -70,7 +70,7 @@ from types import FunctionType, SimpleNamespace
 from atom.benchmarks.results.metadata import performance_env
 from compass.cost.artifacts import Conditions, machine_platform
 from compass.cost.artifacts.provenance import readings
-from compass.cost.measure import CHOOSING, sizing_env
+from compass.cost.measure import CHOOSING, SIZING, sizing_env
 from compass.engines.atom.features import KEY as MONO
 from compass.engines.atom.run.mono_plan import keyed_entry
 from compass.engines.atom.runner.overrides import schedulable_ladder
@@ -389,18 +389,22 @@ def _remapped(pickled: bytes) -> str:
     return quant.compute_hash()
 
 
+#: RCCL's variables `keyed_env` states: `sizing_env`'s less torch's allocator's.
+RCCL = tuple(n for n in (*SIZING, *CHOOSING) if not n.startswith("PYTORCH_"))
+
+
 def keyed_env(engine: Mapping = {}) -> dict:
     """This process's performance environment as `keyed` states it: less the
     client's variables and the device selection, each of `READ_OFF_DEFAULT` in
     it only where ATOM reads it off its default, each of `KERNEL_SWITCHES` only
     where set off its default (`_switches`), each `TABLES` variable by its
-    file's content (`_tables`), and each of `CHOOSING` that is set, in a file of
-    RCCL's too, where `engine`, one rank wide where it states no width, has more."""
+    file's content (`_tables`), and each of `RCCL` as `sizing_env` states it, where
+    `engine`, one rank wide where it states no width, has more."""
     held = performance_env() | _off_default() | _switches() | _tables()
     widths = "tensor_parallel_size", "data_parallel_size", "pipeline_parallel_size", PCP
     ranks = math.prod(engine.get(width, 1) for width in widths)
     rccl = sizing_env(ranks, os.environ.get("HOME"), CHOOSING)
-    held |= {name: rccl[name] for name in CHOOSING if name in rccl}
+    held |= {name: rccl[name] for name in RCCL if name in rccl}
     return {
         k: v
         for k, v in sorted(held.items())
