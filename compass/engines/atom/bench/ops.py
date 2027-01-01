@@ -4787,7 +4787,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         row = (spec.num_speculative_tokens if spec else 0) + 1
         real = defaultdict(set)
         for s, line in steps:
-            if s.phase == "decode" and (n := _real(line)) is not None:
+            half = s.phase == "decode" and s.micro_batch
+            if (half or s in rungs) and (n := _real(line)) is not None:
                 real[s._replace(micro_batch=False)].add(n)
         for (text, context, sig), r in routed:
             shape, held = _shape(text), _marked(r)

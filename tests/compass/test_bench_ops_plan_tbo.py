@@ -266,17 +266,20 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
     """The plan's records over decode `steps` of `query` tokens a row, the rows
     each rank holds to the `pads` all pad to and cut at half of, and what
     `OpGraphBackend` asks its price list of them: a MoE and an attention, an
-    argument of which changes with its rows."""
+    argument of which changes with its rows. A step to None pads and cuts none,
+    and its ranks past the first prefill the tokens they hold."""
     (tmp_path / "pad" / "steps").mkdir(parents=True)
     (tmp_path / "pad" / "run.json").write_text("{}")
     drafts, lines = query - 1, []
     for step, (held, bs) in enumerate(steps.items()):
         dp = len(held)
         line = {"step": step, "is_dummy_run": False, "rung": None, pads: bs}
-        line |= {"moe_rows": bs * query * dp, "moe_tokens": query * sum(held)}
-        line |= {"tbo_tokens": [[bs // 2 * query] * dp] * 2, "produces_output": True}
+        real, full = query * sum(held), bs and bs * query * dp
+        line |= {"moe_rows": full or real, "moe_tokens": real, "produces_output": True}
+        line |= {"tbo_tokens": [[bs // 2 * query] * dp] * 2} if bs else {}
         for r, n in enumerate(held):
-            lines.append(line | {"dp_rank": r, "rows": [[query, 900, True]] * n})
+            rows = [[query, 900, True]] * n if bs or not r else [[n, n, False]]
+            lines.append(line | {"dp_rank": r, "rows": rows})
             with (tmp_path / "pad" / "steps" / f"dp{r}.jsonl").open("a") as file:
                 file.write(json.dumps(lines[-1]) + "\n")
 
@@ -357,14 +360,20 @@ def test_a_split_decode_is_measured_at_each_leaf_and_real_rows_a_run_asks(
 
 
 @pytest.mark.parametrize(
-    "pads, real", [("rung", {"decode B=4 R=1", "decode B=4 R=6"}), ("target_bs", set())]
+    "pads, step, real",
+    [
+        ("rung", {(3, 3): 4}, {"decode B=4 R=1", "decode B=4 R=6"}),
+        ("target_bs", {(3, 3): 4}, set()),
+        # beside a rank that prefills 37 tokens: G=40, every row real
+        ("rung", {(3, 37): None}, set()),
+    ],
+    ids=["rung", "target_bs", "beside-a-prefill"],
 )
-def test_a_padded_decode_no_split_cuts_plans_its_rung_s_real_rows_alone(
-    bench, tmp_path, monkeypatch, pads, real  # noqa: F811
+def test_a_decode_no_split_cuts_plans_its_rung_s_real_rows_alone(
+    bench, tmp_path, monkeypatch, pads, step, real  # noqa: F811
 ):
     monkeypatch.setattr(CONFIG, "enable_tbo", True)
 
-    step, sizes = {(3, 3): 4}, [1, 2, 4]
-    records, _ = _padded(bench, tmp_path, monkeypatch, step, 1, sizes, pads)
+    records, _ = _padded(bench, tmp_path, monkeypatch, step, 1, [1, 2, 4], pads)
 
     assert {r["shape"] for r in records if " R=" in r["shape"]} == real
