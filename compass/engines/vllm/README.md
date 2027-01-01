@@ -273,7 +273,9 @@ step of more rows than they were timed at.
 Each launch waits behind kernels that only read, so its products follow one another as in
 the recorded serve's held steps. Under 5 rows torch's `linear`, which times a layer's, picks a
 slower kernel than vLLM's function: 7.5 ms against 4.0 for a step of one row. So a decode step's are timed
-whole. A step with a prompt has too many row counts for that. A TP rank's are timed with `--tp`; the fitted terms hold its all-reduces.
+whole, each layer on weights of its own: one layer's, used for all, stay in the card's 256 MB cache and read
+up to 0.7 ms short at TP2. A step with a prompt has too many row counts for that. A TP rank's are timed with
+`--tp`; the fitted terms hold its all-reduces.
 
 The three runs that make the laws, in the image they are for:
 
@@ -292,6 +294,11 @@ makes the step take up to 8 times its own time, for no result
 ([#6924](https://github.com/jgong5/ATOM/issues/6924)). No term prices that: 33 such steps read
 29% low at the median. `fit` keeps every recorded step, and these pull the law for the others:
 26 of them among 668 timed prompt steps moved one serve's TTFT p90 error from +3.7% to +15.3%.
+
+**No term holds vLLM's copies ahead of each Q and K norm,** a defect of vLLM
+([#7066](https://github.com/jgong5/ATOM/issues/7066)). From two rows on a decode step runs 72 of them, 0.39 ms
+on an MI308X for Qwen3-8B. `rows` takes them and overshoots at many: on a pair's decode side, steps of 17 to
+32 rows are priced up to 18% high.
 
 `fit` prints, under `vif`, how far the other columns already hold each fitted column of a
 vector: 1 where they say nothing of it, 1e15 or more where they give it exactly. It
