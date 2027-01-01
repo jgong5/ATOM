@@ -536,6 +536,19 @@ def test_a_gather_of_token_ids_runs_inline_on_the_compute_stream():
         ),
         (SPLIT, None, False, "no op_graph holds a prefill step of 3 tokens"),
         (
+            # Three decodes in a graph of four rows: the first micro-batch is full.
+            BatchView(
+                (RequestShape(1, 9, True),) * 3,
+                moe_routed_rows=8,
+                graph_rows=4,
+                micro_batch_tokens=((2, 2), (2, 2)),
+                dp_rank=1,
+            ),
+            None,
+            False,
+            "decode step of 2 tokens over 2 sequences gathering 4 rows as a two-batch",
+        ),
+        (
             replace(SPLIT, produces_output=None),
             layers(),
             False,
@@ -547,6 +560,7 @@ def test_a_gather_of_token_ids_runs_inline_on_the_compute_stream():
         "split-send-recv",
         "no-pair",
         "uncaptured",
+        "uncaptured-padded-decode",
         "output-unsaid",
         "images",
     ],
