@@ -6,6 +6,7 @@ the fit of both from a record, and the start of a server that prices by them."""
 
 import importlib.util
 import json
+import pwd
 import re
 import sys
 from itertools import pairwise
@@ -462,6 +463,44 @@ def test_a_wider_server_starts_on_laws_of_its_own_start(start, server):
     run |= {law: entry for law, [entry] in _entries(ALONE).items()}
     with pytest.raises(ValueError, match=f"is another .*: {moved}"):
         start(run, server)
+
+
+@pytest.mark.parametrize("from_file", [False, True])
+@pytest.mark.parametrize("recorded", [False, True])  # with it set, and served without
+@pytest.mark.parametrize(
+    "name, value, sizes",
+    [
+        ("NCCL_ALGO", "Tree", False),
+        ("NCCL_PROTO", "", False),
+        ("RCCL_CE_ALLREDUCE", "1", True),
+    ],
+)
+def test_a_tp_server_refuses_laws_of_another_all_reduce(
+    start, monkeypatch, tmp_path, name, value, sizes, recorded, from_file
+):
+    def made(server, is_set):
+        """A run file's entries for `server`, made with the variable set or not."""
+        monkeypatch.delenv(name, raising=False)
+        conf = tmp_path / ".rccl.conf"
+        conf.write_text(f"{name}={value}\n" if is_set and from_file else "")
+        if is_set and not from_file:
+            monkeypatch.setenv(name, value)
+        run = {law: one for law, [one] in _entries(server).items()}
+        return run | {"memory_readings": [entry(_wide(server), MEMBER)]}
+
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: NS(pw_dir=str(tmp_path)))
+    tp2 = ALONE | {"tp_size": 2}
+    theirs, alone = made(tp2, recorded), made(ALONE, recorded)
+    ours = made(tp2, not recorded)
+    start(alone, ALONE)
+    start(ours, tp2)
+    there, here = (value, None) if recorded else (None, value)
+    said = re.escape(f" is another engine's: {name} {there!r}, this run's {here!r}")
+    for law in "step_linear", "host":
+        with pytest.raises(ValueError, match=f"^{law}.*{said}$"):
+            start(ours | {law: theirs[law]}, tp2)
+    [there], [here] = theirs["memory_readings"], ours["memory_readings"]
+    assert (there["key"] != here["key"]) == sizes
 
 
 @pytest.mark.parametrize("server", [PREFILL_SERVER, DECODE_SERVER])
