@@ -77,8 +77,8 @@ KV cache, the change keeps the tier the rest of this file gives it.
 - `KERNEL_SWITCHES`: the MiniMax-M3.1 amd-kernel switches (`ATOM_M3_AK_*`, `ATOM_P1_*`, `ATOM_M3_DRAFT_*`, ...),
   keyed where set off their default;
 - torch's allocator variables (`PYTORCH_*` of `SIZING`), where off the value they have unset;
-- `ALL_REDUCE`: `AITER_CUSTOM_AR_MAX_SIZE`, `_MIN_SIZE` and the other aiter switches that pick an all-reduce's kernel
-  or transport, keyed on more than one rank where off their default, a maximum wherever set;
+- `COLLECTIVES`: every `AITER_CUSTOM_*` and `AITER_AR_*` variable, keyed on more than one rank wherever set, at
+  aiter's default too;
 - RCCL's variables in `CHOOSING` and `SIZING` (`compass/cost/measure.py`), such as `NCCL_ALGO`, from the environment
   or RCCL's configuration file: keyed on more than one rank, one of `SIZING` only where off the value it has unset;
 - every `AITER_CONFIG_*` tuned-table variable, keyed by the file's content.

@@ -5,7 +5,7 @@ law or memory reading taken under them is keyed apart: each switch by its value
 where ATOM reads it off its default, each table by its file's content. A server
 that sets none, or sets a switch at its default, keys as before. Torch's
 allocator variables are keyed too, and on more than one rank RCCL's settings
-(`CHOOSING`, `SIZING`) and aiter's of an all-reduce (`ALL_REDUCE`).
+(`CHOOSING`, `SIZING`) and aiter's of its collectives (`COLLECTIVES`).
 
 No device: `keyed_env` reads only this process's environment and RCCL's files.
 """
@@ -29,7 +29,7 @@ from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking
 from compass.engines.atom.run import memory, prewarm
 from compass.engines.atom.run.step_grid import (
-    ALL_REDUCE,
+    COLLECTIVES,
     KERNEL_SWITCHES,
     READ_OFF_DEFAULT,
     TABLES,
@@ -99,9 +99,9 @@ def clean(monkeypatch, tmp_path):
     for name in (*PERFORMANCE_KEYS, *READ_OFF_DEFAULT, *KERNEL_SWITCHES, *NOT_KEYED):
         monkeypatch.delenv(name, raising=False)
     for name in list(os.environ):
-        if name.startswith(TABLES):
+        if name.startswith((TABLES, *COLLECTIVES)):
             monkeypatch.delenv(name)
-    for name in (*CHOOSING, *SIZING, *ALL_REDUCE, "NCCL_CONF_FILE"):
+    for name in (*CHOOSING, *SIZING, "NCCL_CONF_FILE"):
         monkeypatch.delenv(name, raising=False)
     # RCCL takes the user's file from the account's home, and not from HOME.
     account = SimpleNamespace(pw_dir=str(tmp_path))
@@ -168,12 +168,6 @@ def test_a_switch_at_its_default_keys_as_unset(monkeypatch, name):
         ("ATOM_P1_K2_SCORER", "rot2_wr2_h1024", True),
         ("PYTORCH_NO_CUDA_MEMORY_CACHING", "0", False),
         ("PYTORCH_NO_CUDA_MEMORY_CACHING", "1", True),
-        ("AITER_CUSTOM_AR_MAX_SIZE", "", False),
-        ("AITER_CUSTOM_AR_MAX_SIZE", "67108864", True),  # not as unset on gfx1250
-        ("AITER_CUSTOM_AR_MIN_SIZE", "0", False),
-        ("AITER_CUSTOM_AR_MIN_SIZE", "4096", True),
-        ("AITER_CUSTOM_AR_DISABLE_LAMPORT", "0", False),
-        ("AITER_CUSTOM_AR_DISABLE_LAMPORT", "True", True),
     ],
 )
 def test_a_switch_is_keyed_where_its_parser_reads_it_off_default(
@@ -181,8 +175,7 @@ def test_a_switch_is_keyed_where_its_parser_reads_it_off_default(
 ):
     monkeypatch.setenv(name, value)
 
-    held = keyed_env({"tensor_parallel_size": 2})
-    assert held == ({name: value} if keyed else {})
+    assert keyed_env() == ({name: value} if keyed else {})
 
 
 def test_a_table_is_keyed_by_its_files_content_not_its_path(monkeypatch, tmp_path):
@@ -219,12 +212,14 @@ WIDTHS = ("tensor", "data", "pipeline", "prefill_context")
 
 
 @pytest.mark.parametrize("width", [f"{name}_parallel_size" for name in WIDTHS])
-def test_above_one_rank_alone_an_all_reduces_settings_are_keyed(monkeypatch, width):
+def test_above_one_rank_alone_a_collectives_settings_are_keyed(monkeypatch, width):
     assert keyed_env({width: 2}) == {}
     off = {"NCCL_MAX_NCHANNELS": "4", "RCCL_CE_ALLREDUCE": "1"}
-    off |= dict.fromkeys(CHOOSING, "") | dict.fromkeys(ALL_REDUCE, "1")
+    off |= dict.fromkeys(CHOOSING, "") | {"AITER_AR_1STAGE": "0"}
+    off["AITER_CUSTOM_AR_MAX_SIZE"] = "67108864"  # aiter's default
     torchs = {"PYTORCH_ALLOC_CONF": "backend:native"}
-    for name, value in (off | torchs | {"NCCL_BUFFSIZE": "4194304"}).items():
+    unset = {"NCCL_BUFFSIZE": "4194304", "AITER_CUSTOM_AR_MIN_SIZE": ""}
+    for name, value in (off | torchs | unset).items():
         monkeypatch.setenv(name, value)
 
     assert keyed_env({width: 1}) == torchs
@@ -326,7 +321,7 @@ def test_each_reader_of_an_engines_key_states_the_algorithm(monkeypatch, tmp_pat
     config = deployment(tmp_path, max_num_seqs=8, capture_sizes=[1, 2, 4, 8]).config
     args = ["--model", str(tmp_path), "-tp", "2"]
     assert lacking.calibrate_inputs(args, config)["env"] == engine["env"]
-    for name in ("NCCL_MAX_NCHANNELS", "AITER_CUSTOM_AR_MIN_SIZE"):
+    for name in ("NCCL_MAX_NCHANNELS", "AITER_CUSTOM_AR_MIN_SIZE", "AITER_AR_1STAGE"):
         monkeypatch.setenv(name, "4")
         assert bundle._recorded()[name] == "4"
 
@@ -340,6 +335,8 @@ def test_the_calibrate_command_sets_each_variable_as_it_is_set_here(
     )
     env = {"NCCL_CONF_FILE": str(conf), "NCCL_TOPO_FILE": str(path), BF16: str(path)}
     env["NCCL_MAX_NCHANNELS"] = ""  # no key states it, and it hides the file's
+    env |= {"AITER_CUSTOM_AR_MAX_SIZE": "0", "AITER_AR_1STAGE": "1"}
+    env["PYTORCH_NO_CUDA_MEMORY_CACHING"] = "1"
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     config = deployment(tmp_path, max_num_seqs=8, capture_sizes=[1, 2, 4, 8]).config
