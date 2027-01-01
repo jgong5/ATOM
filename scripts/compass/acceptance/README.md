@@ -502,7 +502,9 @@ the same recordings, since #6971 refuses the first ones (they lack a decode grap
 
 **On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, each layout on laws of its own recordings,
 seeds 6180 and 7180, the pair's 6180 and 8180. Each serve is valid by the rule above, decided before its errors were
-read. Each cell holds the conversation, 1, 8 and 32 streams, and the unequal streams:
+read. TP2's law prices one prompt of 321 to 384 new tokens behind 25,000 or more cached 31% to 38% short: AITER makes more
+work groups than the card has units, which no law prices ([#7059](https://github.com/jgong5/ATOM/issues/7059)).
+Each cell holds the conversation, 1, 8 and 32 streams, and the unequal streams:
 
 | Serve | TTFT p90, % | TPOT p90, % | Requests/s, % |
 |---|---|---|---|
