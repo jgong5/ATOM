@@ -484,6 +484,25 @@ are of card `0001:82:00.0`, PTL disabled. The largest errors of each three, simu
 - **Not read apart by these serves:** prompt steps of 512 new tokens or fewer, held out 19% off at p90 on
   seeds 6903 and 6904, and those whose requests all have one new token, 22%.
 
+**On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, each layout on laws of its own recordings,
+seeds 6180 and 7180, the pair's 6180 and 8180. Each serve is valid by the rule above, decided before its errors were
+read. Each cell holds the conversation, 1, 8 and 32 streams, and the unequal streams:
+
+| Serve | TTFT p90, % | TPOT p90, % | Requests/s, % |
+|---|---|---|---|
+| TP2 | +8.8, +3.7, +3.3, +4.4, +4.9 | -2.4, +0.7, -2.2, -1.2, +2.2 | +0.3, -1.1, +2.3, +0.7, -0.3 |
+| DP2, 1 | +4.3, +0.3, **+13.6**, +3.8, -3.8 | -1.6, -1.2, -2.4, -0.4, **+15.1** | -0.4, +0.7, -0.0, -0.1, -8.9 |
+| DP2, 2 | +4.4, +0.1, **+14.0**, +3.7, **+92.4** | -1.5, -1.0, -2.4, +2.7, **+22.2** | -0.5, +0.6, -0.1, -0.4, **-13.1** |
+| DP2, 3 | +4.3, +0.2, **+13.8**, +3.7, -4.2 | -1.6, -1.0, -2.4, +2.7, **+29.6** | -0.6, +0.5, -0.2, -0.4, **-12.8** |
+| prefill-decode | -0.5, +1.5, +2.4, -7.1, +9.3 | -0.8, +0.3, -2.5, **-19.2**, +1.0 | +0.8, -0.5, -0.0, +8.1, +2.2 |
+
+- **DP2's misses are different batches, not prices** ([#7034](https://github.com/jgong5/ATOM/issues/7034)). In nine other orders of the first sends the simulated
+  unequal streams read 0.97 to 7.7 s on TTFT p90 and 63 to 128 ms on TPOT p90. One run cannot grade this row.
+- **The pair's miss at 32 streams:** a prompt's KV write ends only with the prompt step launched after it, which
+  no law prices ([#7025](https://github.com/jgong5/ATOM/issues/7025)).
+- **The pair's unequal streams** depend on the order too: the real servers take a burst as sent, the simulated
+  ones smallest first, since the router keeps its connections open. As sent, TTFT p90 reads -1% to +50%.
+
 ## `engine_tests.sh`
 
 ```
