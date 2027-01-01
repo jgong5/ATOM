@@ -6,6 +6,7 @@ core adds a step's device and host seconds up, on steps worked by hand, and what
 the worker refuses and logs."""
 
 import copy
+import io
 import json
 import logging
 import re
@@ -578,3 +579,51 @@ def test_a_refused_step_leaves_no_earlier_steps_output(load):
     with pytest.raises(CostRefused):
         worker.execute_model(NS(**vars(DECODE), total_num_scheduled_tokens=1))
     assert worker.sample_tokens(None) is None
+
+
+@pytest.mark.parametrize("seed", ["6910", "7910"])
+def test_a_recordings_long_prompts_have_cached_text_before_the_longest_alone(
+    monkeypatch, tmp_path, seed
+):
+    scripts = Path(__file__).parents[3] / "scripts/compass/acceptance"
+    monkeypatch.syspath_prepend(scripts)
+    import vllm_laws as module
+
+    calls, now = [], MagicMock()
+    pool = now.return_value.__enter__.return_value
+    pool.submit.side_effect = lambda send, *told: send(*told) and MagicMock(
+        **{"done.return_value": False}
+    )
+
+    def urlopen(asked):
+        body = json.loads(asked.data)
+        calls.append((body["max_tokens"], body["prompt"]))
+        choice = {"token_ids": [0] * body["max_tokens"]}
+        return io.StringIO(json.dumps({"choices": [choice] * len(body["prompt"])}))
+
+    monkeypatch.setattr(module, "ThreadPoolExecutor", now)
+    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    monkeypatch.setattr(module.urllib.request, "urlopen", urlopen)
+    for name in ("CONCURRENCY", "COUNTS", "BESIDE"):
+        monkeypatch.setattr(module, name, ())
+    module.drive("http://server", "model", seed, str(tmp_path / "log"), "tp1")
+
+    streams = {tuple(s[:9]): s for _, [s] in calls[: len(module.STREAMS)]}
+    calls = calls[len(module.STREAMS) :]
+    assert len(calls) == 2 * module.LONG
+    assert {len(rows) for _, rows in calls[::2]} == set(range(1, 13))
+    behind = 0
+    for tokens, prompts in calls[1::2]:
+        new = []
+        for prompt in prompts:
+            stream = streams.get(tuple(prompt[:9]), [])
+            cached = next(
+                (i for i, (a, b) in enumerate(zip(prompt, stream)) if a != b),
+                min(len(prompt), len(stream)),
+            )
+            new.append((len(prompt) - cached, cached))
+        assert tokens == 1 and 2 <= len(new) <= 6
+        assert min(new)[0] >= 598 and sum(n for n, _ in new) <= 16000
+        assert not any(cached for _, cached in sorted(new)[:-1])
+        behind += max(new)[1] > 0
+    assert module.LONG / 3 < behind < module.LONG * 2 / 3

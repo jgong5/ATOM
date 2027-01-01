@@ -286,6 +286,12 @@ than one place in the batch, and all of one length; and prompts of unequal lengt
 step. It must also reach the simulated serve's request counts and contexts, or that serve's
 steps are extrapolated. Record two such serves, for `fit` to pick `k` by.
 
+**Keep a prompt with cached text from running beside a longer prompt.** vLLM's prefill kernel
+makes the step take up to 8 times its own time, for no result
+([#6924](https://github.com/jgong5/ATOM/issues/6924)). No term prices that: 33 such steps read
+29% low at the median. `fit` keeps every recorded step, and these pull the law for the others:
+26 of them among 668 timed prompt steps moved one serve's TTFT p90 error from +3.7% to +15.3%.
+
 `fit` prints, under `vif`, how far the other columns already hold each fitted column of a
 vector: 1 where they say nothing of it, 1e15 or more where they give it exactly. It
 refuses none. In the hundreds, these columns take each other's cost, so the law can be far
