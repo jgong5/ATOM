@@ -2,10 +2,9 @@
 """DeepSeek-V4-Pro's attention kernels, priced from each leaf's own arguments.
 
 Each extractor matches a hand count on one shape: what a leaf reaches by index
-(the KV pool, the rotary cache) stays out of its bytes, and the attention, whose
-lists are sized for a decode's longest row or a prefill with nothing cached, and
-the indexer run over the entries the layer geometry their leaves state gives
-each row.
+(the rotary cache) stays out of its bytes, and the attention, whose lists are sized
+for a decode's longest row or a prefill with nothing cached, and the indexer run
+over the entries the layer geometry their leaves state gives each row.
 """
 
 import pytest

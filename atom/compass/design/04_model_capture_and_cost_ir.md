@@ -1078,16 +1078,16 @@ Owner's [ruling on #1489](https://github.com/jgong5/ATOM/issues/1489#issuecommen
   at decode it writes each token's window row to the destination rows of that ratio's
   class, which `bench.ops.V4_METADATA` binds to `v4_swa_dest_{dense,csa,hca}`.
   DeepSeek-V4's prefill attention (the fp8 KV cache's
-  `aiter.pa_sparse_prefill_fp8_opus.default`, and the bf16 one's
+  `aiter.pa_sparse_prefill_fp8_opus.default`, gfx1250's
+  `aiter.mla_sparse_prefill_fp8_asm.default` and the bf16 one's
   `aiter.pa_sparse_prefill_opus.default`) states the same three: it is
   passed the prefix index list and indptr of that ratio's class, which
-  `bench.ops.V4_METADATA` binds to `kv_{indices,indptr}_prefix_{swa,csa,hca}`
+  `bench.ops.V4_METADATA` binds for the first to `kv_{indices,indptr}_prefix_{swa,csa,hca}`
   ([ruling on #3023](https://github.com/jgong5/ATOM/pull/3040#issuecomment-6730173331),
   extended to the bf16 leaf by [#3038](https://github.com/jgong5/ATOM/issues/3038)). The
   bf16 leaf is V4.1's sparse attention's operator, so `bench.ops.V4_SHARED` binds it so
-  only on a step holding V4's prefill lists. gfx1250's
-  `aiter.mla_sparse_prefill_fp8_asm.default` states the three too. A prefill is
-  traced with nothing cached, so its lists name none of a later chunk's cached keys.
+  only on a step holding V4's prefill lists. A prefill is traced with nothing cached,
+  so its lists name none of a later chunk's cached keys.
   DeepSeek-V4.1's sparse attention (`capture.forward.V41_ATTENTION`, over its FP8 pool
   `V41_FP8_ATTENTION`, and on gfx950 `V41_FUSED_ATTENTION`, which also rotates and
   quantizes its query and casts its output, [#4603](https://github.com/jgong5/ATOM/issues/4603)),
