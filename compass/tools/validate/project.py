@@ -82,9 +82,9 @@ def cell(model: str, tp: int, machine: dict, store: str, record: str, atom_args)
 
     spec = Reads(MachineSpec.from_mapping(machine))
     config, _, priced = bound.backends(model, tp, atom_args, spec, store, [record])
-    report = bound.gate(
-        [record], priced, config.enable_tbo, config.speculative_config is not None
-    )
+    mtp = config.speculative_config is not None
+    tbo = config.enable_tbo, mtp, config.enable_tbo_decode
+    report = bound.gate([record], priced, *tbo)
     steps = hashlib.sha256()
     for path in sorted(Path(record, "steps").glob("dp*[0-9].jsonl")):
         steps.update(path.read_bytes())
