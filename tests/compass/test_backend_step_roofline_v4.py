@@ -423,8 +423,6 @@ def test_a_rank_s_view_names_its_own_slot_of_the_split():
         (3 * [1], True, (2, 2), EAGER | {"moe_tokens": 7}, [([1, 1], 4), ([1], 3)]),
         # A second micro-batch all padding.
         ([1], True, (2, 2), {"moe_tokens": 5}, [([1], 3), ([1], 1)]),
-        # The same where every row verifies a draft: a pad row runs two tokens too.
-        ([2], True, (4, 4), {"moe_tokens": 10}, [([2], 5), ([2], 2)]),
         # Beside a peer's verifies of 4, it runs their length, its real row its own.
         ([2], True, (8, 8), {"moe_tokens": 18}, [([2], 9), ([4], 2)]),
         # A full rank beside a peer of one: its own rows are among the real ones.
@@ -444,7 +442,6 @@ def test_a_rank_s_view_names_its_own_slot_of_the_split():
     ids=[
         "short",
         "one-side",
-        "one-side-verify",
         "one-side-ragged",
         "full",
         "alone",

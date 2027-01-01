@@ -369,7 +369,7 @@ PAIR = step_line(*[(1, 900, True)] * 2)
         ([DECODE, step_line((9000, 9000, False))], True, {}, None),
         ([PAIR] * 2, True, {}, None),
         # Lines older than the field, and ones of `--enable-tbo prefill`.
-        ([DECODE] * 2, True, {}, ValueError),
+        ([PAIR | {"target_bs": 4}] * 2, True, {}, ValueError),
         ([DECODE] * 2, True, {"enable_tbo_decode": False}, None),
         # The rank whose record lacks the step may have prefilled.
         ([DECODE, None], True, {}, None),

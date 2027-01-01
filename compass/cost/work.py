@@ -1716,9 +1716,9 @@ def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
 
     Each holds its real rows alone, a lower bound, or one pad row where it has none,
     in a decode as long as the group's longest verify: it launches every kernel all
-    the same. Beside a pad row, which routes to no
-    expert, `moe_tokens` is the fewest real rows the group can run there, as long as
-    each rank's verifies have one length: a rank of unlike ones can run fewer.
+    the same. Beside a pad row, which routes to no expert, `moe_tokens` is the fewest
+    real rows the group can run there, as long as each rank's verifies have one
+    length: a rank of unlike ones can run fewer.
     """
     own, split = sum_tokens(view.requests), view.micro_batch_tokens
     pairs = list(zip(*split))
