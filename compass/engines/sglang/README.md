@@ -156,8 +156,7 @@ Under `--enable-fp32-lm-head` a head that is not quantized writes fp32 logits, w
 carries past one TP rank. Its product stays at the bf16 rate.
 LongRoPE's rotary embedding costs 10 launches, 12 where it rotates part of the head.
 DeepSeek's on a gfx942 or a gfx95 is aiter's: one launch, compiled or not, with the option below or without.
-SGLang's own for DeepSeek's kind of `rope_scaling`, which DeepSeek takes on a gfx1250 and Sarvam on any GPU, costs 12.
-Two of the 12 are casts to bf16, as PyTorch adds in the fp32 of its table.
+SGLang's own for DeepSeek's kind of `rope_scaling`, which DeepSeek takes on a gfx1250 and Sarvam on any GPU, costs 10.
 Compiled, SGLang's own costs two, with the option below or without.
 Either costs one on a DeepSeek decode whose KV write rotates too: one by aiter's attention on a gfx95, and any on a gfx1250.
 A plain attention's KV write is a launch too, but a Qwen3 decode with a plain RoPE or an M-RoPE norms, rotates and writes in one,
@@ -204,8 +203,8 @@ These attentions launch more around their rotary embedding, by the table `AROUND
   token: at one TP rank inside the norm, so for a launch and no bytes. Past one rank each is copied for
   the all-gather, and the gathered whole again inside the norm. A compiled decode runs one launch a norm,
   with the copy inside it. The copy ahead of the gather stays a launch.
-- MiniCPM casts Q and K to fp32, rotates them in it, and casts them back. An eager step is priced these, as a
-  hand-written kernel or an operator a launch rotates there, but under `--rl-on-policy-target` for a LongRoPE alone.
+- MiniCPM casts Q and K to fp32, rotates them in it, and casts them back. An eager step is priced these
+  where a hand-written kernel rotates, which reads the table in Q's dtype: in bf16 it would write other numbers.
 - Ministral-3 scales Q by its positions, in eight launches, three if compiled. A `llama_4_scaling_beta` of 0.0, as
   Devstral-2-123B's, runs them for nothing: SGLang could skip them, so they are not priced (below).
 - MiniCPM3 copies its latents in and out, priced at five launches, or three for one token. SGLang runs
@@ -251,13 +250,14 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
   MI308X, a decode of one row at 512 tokens by DeepSeek-V3, cut to 3 dense layers, not compiled, would take 5.3 us more (0.6%).
 - It joins the rotated Q and K of a LongRoPE or an M-RoPE each with the part of the head left as it was (#6899), which is
   empty where the whole head rotates. Not priced there: 32 decodes of MiniCPM4-8B at 512 tokens, at TP1 on one MI308X,
-  not compiled, would take 112.3 us more (1.9%).
+  not compiled, would take 112.3 us more (2.3%).
   The same holds for a plain rotary embedding under `--rl-on-policy-target` (#6907), whose 32 such decodes of Qwen3-8B
   would take 126.4 us more (1.8%).
 - Where it rotates in PyTorch it derives the same cos and sin from the positions in every layer, and casts Q and K, a
-  Qwen3's or a MiniCPM's, in launches beside a rotation it compiles, which could cast them (#6945, #6958). Not priced:
-  those 32 decodes of MiniCPM4-8B would take 561.6 us more (10.7%), of which one layer still needs 17.6 us, and those
-  of Qwen3-8B 189.5 us more (2.7%).
+  Qwen3's, a MiniCPM's or a DeepSeek's, in launches beside the rotation, which could cast them (#6945, #6958, #6978).
+  Not priced: those 32 decodes of MiniCPM4-8B would take 561.6 us more (11.3%), and 256.7 us for the casts (5.2%), and
+  those of Qwen3-8B 189.5 us more (2.7%). Nor is one layer's read of the table, 1.8 us a step: a kernel that takes the
+  positions, as a plain rotary embedding's does, reads it itself.
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
@@ -364,13 +364,17 @@ decode that replays none and one for a step with a prompt, over
 [vLLM's columns](../vllm/README.md#step-law-and-host-law) of the same names, a prompt step's as plain
 sums, `k` = 1. A decode that replays a graph is priced at the graph's
 rows, its padding ones last at one token of context. A run refuses a decode of a kind the
-recordings lack, so let them hold batches past the largest graph too. `fit` picks
+recordings lack, so let them hold batches past the largest graph too, their rows, longest and
+mean context drawn apart. A decode's `D` also holds the device's time between two steps back to back,
+the median of its kind's, less the recorder's own part. A prompt step's does not. `fit` picks
 the decode vectors' one `k` from two recordings or more, and takes 1 with one. `slots` in the law
 says why for decodes and prompts.
 A prompt step too short to fill the card costs one pass over its longest cached context. `longest_excess`
 is what that context exceeds the step's new times cached tokens over `at_once` by, at least 0. `fit` picks
 `at_once` by the held-out errors of two recordings or more; with one it is 0, and so is the column.
-A law fitted before these columns or vectors is refused: fit it again. A step priced outside the recorded range logs
+A law fitted before these columns or vectors is refused: fit it again. One with no `graph` vector is
+refused as a server that replays graphs starts; one from a recording without the time between steps loads and
+leaves it out. A step priced outside the recorded range logs
 `compass step extrapolated:` and the price's source.
 
 `host.laws` gives the scheduler's seconds, each a coefficient on the step, its tokens and
@@ -438,6 +442,7 @@ By these laws a run is still off by the following, of Qwen3-8B on one MI308X:
 | A prompt's launch waits for the step before (#6144, above) | The earlier result is early by 11 to 12 ms after a decode and 39 to 40 after a prompt. A short prompt behind a cached prefix ends early too, by the same wait: also where its launch sets its end |
 | An idle server's prompt step, beyond the 1.1 ms its `W_graph` states | 0.5 to 1.6 ms early, cause not isolated |
 | A prompt step of 5 to 16 tokens on an idle card ([#6890](https://github.com/jgong5/ATOM/issues/6890)) | [2.1 to 2.6 ms early](https://github.com/jgong5/ATOM/issues/6890#issuecomment-8251305215): on this card aiter has a tuned kernel for this model's qkv product at 8 and 16 rows alone, and checks and converts its arguments again at each of the 36 calls, which is most of the error |
+| A prompt step of one token on an idle card ([#6928](https://github.com/jgong5/ATOM/issues/6928)) | 2 to 3 ms late: for a checkpoint with a `rope_scaling`, as the recorded one's YaRN, SGLang copies the queries and keys at each layer before it norms them, from two tokens on, 72 launches a step |
 | Scattered KV pages ([#6228](https://github.com/jgong5/ATOM/issues/6228)) | Cheap: 46 ms of a 10,137-token prompt's 1,276 |
 | The step law's columns say how uneven a batch is, not which kernel ran, [read on three serves of decodes and one of prompts](https://github.com/jgong5/ATOM/issues/6481) | Decode steps 3.1% at p90, those in a graph of over 34 rows 7.5%, prompt steps 13.4% at p90 held out, the slowest tenth of them 8.3%, those whose requests all have one new token 21.7%, and one prompt of 256 to 3,072 new tokens behind 25,000 to 120,000 cached 11.9% |
 | A prompt alone in its step costs less for each new token times a cached one the longer it is: 9.1 ns at 641 to 767 new tokens, 6.2 past 3,072. The law has one price, 6.9, by the many of 256 to 3,072 ([#6888](https://github.com/jgong5/ATOM/issues/6888)) | One of over 3,072 new tokens behind 20,000 cached or more is priced 8.4% long at the median, 0.46 s, and 11.0% at most |

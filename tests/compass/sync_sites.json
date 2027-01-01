@@ -5626,6 +5626,18 @@
    "mechanism_why": "a context-variable read, which cannot park"
   },
   {
+   "id": "compass/engines/sglang/record.py::Recorder._start::events[-1].synchronize()::device_sync#0",
+   "file": "compass/engines/sglang/record.py",
+   "symbol": "Recorder._start",
+   "call": "events[-1].synchronize",
+   "expr": "events[-1].synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "the recorder waits for its own events, which it times at the start with nothing between",
+   "mechanism": "K9",
+   "mechanism_why": "in the scheduler of a recording serve, which only the recording command starts; it runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
    "id": "compass/engines/sglang/record.py::Recorder._end::step.end.query()::event_poll#0",
    "file": "compass/engines/sglang/record.py",
    "symbol": "Recorder._end",

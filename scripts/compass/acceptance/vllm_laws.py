@@ -12,23 +12,27 @@ card GPUS OUT: writes OUT, until SIGTERM, the state of the rocm-smi GPUs, and be
     host.jsonl, the host's, for the engine core of the container it runs in
 tokenizer MODEL LAWS HOST: states in the host law of LAWS, fitted on HOST, what MODEL's
     tokenizer and vLLM's hash of a prompt's blocks take here, timed alone on the text
-    aiperf makes cc-traces' prompts of
+    aiperf makes cc-traces' prompts of, and what its API server takes to take a request in
 split SIM REAL: where the seconds between a simulated run and a real one are,
     and both sides' steps of each load behind it by kind, and requests of no bar
 """
 
 import bisect
 import json
+import multiprocessing
+import os
 import random
 import re
 import signal
+import socket
 import sys
+import tempfile
 import time
 import urllib.request
 from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
+from functools import partial, wraps
 from itertools import accumulate, pairwise, product
 from operator import itemgetter
 from pathlib import Path
@@ -50,14 +54,21 @@ ADDED, ANSWER, SHORT = 1000, 300, 100
 #: that it can.
 COUNTS, DECODES = (6, 8, 11, 16, 24, 32) + (2, 3, 4, 5) * 6, 22
 STREAMS = [84000] * 2 + [36000] * 2 + [10000] * 32
-#: Last, two prompts of PROMPTS_BESIDE new tokens, one after another, beside each of these counts of
+#: Then two prompts of PROMPTS_BESIDE new tokens, one after another, beside each of these counts of
 #: requests that decode BESIDE_DECODES tokens, their contexts drawn between BESIDE_CONTEXT.
 BESIDE, BESIDE_DECODES, BESIDE_CONTEXT = [*range(8, 16)] * 5, 60, (2000, 20000)
 PROMPTS_BESIDE = (50, 511)
+#: Last, LONG calls of 2 to 6 prompts of 600 new tokens or more at once, 16,000 in all at most,
+#: each beside 1 to 12 requests that decode; half the calls have cached text before their
+#: longest prompt. None has it before a shorter one: vLLM's kernel then loops over it for
+#: the longest prompt's tiles too, a defect no law is to hold.
+LONG = 120
 #: The seed of the text `tokenizer` times.
 SEED = 5988
 #: The prompts `tokenizer` times, in tokens, eight of each length.
 TOKENIZED = (500, 8000, 24000, 72000, 216000)
+#: The prompts whose completions `tokenizer` sends vLLM's API server alone, in tokens.
+TAKEN = (100, *PROMPTS, 140000) * 12
 
 
 def _rocm_smi(gpus: str) -> tuple[int, ...]:
@@ -113,7 +124,7 @@ def mixes(rng: random.Random) -> list[list[tuple[int, int]]]:
 
 
 def drive(url: str, model: str, seed: str, log: str, layout: str, rank="") -> None:
-    from sglang_laws import worded
+    from sglang_laws import _spread, worded
 
     headers = {"Content-Type": "application/json"}
     if rank:
@@ -171,24 +182,40 @@ def drive(url: str, model: str, seed: str, log: str, layout: str, rank="") -> No
             done(f"contexts {[tokens for _, tokens in call]}")
         if layout == "pd":  # no server of a pair runs a prompt beside a decode
             return
-        low, high = BESIDE_CONTEXT
+
+        def short() -> list[list[int]]:
+            return [text(rng, rng.randint(*PROMPTS_BESIDE))]
+
+        def long() -> list[list[int]]:
+            count, cached = rng.randint(2, 6), rng.random() < 0.5
+            new = [_spread(rng, 600, 16000 // count) for _ in range(count - 1)]
+            new.append(_spread(rng, 600, 16000 - sum(new)))
+            rng.shuffle(new)
+            prompts = []
+            for tokens in new:
+                stream = rng.choice(streams[:4] * 3 + streams[4:])
+                told = cached and tokens == max(new)
+                start = stream[: _spread(rng, 1000, len(stream))] if told else []
+                prompts.append(start + text(rng, tokens))
+            return prompts
+
+        beside = [(count, [short] * 2) for count in rng.sample(BESIDE, len(BESIDE))]
+        beside += [(1 + i % 12, [long]) for i in range(LONG)]
         with ThreadPoolExecutor(1) as pool:
-            for count in rng.sample(BESIDE, len(BESIDE)):
-                sizes = [
-                    round(low * (high / low) ** rng.random()) for _ in range(count)
-                ]
+            for count, draws in beside:
+                sizes = [_spread(rng, *BESIDE_CONTEXT) for _ in range(count)]
                 rows = [
                     rng.choice([s for s in streams if len(s) >= tokens])[:tokens]
                     for tokens in sizes
                 ]
                 running = pool.submit(send, rows, BESIDE_DECODES)
                 time.sleep(rng.uniform(0.3, 0.5))
-                for _ in range(2):
-                    send([text(rng, rng.randint(*PROMPTS_BESIDE))], 1)
+                for draw in draws:
+                    send(draw(), 1)
                 if running.done():
-                    sys.exit("vllm_laws: a short prompt found no request decoding")
+                    sys.exit("vllm_laws: a prompt found no request decoding")
                 running.result()
-                done(f"2 prompts beside contexts {sizes}")
+                done(f"prompts beside contexts {sizes}")
 
 
 def card(indexes: str, out: str) -> None:
@@ -363,8 +390,112 @@ def state_term(path: Path, entry: dict, tok, calls: dict, others: dict) -> None:
     print(f"the host beside them: {json.dumps(serve_record.host_state(rows))}")
 
 
+def api_server(model: str, out: Path, sock: socket.socket) -> None:
+    """vLLM's own API server on `sock`, on no device, stamping into `out` what it does with
+    each completion request. A stand-in for its engine core answers them with a token each
+    once as many are in as the last one asks tokens: no answer falls among a burst's."""
+    # Read as vLLM is imported: its CPU platform, and a context past the model's.
+    os.environ |= {"VLLM_TARGET_DEVICE": "cpu", "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1"}
+    import uvloop
+    import zmq
+    from starlette.applications import Starlette
+    from vllm.entrypoints.common.cli_args import make_arg_parser
+    from vllm.entrypoints.launchers.api_server import entry
+    from vllm.entrypoints.openai.completion.serving import OpenAIServingCompletion
+    from vllm.platforms.cpu import CpuPlatform
+    from vllm.utils.argparse_utils import FlexibleArgumentParser
+    from vllm.v1.engine import EngineCoreOutput, EngineCoreOutputs, FinishReason
+    from vllm.v1.engine.core_client import AsyncMPClient
+    from vllm.v1.serial_utils import MsgpackEncoder
+
+    from compass.pricing.step.serve_record import Intake, _clocks
+
+    # It asks for the packages the CPU's kernels need, which this image lacks.
+    CpuPlatform.check_and_update_config = classmethod(lambda *a: None)
+    intake, held = Intake(), []
+    intake.out = lambda: out
+    ends = [f"ipc://{out}/{name}" for name in ("in", "out")]
+    core, outputs = (zmq.Context.instance().socket(k) for k in (zmq.DEALER, zmq.PUSH))
+    core.identity = bytes(2)  # rank 0
+    core.connect(ends[0])
+    core.send(b"")  # it is ready
+    outputs.connect(ends[1])
+
+    def around(cls, name: str, hook) -> None:
+        orig = getattr(cls, name)
+        setattr(cls, name, wraps(orig)(lambda *a, **k: hook(orig, *a, **k)))
+
+    async def handle(orig, serving, request, raw_request):
+        now = _clocks()
+        intake.body(raw_request.scope, now)
+        intake._stamp("prep", now, now)  # of a token-ID prompt no pool job is made
+        return await orig(serving, request, raw_request)
+
+    async def send(orig, client, request):
+        since = _clocks()
+        await orig(client, request)
+        intake._stamp("send", since, _clocks())
+        held.append(
+            EngineCoreOutput(request.request_id, [1], finish_reason=FinishReason.LENGTH)
+        )
+        if len(held) == request.sampling_params.max_tokens:
+            answers = EngineCoreOutputs(outputs=held)
+            outputs.send_multipart(MsgpackEncoder().encode(answers))
+            held.clear()
+
+    async def answered(client, method, *args, engine):
+        return ("generate",) if method == "get_supported_tasks" else None
+
+    AsyncMPClient._call_utility_async = answered
+    around(Starlette, "__call__", intake.app)
+    around(OpenAIServingCompletion, "create_completion", handle)
+    around(AsyncMPClient, "add_request_async", send)
+    parser = make_arg_parser(FlexibleArgumentParser())
+    args = parser.parse_args(["--model", model, "--max-model-len", "262144"])
+    engine = dict(zip(("input_address", "output_address"), ends))
+    uvloop.run(entry.run_server_worker("", sock, args, engine))
+
+
+def intake_term(model: str, alone: list[int], bursts: list[int]) -> tuple:
+    """The ``http_intake`` term of vLLM's API server on this host, or None, and what to
+    print of it: by completions of `alone` tokens each, one after another and in a drawn
+    order, and then `bursts` of that many at once."""
+    from sglang_laws import PROMPT, _body, complete
+
+    from compass.cost.records import INTAKE_RECORD
+    from compass.pricing.step import serve_fit
+
+    rng = random.Random(SEED)
+    spawned = multiprocessing.get_context("spawn").Process
+
+    def ask(tokens: int, count: int = 1) -> None:
+        draws = [
+            [rng.randrange(1000, 100000) for _ in range(tokens)] for _ in range(count)
+        ]
+        complete(address, [_body(model, draw, count) for draw in draws])
+
+    with tempfile.TemporaryDirectory() as out:
+        # A request waits on the socket for the server to start, and ends with it.
+        with socket.create_server(("127.0.0.1", 0)) as sock:
+            address = "{}:{}".format(*sock.getsockname())
+            server = spawned(
+                target=api_server, args=(model, Path(out), sock), daemon=True
+            )
+            server.start()
+        ask(PROMPT)  # the first request finds a cold server
+        os.truncate(Path(out, INTAKE_RECORD), 0)
+        for tokens in rng.sample(alone, len(alone)):
+            ask(tokens)
+        for count in bursts:
+            ask(PROMPT, count)
+        server.terminate()
+        server.join()
+        return serve_fit.fit_intake([Path(out)])
+
+
 def tokenizer(model: str, laws: str, at: str) -> None:
     import vllm
+    from sglang_laws import BURSTS
     from vllm.config.cache import CacheConfig
     from vllm.config.model import DEFAULT_RENDERER_NUM_WORKERS
     from vllm.tokenizers import get_tokenizer, hf
@@ -411,6 +542,10 @@ def tokenizer(model: str, laws: str, at: str) -> None:
         for token in ids[:ANSWER]:
             output.update([token], False)
         streamed.append((time.perf_counter() - began) / len(ids[:ANSWER]))
+    intake, told = intake_term(model, TAKEN, BURSTS)
+    print(f"http_intake{'' if intake else ' not stated'}: {told}")
+    entry.pop("http_intake", None)  # an earlier timing's
+    entry |= {"http_intake": intake} if intake else {}
     state_term(
         path, entry, tok, calls, {"decode_stream": {"fixed_s": median(streamed)}}
     )

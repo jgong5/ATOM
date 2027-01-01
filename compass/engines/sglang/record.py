@@ -16,7 +16,10 @@ kind of step (`laws.KINDS`).
 Eager steps go in fours, as vLLM's do (`serve_record.KINDS`): a long kernel, queued once
 the attention's metadata is made, holds the first's kernels until all are launched, and
 that step gives its device seconds. A step that replays a graph is not held: it launches
-in 1 to 2 ms, and its own events time it. `--stamps` holds no step.
+in 1 to 2 ms, and its own events time it. `--stamps` holds no step. What a queued step
+waits on the device behind the one before it is its ``gap_s``. The recorder's own part of
+that and of the step, ``recorder_s``, is timed at the start: an event's to the second one
+after it, with nothing between.
 
 The API server stamps each chat or completion request it takes in (`Intake`) into `D`'s
 `INTAKE_RECORD`, by which `fit` states the host law's ``http_intake`` term.
@@ -38,7 +41,6 @@ import json
 import os
 import statistics
 import sys
-import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -47,11 +49,16 @@ import torch
 
 from compass.cost import node
 from compass.cost.artifacts import Kind, keyed_platform
-from compass.cost.records import INTAKE_RECORD
 from compass.engines.sglang import laws, project
 from compass.engines.sglang.plugin import MANAGERS, OPENAI, RECORD_ENV, REQUEST_JOBS
 from compass.pricing.step import serve_record
-from compass.pricing.step.serve_record import KINDS, _blocked_s, _event, _evicted_s
+from compass.pricing.step.serve_record import (
+    KINDS,
+    _blocked_s,
+    _clocks,
+    _event,
+    _evicted_s,
+)
 
 IDLE_EVERY_S = 0.1
 #: A launch over this many times its kind's median is a slow one.
@@ -108,19 +115,25 @@ class Recorder:
             runner = scheduler.model_worker.model_runner
             self.graphs, _ = get_batch_sizes_to_capture(runner)
         self.kfd = node.KFD / "proc" / node.kfd_pid()
-        self.blocked, self.hold, hold_s = serve_record._blocked(), None, None
-        if told["hold"]:
-            self.hold, hold_s = serve_record._size(self.kfd, None)
+        self.blocked = serve_record._blocked()
+        hold, hold_s = serve_record._size(self.kfd, None)
+        hold()  # until all of these are queued
+        events = [_event() for _ in range(201)]
+        events[-1].synchronize()
+        apart = (a.elapsed_time(b) for a, b in zip(events, events[2:]))
+        self.hold, self.ended = hold if told["hold"] else None, None
         settings = {name: getattr(resolved, name) for name in sorted(laws.RECORDED)}
         allowed, self.out = serve_record._allowed(), []
         head = {
             "keys": keys,
             "settings": settings,
-            "hold_s": hold_s,
+            "hold_s": hold_s if told["hold"] else None,
+            "recorder_s": statistics.median(apart) / 1e3,
             "allowed": allowed,
         }
         for name, line in ("engine-dp0", allowed), ("worker-dp0-0", head):
             self.out.append(Path(told["out"], f"{name}.jsonl").open("w", buffering=1))
+            line = {"pid": os.getpid(), **line}
             self.out[-1].write(json.dumps(line, default=str) + "\n")
         self.steps, self.since = collections.deque(), KINDS.index("free")
         self.count, self.idled = 0, float("-inf")
@@ -164,7 +177,9 @@ class Recorder:
         step.engine["logprobs"] = view.logprobs is not None
         step.engine["graph_rows"] = view.graph_rows
         step.row["evicted_s"] = -_evicted_s(self.kfd)
-        self.stream, step.start = torch.cuda.current_stream(), _event()
+        self.stream = torch.cuda.current_stream()
+        if view.graph_rows is not None:  # an eager one starts once it is `prepared`
+            step.start = _event()
         self.blocked_before = _blocked_s(self.blocked)
         step.row["read_s"] = time.monotonic() - launched
         return orig(worker, batch, *args, **kwargs)
@@ -244,17 +259,17 @@ class Recorder:
                     return
                 step.row["elapsed_s"] = step.start.elapsed_time(step.end) / 1e3
                 step.row["evicted_s"] += _evicted_s(self.kfd)
+                if self.ended and not (
+                    step.row["exposed"] or step.row["kind"] == "held"
+                ):
+                    step.row["gap_s"] = self.ended.elapsed_time(step.start) / 1e3
+                self.ended = step.end
             self.steps.popleft()
             for file, line in zip(self.out, (step.engine, step.row)):
                 file.write(json.dumps(line) + "\n")
 
 
-def _clocks() -> tuple[int, int]:
-    """The host's clock and this thread's CPU clock, in ns."""
-    return time.monotonic_ns(), time.thread_time_ns()
-
-
-class Intake:
+class Intake(serve_record.Intake):
     """The API server's work on each chat and completion request, stamped as
     `step_linear_fit.fit_intake` reads it, but for the ``wait`` of a burst's marks: this
     server's loop calls the app for a request only once it has submitted the pool job of
@@ -264,8 +279,6 @@ class Intake:
     `/tokenize`'s or one refused, is closed by a ``send`` as it ends, and a request's
     sends after its first are the loop's `other` work. `/generate` and `/v1/messages` do
     not go through `handle`, and are not taken for requests, nor is one over gRPC."""
-
-    file = None  # until its first request, and nothing is stamped
 
     def __init__(self):
         self.taken = contextvars.ContextVar("compass_taken", default=None)
@@ -282,38 +295,15 @@ class Intake:
             manager + "_handle_batch_output": self.other,
         }
 
-    def _stamp(self, kind: str, since: tuple, until: tuple, size: int = 0) -> None:
-        if self.file is None:
-            return
-        (start, cpu), (end, end_cpu) = since, until
-        thread = threading.get_ident()
-        line = f"{end} {thread} {kind} {start} {size} {end_cpu} {cpu}\n"
-        os.write(self.file, line.encode())  # whole, from any thread
-
-    def app(self, orig, app, scope, receive, send):
-        called, read, sizes = _clocks(), [], []
-
-        async def received():
-            if not read:
-                read.append(_clocks())
-            message = await receive()
-            sizes.append(len(message.get("body", b"")))
-            return message
-
-        scope["compass_intake"] = called, read, sizes
-        return orig(app, scope, received, send)
+    def out(self) -> Path:
+        return Path(json.loads(os.environ[RECORD_ENV])["out"])
 
     async def handle(self, orig, serving, request, raw_request):
         """The request is read and parsed, and its pool job comes next."""
         now, scope = _clocks(), getattr(raw_request, "scope", {})
         if "compass_intake" not in scope:  # as the gRPC bridge's stand-in for a request
             return await orig(serving, request, raw_request)
-        called, read, sizes = scope["compass_intake"]
-        if self.file is None:
-            path = Path(json.loads(os.environ[RECORD_ENV])["out"], INTAKE_RECORD)
-            self.file = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o644)
-        self._stamp("app", called, called)
-        self._stamp("body", read[0], now, sum(sizes))
+        self.body(scope, now)
         self.taken.set(taken := SimpleNamespace(sent=False))
         try:
             return await orig(serving, request, raw_request)

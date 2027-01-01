@@ -96,6 +96,14 @@ def _post(address: str, path: str, body: bytes, headers: dict | None = None):
     return connection
 
 
+def complete(address: str, bodies: list[bytes]) -> None:
+    """Sends the completions `bodies` at once, a moment after the ones before ended."""
+    time.sleep(0.1)
+    for sent in [_post(address, "/v1/completions", body) for body in bodies]:
+        if b"[DONE]" not in sent.getresponse().read():
+            raise ValueError("a completion did not end")
+
+
 def _asked(engine: str, seed: str) -> Iterator[tuple]:
     """Each load of `loops`: its number of streams, whether a comparison grades it, and
     each stream's prompts with the tokens each is to answer."""
@@ -304,13 +312,17 @@ def _calls(rng: random.Random) -> tuple[list[list[int]], list[tuple]]:
     for count in [*range(1, len(SLOTS) + 1)] * 6:
         rows = [(*row, 1) for row in _contexts(rng, cuts, count)]
         calls.append(([], rows, rng.randint(4, 9)))
-    # Wider graphs, and past the widest: eager. Rows share a slot.
-    wide = (35, 512, (4, 9), 14), (513, 600, (12, 23), 16)
+    # Wider graphs, and past the widest: eager. Rows share a slot, and one row's length
+    # is drawn apart: so the rows, the mean context and the longest vary each by itself.
+    wide = (35, 512, (4, 9), 14), (513, 900, (9, 13), 32)
     for low, high, answers, batches in wide:
         for _ in range(batches):
-            top = _spread(rng, 200, 6000)
+            top, longest = _spread(rng, 200, 6000), _spread(rng, 1000, 12000)
             slots = rng.choices(range(len(SLOTS)), k=rng.randint(low, high))
             rows = [(slot, _short(rng, cuts[slot], top), 1) for slot in slots]
+            slot = rng.randrange(len(SLOTS))
+            cut = max(c for c in cuts[slot] if c <= longest)
+            rows[rng.randrange(len(rows))] = slot, cut, 1
             calls.append(([], rows, rng.randint(*answers)))
     for i in range(216):
         count = rng.choice((1, 1, 2, 3, 4, 6, 8, 12, 16, 24))
@@ -346,12 +358,8 @@ def drive(address: str, model: str, seed: str, log: str) -> None:
         if got != [tokens] * len(prompts):
             raise ValueError(f"an answer is not of {tokens} tokens")
 
-    def complete(sizes: list[int]) -> None:
-        bodies = [_body(model, draw(size), 2) for size in sizes]
-        time.sleep(0.1)
-        for sent in [_post(address, "/v1/completions", body) for body in bodies]:
-            if b"[DONE]" not in sent.getresponse().read():
-                raise ValueError("a completion did not end")
+    def ask(sizes: list[int]) -> None:
+        complete(address, [_body(model, draw(size), 2) for size in sizes])
 
     cuts, calls = _calls(rng)
     # A request's own node, and its slot's that end within its cached tokens.
@@ -368,9 +376,9 @@ def drive(address: str, model: str, seed: str, log: str) -> None:
 
         done(f"prefix tree nodes: median {median(depths):.0f}, most {max(depths)}")
         for size in rng.sample(LONE, len(LONE)):
-            complete([size])
+            ask([size])
         for count in BURSTS:
-            complete([PROMPT] * count)
+            ask([PROMPT] * count)
         done(f"{len(LONE)} completions alone, {len(BURSTS)} bursts")
         slots = [draw(size) for size in SLOTS]
 

@@ -426,3 +426,43 @@ def test_above_tp_1_a_model_that_shards_its_tokens_is_refused_by_name(
     assert drafted == why
     with pytest.raises(CostRefused, match=r"unclassified modules: Qwen4ExpModel"):
         StepRooflineBackend(MACHINE, found).price(step)
+
+
+@pytest.mark.parametrize(
+    "fused, tuned, one_row, normed, lone",
+    [
+        (1, 0, 1, 1, 2),
+        (1, 0, 1, 0, 3),
+        (1, 0, 0, 1, 4),
+        (1, 1, 1, 1, 4),
+        (0, 0, 1, 1, 4),
+    ],
+    ids=["its own", "routed before", "no kernel", "gfx942", "shared apart"],
+)
+def test_a_lone_row_launches_two_kernels_where_more_rows_launch_four(
+    monkeypatch, fused, tuned, one_row, normed, lone
+):
+    """`moe_decode_single_token` routes in the first of its two kernels, where the
+    top experts' weights are normalized. Other rows take the top k, a sort, a
+    quantization and the experts."""
+    from compass.engines.atom.run import modules
+
+    experts = Module("experts", "moe", (8, 8, 2, 4, 4, 1, 1, 0, 48), "fp8", kernels=3)
+    monkeypatch.setattr(modules, "_moe", lambda *_: experts)
+    block = _stub("Qwen4ExpSparseMoeBlock", "atom.models.qwen4_exp")
+    block.fuse_shared, block.use_gfx942_tuned_moe = bool(fused), bool(tuned)
+    block._single_token_supported = lambda: bool(one_row)
+    moe = _stub("FusedMoE", "atom.model_ops.moe", renormalize=bool(normed))
+    found = modules._classify(moe, "experts", block)
+    found = [found] if isinstance(found, Module) else found[:-1]
+
+    def launches(step):
+        seconds = sum(_cost(found, step, MACHINE).values())
+        return pytest.approx(seconds / MACHINE.value("device.kernel_floor_s"))
+
+    row = RequestShape(1, 9, True)
+    assert lone == launches(BatchView((row,), graph_rows=1))
+    assert 4 == launches(BatchView((row, row), graph_rows=2))
+    # A padded row and a verify's draft are rows too.
+    assert 4 == launches(BatchView((row,), graph_rows=2))
+    assert 4 == launches(BatchView((RequestShape(2, 9, True),), graph_rows=1))

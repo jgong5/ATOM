@@ -17,7 +17,7 @@ from compass.core import clock_transport
 from compass.core.clock import ClockAuthority
 from compass.engines.atom.drive import serve
 from compass.engines.atom.topology import single_engine_table
-from tests.compass.held_ports import held_ports
+from tests.compass.held_ports import held_ports, local_ports  # noqa: F401
 
 #: Another process: a listener on each port it is given, on every address and
 #: then on 127.0.0.1, printing each bind's errno, 0 when it bound.
@@ -101,3 +101,26 @@ def test_each_server_listener_binds_a_held_port(listen):
     with held_ports(1) as [port], contextlib.ExitStack() as stack:
         listen(stack, port)
         assert _connects(port)
+
+
+@pytest.fixture
+def next_binder():
+    """Once the test and its `local_ports` are done, binds the port the test put
+    here, and reads what comes in."""
+    ports = []
+    yield ports
+    with zmq.Context() as context, context.socket(zmq.PULL) as sock:
+        sock.bind(f"tcp://127.0.0.1:{ports[0]}")
+        assert not sock.poll(500), sock.recv()
+
+
+def test_local_ports_are_held_and_a_frame_no_one_read_goes_to_no_later_owner(
+    next_binder, local_ports  # noqa: F811
+):
+    next_binder.append(local_ports(2))
+    for port in (next_binder[0], next_binder[0] + 1):
+        with socket.socket() as other, pytest.raises(OSError):
+            other.bind(("", port))
+    sock = zmq.Context.instance().socket(zmq.PUSH)
+    sock.connect(f"tcp://127.0.0.1:{next_binder[0]}")
+    sock.send(b"stray")

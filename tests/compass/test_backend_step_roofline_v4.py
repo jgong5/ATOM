@@ -511,7 +511,8 @@ for case, (method, backend, off, combine, fp4, v2) in json.loads(sys.argv[2]).it
     )
     block = torch.nn.Module()
     block.tp_size, block.experts = 1, moe
-    walked[case] = [[m.kind, m.name, *m.wire] for m in walk(block)]
+    walked[case] = [[m.kind, m.name, *m.wire] for m in walk(block)
+                    if m.kind != "launch"]
 print(json.dumps(walked))
 """
 #: Method, all-to-all backend, ATOM_DISABLE_MORI_EP, ATOM_MORI_COMBINE_QUANT,
@@ -757,7 +758,8 @@ def _fused_silu(**method):
     )
     block = torch.nn.Module()
     block.tp_size, block.experts = 1, moe
-    return [(m.kind, m.name, m.fmt, m.act) for m in walk(block)]
+    walked = [(m.kind, m.name, m.fmt, m.act) for m in walk(block)]
+    return [m for m in walked if m[0] != "launch"]
 
 
 @pytest.mark.parametrize(

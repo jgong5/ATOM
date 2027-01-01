@@ -392,6 +392,25 @@ def test_a_dummy_runs_what_its_own_row_runs_with_and_without_a_token_graph(spec)
 
 
 @BOUND
+def test_a_rank_with_no_request_skips_the_same_modules_where_the_step_splits(spec):
+    # Each half of the idle rank runs one row, without a token graph, so neither the
+    # attention's kernel nor its projection. The rank with requests runs all three.
+    modules = [
+        Module("kernel", "gemm", (64, 8), layer=0, runs=(True, False, False)),
+        Module("proj", "gemm", (32, 8), layer=0, runs=(True, True, False)),
+        Module("rest", "gemm", (8, 8), layer=0),
+    ]
+    split = ((4, 1), (6, 1))
+    busy = dataclasses.replace(prefill((10, 10)), dp_rank=0, micro_batch_tokens=split)
+    own = prefill((1, 1)).requests
+    idle = dataclasses.replace(busy, requests=own, dp_dummy=True, dp_rank=1)
+    rest = 2 * _module(gemm(1, 8, 8), spec)
+    assert _cost(modules, idle, spec) == {"roofline.tbo": pytest.approx(rest)}
+    every = sum(_module(gemm(n, w, 8), spec) for n in (4, 6) for w in (64, 32, 8))
+    assert _cost(modules, busy, spec) == {"roofline.tbo": pytest.approx(every)}
+
+
+@BOUND
 def test_a_prefills_token_graph_runs_its_launches_at_the_bucket(spec):
     # 5 tokens in an 8-token graph, a peer's 6 beside: the projection runs on 8 rows
     # and the MoE moves both ranks' 8. The attention, the experts, the LM head and the
@@ -646,7 +665,7 @@ for case, pool, fused, draft_kv in [
     padded[case] = [m.name for m in mods
                     if m.replay and m.runs[2] and not m.draft]
     lists[case] = [[m.layer, m.replay, m.kernels, *m.dims] for m in mods
-                   if m.kind == "launch"]
+                   if m.kind == "launch" and m.dims]
     rotary[case] = {}
     for name, step in steps.items():
         cost = prices.price(step)
@@ -771,6 +790,8 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
     # The native group-32 linears read fp8: the Q and KV latents' GEMM.
     assert sum(n for k, n in found.items() if k[0] == 0 and k[2:] == latents) == 40
     assert target["moe", moe] == 40
+    # A launch routes each layer, fused with its placement or not, and each draft stage.
+    assert target["launch", ()] == 40 and counted[5, 0, "launch", ()] == 3
     # Each layer's Q and KV norms in one launch, and the final norm: the
     # block's run in its mixes, the compressor's and the indexer's in theirs.
     assert {k[1]: n for k, n in target.items() if k[0] == "norm"} == {
@@ -899,7 +920,7 @@ def test_a_dummys_tail_runs_all_of_its_layers_but_the_attention(built, case):
     the gathers of its rows, residual and position, and the reduction of its streams.
     Layer 20's first mix runs on the full rows.
     """
-    ffn = ("gate", "experts", "shared_experts")
+    ffn = ("gate", "experts", "experts.topk", "shared_experts")
     ffn += ("shared_experts.gate_up_proj", "shared_experts.w2")
     parts = ("", ".attn_hc", ".attn.zeros", *(f".ffn.{n}" for n in ffn))
     runs = {f"layers.{i}{part}" for i in range(20, 40) for part in parts}
@@ -1082,7 +1103,7 @@ for mode in "auto", "off":
     os.environ["ATOM_DSV41_A8W4_ATTN"] = mode
     a8w4[mode] = [[[m.dims, m.write] for m in walk(tree) if m.kind == "rotary"],
                   [m.act for m in walk(tree) if m.kind == "sparse_attention"],
-                  [m.dims[-1] for m in walk(tree) if m.kind == "launch"],
+                  [m.dims[-1] for m in walk(tree) if m.kind == "launch" and m.dims],
                   [[m.dims, m.runs] for m in walk(tree) if m.kind == "replay_launch"
                    and m.dims[0] and m.name.startswith("layers.")]]
 from atom.config import CUDAGraphMode

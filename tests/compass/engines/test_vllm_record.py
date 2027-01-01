@@ -13,7 +13,9 @@ import os
 import re
 import sys
 import time
+from contextlib import nullcontext
 from operator import attrgetter
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
@@ -359,6 +361,54 @@ def test_a_serve_is_not_recorded_beside_another_process(recording, monkeypatch):
     with pytest.raises(ValueError, match="held before the start"):
         recording.module.main([*flags, "--", "m"])
     assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "process, ended",
+    [
+        (None, False),
+        ("engine-dp0", False),
+        ("worker-dp0-0", False),
+        ("worker-dp0-0", True),
+    ],
+)
+def test_a_serve_the_host_moved_is_refused(
+    recording, start, monkeypatch, tmp_path, process, ended
+):
+    pids, own = {"engine-dp0": os.getpid(), "worker-dp0-0": 0}, f'"pid": {os.getpid()}'
+    status = "Cpus_allowed_list:\t{}\nMems_allowed_list:\t0-1\n".format
+    for pid in ("self", *pids.values()):
+        (tmp_path / f"proc/{pid}").mkdir(parents=True)
+        (tmp_path / f"proc/{pid}/status").write_text(status("0-223"))
+    monkeypatch.setattr(serve_record, "PROC", tmp_path / "proc/self")
+    monkeypatch.setattr(serve_record, "watch_host", Path.touch)
+    monkeypatch.setattr(measure, "_platform", lambda gpus: None)
+    monkeypatch.setattr(measure, "_quiet", lambda gpus, when: None)
+    monkeypatch.setattr(node, "_device", lambda gpus: [])
+    monkeypatch.setattr(node, "hip_visible", lambda gpus: "0")
+    whole = recorded(recording, start(), [step({"a": 4}, new=[_new("a", 4)])])
+    worker = tmp_path / "worker-dp0-0.jsonl"
+    worker.write_text(worker.read_text().replace(own, '"pid": 0'))
+    # The server writes its files, the host moves a process or it ends, and the recording
+    # is stopped. No process outlives the server.
+    (tmp_path / "status").write_text(status("0-55,112-167"))
+    pid = pids.get(process, "self")
+    run = f"trap : TERM; cd {tmp_path}; cp *-dp*.jsonl out; "
+    run += f"{'rm -r' if ended else 'cp status'} proc/{pid}; "
+    run += "kill -INT $PPID; sleep 60; rm -r proc"
+    args = NS(gpu=[0], out=tmp_path / "out", image="a", host="n", serve=["m"])
+    told = f"{process}'s process {pid} "
+    if ended:
+        told += f"ended before the recording was stopped; see {args.out / 'server.log'}"
+    else:
+        told += "might run on CPUs 0-223 at its start and 0-55,112-167 at its end, so "
+        told += "something on the host moved it"
+    with pytest.raises(ValueError, match=told) if process else nullcontext():
+        serve_record.serve(args, ["sh", "-c", run], "RECORD")
+    assert (args.out / "node.json").exists() == (not process)
+    if not process:
+        assert serve_record.read(args.out)["steps"] == whole["steps"]
+        assert not any("pid" in told for told in whole["node"]["processes"].values())
 
 
 def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):

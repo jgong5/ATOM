@@ -314,20 +314,24 @@ named alone reads the earlier ones' there:
 - `record` serves Qwen3-8B on `mvp_compare.sh`'s flags under vLLM's recorder
   (`compass/engines/vllm/README.md`), warms it as `mvp_compare.sh` does, and sends the load
   at the head of `vllm_laws.py`: sessions of two turns at each concurrency, single
-  completions, batches of long and short contexts, and prompts under 512 tokens beside 8 to
-  15 requests that decode. It does so once for each seed of `SEEDS` (`6588 7588`), and with
+  completions, batches of long and short contexts, prompts under 512 tokens beside 8 to 15
+  requests that decode, and 120 calls of 2 to 6 longer prompts at once beside 1 to 12. `pd` gets
+  neither of the last two, each `dp2` rank all. It does so once for each seed of `SEEDS` (`6588 7588`), and with
   `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=3600`: two long steps in a row can pass a real serve's 300 s;
 - `operators` times a layer's matrix products at each row count, and a decode step's, alone
   on the card, in 65 minutes;
 - `fit` fits both laws once on all the recordings into `OUT/laws`, and prints their held-out
-  errors and the check of a step's elapsed time;
+  errors and the check of a step's elapsed time. It keeps every timed step, those vLLM's defect
+  #6924 slows too, and they pull the law for the others (`compass/engines/vllm/README.md`);
 - `tokenizer` times the model's tokenizer on this host's CPUs and states it as the `tokenizer`
   term of `OUT/laws/host.json`, which `mvp.sh` carries into the run file: an encode, a whole
   decode and the hash of a prompt's blocks, of the size the law's key states, by their tokens,
   and a streamed answer's detokenization per token. Each call is alone, an encode or a whole
   decode on vLLM's own pool of tokenizer copies, on the text aiperf makes cc-traces' prompts
   of, for another text's tokens take another time each. It prints the term's error at each
-  length from 500 to 216,000 tokens. Run it again after `fit`, which writes `OUT/laws` anew;
+  length from 500 to 216,000 tokens. It then states
+  [`http_intake`](../../../compass/engines/vllm/README.md#request-intake). Run it
+  again after `fit`, which writes `OUT/laws` anew;
 - `compare` runs `mvp_compare.sh vllm` at the layout under them into `OUT/compare`, and samples the
   card beside its real serve into `OUT/card.json`, and the host into `OUT/host.jsonl`;
 - `split` divides the seconds between the two sides, over the turns both finished, into time
@@ -345,6 +349,15 @@ serve, at 3 to 4% of one CPU: how many CPUs are busy, and the clock and NUMA nod
 core runs on, with its sibling thread's busy time. A reading of more than 30 busy CPUs is a burst.
 The host law leaves out each free step that met one, `record` warns where bursts take over 3% of the
 serve, and `split` prints the real serve's. The laws hold for the state they were recorded in.
+
+`record` of either engine fails as it stops, and writes no `node.json`, where the CPUs an engine core,
+a scheduler or a worker may run on are not those it stated at its start: something on the host, such
+as `numad`, moved it. A move before that statement, or away and back since, is not seen.
+In what `fit` prints, a `numa_nodes` of two nodes in a record's host state, beside stated CPUs of one
+in `node`'s `processes`, is such a move; at `dp2` and `pd` the node read may be another scheduler's.
+`fit` prints neither for recordings it refuses to pool: fit one of them alone to see them.
+`MVP_RUN_ARGS=--cpuset-cpus=<one node's CPUs>`, set before `<MVP_CONTAINER>_rec` is made, starts every
+recording on the same CPUs; this was not tried.
 
 The recorded serve, the operators and the fit run in `<MVP_CONTAINER>_rec`, which
 `mvp_env.sh` makes when it is absent. `MODEL`, `TRACES`, `DURATION_S`, `WAIT_S`,
@@ -393,13 +406,14 @@ the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 a
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 
 **On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout; DP2's other is void.
-One draw decides DP2's row: the order of the first sends alone moves its simulated TTFT p90 from 1.3 to 4.4 s.
+The simulated runs state `http_intake`. One draw decides DP2's row: the order of the first sends alone moved its
+simulated TTFT p90 from 1.3 to 4.4 s, measured without that term.
 
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
-| TP2 | -0.9%, -6.4% | +0.8%, +3.2% | -1.3%, +2.6% |
-| DP2 ([#6963](https://github.com/jgong5/ATOM/issues/6963), [#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.3%, **+80.9%** | -2.6%, **-49.9%** | +0.6%, -6.4% |
-| prefill-decode ([#6962](https://github.com/jgong5/ATOM/issues/6962)) | +0.2%, **+13.0%** | +6.6%, **+19.2%** | -3.5%, **-12.1%** |
+| TP2 | -0.8%, +1.9% | +0.8%, +3.7% | -1.4%, +1.2% |
+| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **-27.4%** | -2.6%, **+20.5%** | +0.6%, **-26.3%** |
+| prefill-decode ([#6962](https://github.com/jgong5/ATOM/issues/6962)) | +0.3%, +5.1% | +6.6%, **+15.6%** | -3.6%, **-11.4%** |
 
 ## `sglang_laws.sh [record|fit|tokenizer|compare|stamped|split]...`
 
@@ -437,8 +451,8 @@ which `python -m compass.engines.sglang.operators` writes on that card, with the
 - `split` divides each metric's gap between the simulated run and the stamped serve into the step
   law's part, the host law's, the wait in a launch, which no law prices, and the rest, by timing
   the serve's own steps again with one law at a time in place of their own seconds. Its row "the
-  replay itself" is near zero by construction: an error in a step's recorded seconds lands in the
-  step law's row.
+  replay itself" is near zero by construction, except before an idle card: an error in a step's
+  recorded seconds lands in the step law's row.
 
 **The 10% bar is met on hjbog-srdc-21** by each of six valid serves: three at `f953884b63` without the
 unequal streams, three at `2ae4651819` with them, each three against one simulated run. Both laws

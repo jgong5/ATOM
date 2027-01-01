@@ -112,6 +112,7 @@ def test_every_module_is_classified_and_each_muse_class_at_its_kind(layout):
         ("mlp.pre_expert_proj", "gemm", (4096, 8192), *bf16, 1),
         ("mlp.pre_expert_norm", "norm", (4096,), *bf16, 1),
         ("mlp.post_expert_norm", "norm", (8 * 4096,), *bf16, 1 if ep else tp),
+        ("mlp.experts.topk", "launch", (), *bf16, 1),
         ("mlp.experts", "moe", experts, "fp4", "fp4", 8 if ep else 1),
         ("mlp.post_expert_proj", "gemm", (8192, 4096), *bf16, 1),
         ("post_feedforward_layernorm", "norm", (8192,), *bf16, 1),
