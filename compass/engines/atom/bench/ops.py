@@ -4656,7 +4656,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     ladder = schedulable_ladder(config)
     rungs = [decode(r)._replace(verifies=v) for v in verifies for r in ladder]
     # a split step's micro-batch that states no G is half a rung, which may be none
-    halves = {s for s, _ in steps if s.phase == "decode" and s.micro_batch}
+    halves = (s for s, _ in steps if s.phase == "decode" and s.micro_batch)
     wide = {s._replace(micro_batch=False) for s in halves if s.gathered is None}
     rungs += sorted(wide.difference(rungs), key=str)
     graphs, done, tried = {}, {}, set()
@@ -4787,7 +4787,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         row = (spec.num_speculative_tokens if spec else 0) + 1
         real = defaultdict(set)
         for s, line in steps:
-            if (s in rungs or s in halves) and (n := _real(line)) is not None:
+            if s.phase == "decode" and (n := _real(line)) is not None:
                 real[s._replace(micro_batch=False)].add(n)
         for (text, context, sig), r in routed:
             shape, held = _shape(text), _marked(r)
