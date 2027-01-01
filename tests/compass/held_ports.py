@@ -15,6 +15,9 @@ import itertools
 import random
 import socket
 
+import pytest
+import zmq
+
 from compass.engines.atom.drive.serve import SERVE_PORTS, below_ephemeral
 
 
@@ -45,3 +48,18 @@ def held_ports(n: int, derived=lambda ports: ()):
             if all(p in room and _hold(stack, p) for p in derived(ports)):
                 yield ports
                 return
+
+
+@pytest.fixture
+def local_ports(monkeypatch):
+    """``local_ports(n)``: the first of `n` consecutive ports, held until every
+    socket the test made in `zmq.Context.instance()` is closed and its unsent
+    frames dropped: an open one goes on sending them to whoever binds its port
+    next."""
+    context = zmq.Context()
+    monkeypatch.setattr(zmq.Context, "instance", lambda: context)
+    with contextlib.ExitStack() as held:
+        yield lambda n: held.enter_context(
+            held_ports(1, lambda p: range(p[0] + 1, p[0] + n))
+        )[0]
+        context.destroy(linger=0)

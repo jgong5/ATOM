@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import contextlib
 import signal
-import socket
 from types import SimpleNamespace
 
 import msgpack
@@ -35,6 +34,7 @@ from test_pd_source_claim import (
 
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
+from tests.compass.held_ports import local_ports  # noqa: F401  a fixture
 
 #: The namespace of the Mooncake module the helpers' classes were built from.
 #: `stubbed_aiter` drops that module from `sys.modules` once it is built, so an
@@ -171,17 +171,16 @@ def test_every_rank_of_every_producer_stage_is_told(monkeypatch):
     assert sent == listeners
 
 
-def test_notices_to_an_unreachable_producer_rank_never_block_the_step_loop():
+def test_notices_to_an_unreachable_producer_rank_never_block_the_step_loop(
+    local_ports,  # noqa: F811
+):
     """A producer rank that never answers keeps every notice sent to it queued,
     and decode's step loop, which sends them, goes on. At a DEALER's default
     high-water mark, the send after the thousandth queued one would block."""
-    with socket.socket() as unbound:
-        unbound.bind(("127.0.0.1", 0))
-        port = unbound.getsockname()[1]
     blob = {
         "transfer_id": 9,
         "remote_host": "127.0.0.1",
-        "remote_handshake_port": port,
+        "remote_handshake_port": local_ports(1),
         "tp_size": 1,
     }
     consumer = _consumer()
