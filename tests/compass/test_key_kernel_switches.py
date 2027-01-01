@@ -14,6 +14,7 @@ import contextlib
 import json
 import os
 import pwd
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -25,6 +26,7 @@ from test_run_step_grid import deployment
 from test_validate_bound import ENGINE, LINES, _main, record
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
+from compass.cost import measure
 from compass.cost.artifacts import ArtifactRefusal
 from compass.cost.measure import CHOOSING, SIZING
 from compass.cost.spec import MachineSpec
@@ -236,11 +238,28 @@ def test_an_account_without_a_home_has_no_file_of_rccls(monkeypatch):
     assert keyed_env({"tensor_parallel_size": 2}) == {}
 
 
-@pytest.mark.parametrize("name", ["NCCL_ALGO", "RCCL_DIRECT_ALLGATHER_THRESHOLD"])
-@pytest.mark.parametrize("file", [False, True])
+def test_the_hosts_file_of_rccls_sets_what_the_users_does_not(monkeypatch, tmp_path):
+    (tmp_path / ".rccl.conf").write_text("NCCL_ALGO=Tree")
+    (etc := tmp_path / "etc").write_text("NCCL_ALGO=Ring\nNCCL_PROTO=LL")
+    monkeypatch.setattr(os.path, "isfile", lambda path: True)
+    at = {"/etc/rccl.conf": etc}
+    monkeypatch.setattr(measure, "Path", lambda path: at.get(path, Path(path)))
+
+    chosen = {"NCCL_ALGO": "Tree", "NCCL_PROTO": "LL"}
+    assert keyed_env({"tensor_parallel_size": 2}) == chosen
+
+
 @pytest.mark.parametrize(
-    ("law", "start"),
-    [("Tree", None), ("Tree", "Ring"), (None, "Tree"), ("Ring", "Tree")],
+    ("name", "law", "start", "file"),
+    [
+        ("NCCL_ALGO", *pair, file)
+        for pair in [("Tree", None), ("Tree", "Ring"), (None, "Tree"), ("Ring", "Tree")]
+        for file in (False, True)
+    ]
+    + [
+        ("RCCL_DIRECT_ALLGATHER_THRESHOLD", "-1", None, False),
+        ("RCCL_DIRECT_ALLGATHER_THRESHOLD", None, "-1", True),
+    ],
 )
 def test_a_law_on_two_ranks_refuses_a_start_under_another_algorithm(
     monkeypatch, tmp_path, name, law, start, file

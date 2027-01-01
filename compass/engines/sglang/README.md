@@ -163,11 +163,10 @@ and a plain RoPE's prefill norms and rotates in one, or in three under `--no-ena
 Under `--rl-on-policy-target` each operator of a model's RMS norms, SiLU-and-multiply activation and
 plain or M-RoPE rotary embedding is a launch, but for those it could skip, listed below. A Qwen3 then fuses none of the above, keeps its embedding and
 what its norms write in fp32 and, if tied, casts its head's weight in a launch, unless its logits are fp32. Gemma's own norm stays one kernel,
-as do those aiter runs for DeepSeek: its two latents', and one that also quantizes, for blocks under `weight_scale`.
-GLM-4 MoE Lite's input norm also quantizes, for blocks under either scale name.
-Linears in other blocks quantize their own input. A decode compiled by `--enable-torch-compile` runs its norms, activations and
-rotary embeddings in PyTorch with or without the option: a norm or an activation in one launch, and any
-rotary embedding but aiter's in two, one where K is as wide as Q.
+as do those aiter runs for DeepSeek: its two latents', and one that also quantizes, for blocks under `weight_scale`. GLM-4 MoE Lite's
+input norm also quantizes, for blocks under either scale name. Linears in other blocks quantize their own input. A decode compiled by
+`--enable-torch-compile` runs its norms, activations and rotary embeddings in PyTorch with or without the option: a norm or an
+activation in one launch, and any rotary embedding but aiter's in two, one where K is as wide as Q.
 A Qwen3's kernel that writes K and V stays one. The walk reads the option
 from the rotary embedding, so that a model without one, or with LongRoPE's, keeps its price.
 On Triton an fp8 one costs two more, with KV scales four or, on a prefill, six; one if compiled.
@@ -427,14 +426,14 @@ SGLang renders the template once as it starts, so no request pays the 19 ms of i
 `sglang_image` is the digest of the image the simulated serve runs in. The server compares
 it, and the rest of the start, with each law's key (`laws.key`, `laws.host_key`), and
 refuses the run naming each field that differs. Each key states the variables of `SIZING`
-(Memory readings, above) off their default. Above one TP rank each key also states the
-variables of `CHOOSING` that are set, even to an empty value or unread by SGLang's RCCL, but
-for `NCCL_GRAPH_REGISTER` at `0`, which SGLang sets itself. Record again a law made there
-whose key misses one that was set: it still prices a start without it.
-The host law's key states the schedule, so
-each schedule needs its own recording. Without overlap a graph's step starts on an idle
-card and gives no `D`: name that recording first and one of the same server with overlap
-after it. `fit` takes `D` from both, and the host law and `http_intake` from the first's
+(Memory readings, above) off their default. Above one TP rank it also states those of
+`CHOOSING` that are set, even to an empty value or unread by SGLang's RCCL, but for
+`NCCL_GRAPH_REGISTER` at `0`, which SGLang sets itself. Record again a law made above one TP
+rank whose key misses one that was set: it still prices a start without it.
+
+The host law's key states the schedule, so each schedule needs its own recording. Without overlap a
+graph's step starts on an idle card and gives no `D`: name that recording first and one of the same
+server with overlap after it. `fit` takes `D` from both, and the host law and `http_intake` from the first's
 schedule. The host CPU is the host law's own and refuses nothing. Each server of a prefill-decode
 pair takes the one entry of `step_linear` and of `host` whose key names its side, so a pair's run
 file lists two of each; a side with none or two is refused by name. Refused too: one law without the
