@@ -64,6 +64,7 @@ from compass.cost.work import (
     Work,
     _index_scores,
     _sparse_products,
+    _sparse_reads,
     activated_experts,
     all_to_all,
     allgather,
@@ -549,10 +550,11 @@ def _v4_decode(q, *slots, out=None, queries=_pass, products=None):
     entries each row reads at the window, compression ratio and top-k its
     leaf states, as the step roofline counts them: two products of `q`'s head
     width per head and entry, at the wider of the `products` format (Q's
-    where unset) and the KV cache's, and each entry read once at that width
-    in the KV format. The rotary part's products and bytes are left out,
-    which only lowers both. The view's rows are as `queries` says `q` runs
-    them."""
+    where unset) and the KV cache's, each entry read once at that width in the
+    KV format, and an int32 index read per query and entry: a traced prefill's
+    own lists, with nothing cached, hold too few. The rotary part's products
+    and bytes are left out, which only lowers both. The view's rows are as
+    `queries` says `q` runs them."""
     boundary = _only(q, *slots, out=out)
 
     def extract(op, view, tp, kv) -> Work:
@@ -561,7 +563,8 @@ def _v4_decode(q, *slots, out=None, queries=_pass, products=None):
         _, heads, dim = x["shape"]
         fmt, rows = products or _fmt(x["dtype"]), queries(view, x)
         work = _sparse_products(rows, heads, dim, fmt, kv, *geometry)
-        return boundary(op, view, tp, kv) + work
+        lists = Work({}, 4 * _sparse_reads(rows, *geometry)[0])
+        return boundary(op, view, tp, kv) + work + lists
 
     return extract
 
@@ -1224,8 +1227,7 @@ EXTRACTORS |= {
     f"{V41}index_write:write_index_rows": _only("keys", "plan"),
     f"{V4}indexer_weights:scale_indexer_weights": _only("weights", "q_scale"),
     # V4.1's sparse attention, bf16's (V4's bf16 prefill attention too) and
-    # gfx1250's FP8 with an FP8 Q. The index lists are left out: a traced
-    # prefill caches nothing, so its lists miss a later chunk's cached keys.
+    # gfx1250's FP8 with an FP8 Q.
     **dict.fromkeys(
         (
             "aiter.pa_sparse_prefill_opus.default",

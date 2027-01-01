@@ -79,7 +79,10 @@ def test_a_fused_rms_quant_writes_its_values_and_scales_in_their_formats():
         "aiter.mla_sparse_prefill_fp8_asm.default",
     ],
 )
-def test_a_prefill_attends_its_cached_entries_past_what_its_lists_name(kind):
+@pytest.mark.parametrize("context, keys, read", [(9, 4 * 3 + 3, 6 + 1), (3, 6, 3)])
+def test_a_prefill_attends_its_cached_entries_past_what_its_lists_name(
+    kind, context, keys, read
+):
     op = leaf(
         kind,
         [[3, 2, 16]],
@@ -96,16 +99,17 @@ def test_a_prefill_attends_its_cached_entries_past_what_its_lists_name(kind):
         attn_sink=t([2], F32, role="weight"),
         softmax_scale=0.25,
     )
-    view = rows((3, 9), decode=False)
+    view = rows((3, context), decode=False)
 
     # Queries at 7, 8 and 9 over 2 heads of width 16: the last 4 tokens each,
-    # and one of their 1, 2 and 2 compressed entries. Q, its rotary part and the
-    # sink read, O written in bf16, and the row's 4 + 1 entries read once.
+    # and one of their 1, 2 and 2 compressed entries; a first chunk's: 1, 2 and 3
+    # tokens. Q, its rotary part, the sink and a 4-byte index a key read, O written
+    # in bf16, and the tokens 4 to 9, or 1 to 3, and the one entry read once.
     q = 3 * 2 * 16 + 3 * 2 * 4 * 2
-    moved = q + 2 * 4 + 3 * 2 * 16 * 2 + (4 + 1) * 16
+    moved = q + 2 * 4 + 3 * 2 * 16 * 2 + read * 16 + 4 * keys
     stated = {"window_size": 4, "compress_ratio": 4, "index_topk": 1}
     assert work(op | {"stated": stated}, view, 1, "fp8") == Work(
-        {"fp8": 4 * 2 * 16 * 3 * (4 + 1)}, moved
+        {"fp8": 4 * 2 * 16 * keys}, moved
     )
 
     # A graph traced before the leaf stated its window holds the ratio alone.
@@ -114,17 +118,17 @@ def test_a_prefill_attends_its_cached_entries_past_what_its_lists_name(kind):
         work(older, view, 1, "fp8")
 
 
-def decode(**stated):
-    """A paged decode over 2 rows of 4 heads of width 16, stating `stated`."""
+def decode(n=2, **stated):
+    """A paged decode over `n` rows of 4 heads of width 16, stating `stated`."""
     op = leaf(
         "aiter.mla:mla_decode_fwd_v4_nm",
         [],
-        q=t([2, 4, 16], FP8),
-        qrope=t([2, 4, 4]),
+        q=t([n, 4, 16], FP8),
+        qrope=t([n, 4, 4]),
         kv_buffer=t([POOL, 1, 1, 16], FP8, role="kv"),
         kvrope=t([POOL, 1, 1, 4], role="kv"),
-        output=t([2, 4, 16]),
-        kv_indptr=t([3], I32, role="metadata"),
+        output=t([n, 4, 16]),
+        kv_indptr=t([n + 1], I32, role="metadata"),
         kv_page_indices=t([POOL], I32, role="metadata"),
         sink=t([4], F32, role="weight"),
         num_kv_splits=16,
@@ -133,26 +137,33 @@ def decode(**stated):
 
 
 @pytest.mark.parametrize(
-    "ratio, top, entries",
+    "query, ratio, top, keys, read",
     [
         # Rows at 9 and 300: the last 4 tokens each, and 9 // 4 = 2 and
         # 300 // 4 = 75 compressed entries, at most 16.
-        (4, 16, 4 + 2 + 4 + 16),
+        (1, 4, 16, 4 + 2 + 4 + 16, 4 + 2 + 4 + 16),
         # No indexer: every entry, 9 // 8 = 1 and 300 // 8 = 37.
-        (8, None, 4 + 1 + 4 + 37),
+        (1, 8, None, 4 + 1 + 4 + 37, 4 + 1 + 4 + 37),
         # The window alone.
-        (0, None, 4 + 4),
+        (1, 0, None, 4 + 4, 4 + 4),
+        # Each row's 3 tokens: 3 windows of 4 over 6 tokens, 1 + 2 + 2 of the
+        # first row's 2 entries and 16 of the other's for each.
+        (3, 4, 16, 12 + 5 + 12 + 48, 6 + 2 + 6 + 16),
     ],
-    ids=["csa", "hca", "window"],
+    ids=["csa", "hca", "window", "csa-verify"],
 )
-def test_a_decode_reads_each_row_s_window_and_compressed_entries(ratio, top, entries):
-    op = decode(window_size=4, compress_ratio=ratio, index_topk=top)
+def test_a_decode_reads_each_row_s_window_and_compressed_entries(
+    query, ratio, top, keys, read
+):
+    n = 2 * query
+    op = decode(n, window_size=4, compress_ratio=ratio, index_topk=top)
 
-    # Q, its rotary part and the sink read, O written in bf16; each entry's
-    # 16 fp8 values read once, and two products of width 16 per head and entry.
-    moved = 2 * 4 * 16 + 2 * 4 * 4 * 2 + 4 * 4 + 2 * 4 * 16 * 2 + entries * 16
-    assert work(op, rows((1, 9), (1, 300)), 1, "fp8") == Work(
-        {"fp8": 4 * 4 * 16 * entries}, moved
+    # Q, its rotary part, the sink and a 4-byte index a key read, O written in
+    # bf16; each entry's 16 fp8 values read once, and two products of width 16
+    # per head and key.
+    moved = n * 4 * 16 + n * 4 * 4 * 2 + 4 * 4 + n * 4 * 16 * 2 + read * 16 + 4 * keys
+    assert work(op, rows((query, 9), (query, 300)), 1, "fp8") == Work(
+        {"fp8": 4 * 4 * 16 * keys}, moved
     )
 
 
@@ -250,10 +261,10 @@ def test_a_bf16_cache_s_decode_reads_the_same_entries_at_its_width(kind):
         softmax_scale=0.25,
     ) | {"stated": {"window_size": 4, "compress_ratio": 8, "index_topk": None}}
 
-    # Q and the sink read; each of 4 + 1 + 4 + 37 entries' 16 bf16 values read
-    # once, two products of width 16 per head and entry.
+    # Q and the sink read; each of 4 + 1 + 4 + 37 entries' 16 bf16 values and its
+    # 4-byte index read once, two products of width 16 per head and entry.
     entries = 4 + 1 + 4 + 37
-    moved = 2 * 4 * 16 * 2 + 4 * 4 + entries * 16 * 2
+    moved = 2 * 4 * 16 * 2 + 4 * 4 + entries * (16 * 2 + 4)
     assert work(op, rows((1, 9), (1, 300)), 1, "bf16") == Work(
         {"bf16": 4 * 4 * 16 * entries}, moved
     )

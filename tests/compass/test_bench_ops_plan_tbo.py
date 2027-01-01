@@ -6,7 +6,8 @@ micro-batches at their own rows, as `trace ops --population` traces it and
 before it traces or measures anything. A micro-batch's point keeps its mark in
 its record, and the plan densifies such points, measured or held in its store,
 at the micro-batch's own graph; a plan without TBO that reads them back
-densifies at its own steps' graphs.
+densifies at its own steps' graphs. A decode's micro-batch is measured at each
+leaf and count of real rows `OpGraphBackend` asks it at.
 The bench and graphs are `test_bench_ops_plan`'s stand-ins.
 """
 
@@ -15,13 +16,19 @@ from types import SimpleNamespace
 
 import pytest
 from test_artifact_store import clean_checkout  # noqa: F401  autouse
-from test_bench_ops import _measuring
+from test_bench_ops import KEY, _graph, _leaf, _measuring, _t
 from test_bench_ops_plan import CONFIG, _bench, _plan, bench  # noqa: F401  a fixture
+from test_bench_ops_real_rows import FUSED, _Asked
+from test_work import SPEC
 
 from compass.cost.artifacts import ArtifactRefusal, Rule
 from compass.engines.atom.bench import ops
 from compass.engines.atom.capture import forward
+from compass.engines.atom.drive.run import op_coverage
+from compass.pricing.op import ir
 from compass.pricing.op.capture import population_shapes
+from compass.pricing.op.fit.ops import PriceList, fit, held_out
+from compass.pricing.op.op_graph import OpGraphBackend
 
 #: Rank 0 prefills 9000 tokens, past the 8192-token bar, and rank 1 100: each
 #: cuts its own at the midpoint, each micro-batch gathering both ranks' rows of
@@ -237,3 +244,136 @@ def test_a_plan_without_tbo_densifies_a_point_a_tbo_plan_stored_at_its_own_graph
         if r["op"] == "aiter.attn" and r["shape"] == "prefill T=50 B=1 G=4550"
     }
     assert {999, 1000} <= attn
+
+
+class _Noted(_Asked):
+    """`_Asked` that notes each leaf with the bound it is asked at."""
+
+    def price(self, request):
+        self.bounds.append(request)
+        return self.refuse("asked")
+
+
+def _us(leaf, real):
+    """A MoE's microseconds, on a curve no two points' line reads a third of:
+    the square of its `real` rows, all where None, and one; an attention's one."""
+    if leaf["op"] != FUSED:
+        return 1
+    return 1 + (leaf["args"]["topk_ids"]["shape"][0] if real is None else real) ** 2
+
+
+def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # noqa
+    """The plan's records over decode `steps` of `query` tokens a row, the rows
+    each rank holds to the `pads` all pad to and cut at half of, and what
+    `OpGraphBackend` asks its price list of them: a MoE and an attention, an
+    argument of which changes with its rows. A step to None pads and cuts none,
+    and its ranks past the first prefill the tokens they hold."""
+    (tmp_path / "pad" / "steps").mkdir(parents=True)
+    (tmp_path / "pad" / "run.json").write_text("{}")
+    drafts, lines = query - 1, []
+    for step, (held, bs) in enumerate(steps.items()):
+        dp = len(held)
+        line = {"step": step, "is_dummy_run": False, "rung": None, pads: bs}
+        real, full = query * sum(held), bs and bs * query * dp
+        line |= {"moe_rows": full or real, "moe_tokens": real, "produces_output": True}
+        line |= {"tbo_tokens": [[bs // 2 * query] * dp] * 2} if bs else {}
+        for r, n in enumerate(held):
+            rows = [[query, 900, True]] * n if bs or not r else [[n, n, False]]
+            lines.append(line | {"dp_rank": r, "rows": rows})
+            with (tmp_path / "pad" / "steps" / f"dp{r}.jsonl").open("a") as file:
+                file.write(json.dumps(lines[-1]) + "\n")
+
+    def graph(store, config, shape, arch=None, output=True, draft=False):
+        each = 1 + (drafts if shape.verifies is None else shape.verifies)
+        rows = shape.gathered or dp * shape.tokens * each
+        splits = ("splits", 16 // shape.tokens)
+        attn = _leaf("aiter.attn", ("layer", ir.ContextRef(KEY)), splits, key=KEY)
+        moe = _leaf(
+            FUSED,
+            ("hidden_states", _t([rows, 8], "activation")),
+            ("topk_ids", _t([rows, 2], "activation", dtype="torch.int32")),
+            ("w1", _t([8, 8, 8], "weight")),
+        )
+        return _graph(attn, moe, layers=2)
+
+    def measured(fn, config, todo, llc):
+        got = _switching(fn, config, todo, llc)
+        for r in got:
+            r |= {"routing": {"seed": 0}} if r["op"] == FUSED else {}
+            real = ops._shape(r["shape"]).real
+            r["cold_ns"] = 1e3 * _us(json.loads(r["leaf"]), real)
+        return got
+
+    spec = SimpleNamespace(num_speculative_tokens=drafts, use_dspark=lambda: False)
+    parallel = SimpleNamespace(data_parallel_size=dp)
+    monkeypatch.setattr(CONFIG, "capture_sizes", sizes)
+    monkeypatch.setattr(CONFIG, "max_num_seqs", sizes[-1])
+    monkeypatch.setattr(CONFIG, "speculative_config", spec if drafts else None)
+    monkeypatch.setattr(CONFIG, "parallel_config", parallel, raising=False)
+    monkeypatch.setattr(ops, "graph", graph)
+    monkeypatch.setattr(ops, "_child", measured)
+    records = _plan(bench, tmp_path, str(tmp_path / "pad"))
+
+    def region(phase, tokens, seqs, output, gathered=None, draft=False, **marks):
+        shape = forward.Shape(phase, tokens, seqs, gathered, **marks)
+        return graph(None, None, shape)["region"]
+
+    noted = _Noted()
+    backend = OpGraphBackend(
+        SPEC, region, kv="bf16", dp=dp, drafts=drafts, price_list=noted
+    )
+    op_coverage(backend, [("", own) for own in lines])
+    return records, noted.bounds
+
+
+@pytest.mark.parametrize(
+    "steps, query, sizes",
+    [
+        ({(3, 3): 4}, 1, [1, 2, 4]),
+        # a rank's second micro-batch is pad rows alone
+        ({(3, 1): 4}, 1, [1, 2, 4]),
+        ({(2,): 4}, 1, [1, 4]),
+        # a micro-batch between two rungs, then both
+        ({(5, 5): 6}, 1, [1, 2, 4, 6, 8]),
+        ({(6, 6): 6}, 1, [1, 2, 4, 6, 8]),
+        # a step of no pad row whose drafter runs at the other's micro-batch's rung
+        ({(2, 2): 2, (3, 3): 4}, 2, [1, 2, 4]),
+    ],
+    ids=["3", "3-beside-1", "2-alone", "5", "6", "2-and-3-verify"],
+)
+def test_a_split_decode_is_measured_at_each_leaf_and_real_rows_a_run_asks(
+    bench, tmp_path, monkeypatch, steps, query, sizes  # noqa: F811
+):
+    monkeypatch.setattr(CONFIG, "enable_tbo", True)
+    monkeypatch.setattr(CONFIG, "enable_tbo_decode", True)
+
+    records, asked = _padded(bench, tmp_path, monkeypatch, steps, query, sizes)
+
+    assert all(r.get("micro_batch") for r in records if " G=" in r["shape"])
+    held_out(params := fit(records))
+    listed = PriceList(params)
+    assert {leaf["op"] for leaf, *_ in asked} == {"aiter.attn", FUSED}
+    for leaf, bound, work in asked:
+        got = listed.price((leaf, bound, work))
+        us = _us(leaf, bound[6])
+        assert getattr(got, "seconds", got) == pytest.approx(us * 1e-6)
+
+
+@pytest.mark.parametrize(
+    "pads, step, real",
+    [
+        ("rung", {(3, 3): 4}, {"decode B=4 R=1", "decode B=4 R=6"}),
+        ("target_bs", {(3, 3): 4}, set()),
+        # beside a rank that prefills 37 tokens: G=40, every row real
+        ("rung", {(3, 37): None}, set()),
+    ],
+    ids=["rung", "target_bs", "beside-a-prefill"],
+)
+def test_a_decode_no_split_cuts_plans_its_rung_s_real_rows_alone(
+    bench, tmp_path, monkeypatch, pads, step, real  # noqa: F811
+):
+    monkeypatch.setattr(CONFIG, "enable_tbo", True)
+
+    records, _ = _padded(bench, tmp_path, monkeypatch, step, 1, [1, 2, 4], pads)
+
+    assert {r["shape"] for r in records if " R=" in r["shape"]} == real
