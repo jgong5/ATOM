@@ -208,32 +208,31 @@ def test_above_one_rank_rccls_choice_of_algorithm_alone_is_keyed(monkeypatch, wi
 
 
 @pytest.mark.parametrize("file", [False, True])
-@pytest.mark.parametrize("other", [None, "Ring"])
+@pytest.mark.parametrize(
+    ("law", "start"),
+    [("Tree", None), ("Tree", "Ring"), (None, "Tree"), ("Ring", "Tree")],
+)
 def test_a_law_on_two_ranks_refuses_a_start_under_another_algorithm(
-    monkeypatch, tmp_path, other, file
+    monkeypatch, tmp_path, law, start, file
 ):
     def choose(algo):
         monkeypatch.delenv("NCCL_ALGO", raising=False)
-        (tmp_path / ".rccl.conf").write_text(
-            f"NCCL_ALGO={algo}" if algo and file else ""
-        )
-        if algo and not file:
+        (tmp_path / ".rccl.conf").write_text("")
+        if algo and file:
+            (tmp_path / ".rccl.conf").write_text(f"NCCL_ALGO={algo}")
+        elif algo:
             monkeypatch.setenv("NCCL_ALGO", algo)
 
-    config = deployment(tmp_path, tensor_parallel_size=2).config
-    runs = {}
-    for algo in ("Tree", other):
-        choose(algo)
-        law = step_linear(tmp_path, deployment(tmp_path, tensor_parallel_size=2))
-        runs[algo] = build(tmp_path, "--step-linear", law.key.token())
-        compass_run.refuse_unfitted_law(runs[algo], config)
+    choose(law)
+    r = deployment(tmp_path, tensor_parallel_size=2)
+    run = build(tmp_path, "--step-linear", step_linear(tmp_path, r).key.token())
+    compass_run.refuse_unfitted_law(run, r.config)
 
-    for law, start in (("Tree", other), (other, "Tree")):
-        choose(start)
-        with pytest.raises(ValueError) as refused:
-            compass_run.refuse_unfitted_law(runs[law], config)
-        named = f"env NCCL_ALGO {law!r} in the law and {start!r} here"
-        assert str(refused.value).endswith(f"another engine config: {named}")
+    choose(start)
+    with pytest.raises(ValueError) as refused:
+        compass_run.refuse_unfitted_law(run, r.config)
+    named = f"env NCCL_ALGO {law!r} in the law and {start!r} here"
+    assert str(refused.value).endswith(f"another engine config: {named}")
 
 
 def test_each_reader_of_an_engines_key_states_the_algorithm(monkeypatch, tmp_path):
