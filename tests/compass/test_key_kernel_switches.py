@@ -3,14 +3,25 @@
 tuned-table variables (`TABLES`) change the kernels a step runs, so a law, host
 law or memory reading taken under them is keyed apart: each switch by its value
 where ATOM reads it off its default, each table by its file's content. A server
-that sets none, or sets a switch at its default, keys as before.
+that sets none, or sets a switch at its default, keys as before. On more than
+one rank RCCL's choice of algorithm (`CHOOSING`) is keyed too.
 
-No device: `keyed_env` reads only this process's environment.
+No device: `keyed_env` reads only this process's environment and RCCL's files.
 """
 
+import json
+
 import pytest
+from test_drive_runfile import build
+from test_drive_runfile_measured import step_linear
+from test_run_step_grid import deployment
+from test_validate_bound import ENGINE, LINES, _main, record
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
+from compass.cost.measure import CHOOSING
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import bundle, lacking
+from compass.engines.atom.run import prewarm
 from compass.engines.atom.run.step_grid import (
     KERNEL_SWITCHES,
     READ_OFF_DEFAULT,
@@ -73,8 +84,8 @@ MX8 = "AITER_CONFIG_GEMM_A8W8_BLOCKSCALE_MXSCALE_BPRESHUFFLE"
 
 
 @pytest.fixture(autouse=True)
-def clean(monkeypatch):
-    """No performance variable, switch or table from the test's own process."""
+def clean(monkeypatch, tmp_path):
+    """No performance variable, switch, table or RCCL setting of the test's own process."""
     import os
 
     for name in (*PERFORMANCE_KEYS, *READ_OFF_DEFAULT, *KERNEL_SWITCHES, *NOT_KEYED):
@@ -82,6 +93,9 @@ def clean(monkeypatch):
     for name in list(os.environ):
         if name.startswith(TABLES):
             monkeypatch.delenv(name)
+    for name in (*CHOOSING, "NCCL_CONF_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
 
 
 def test_the_recipes_decode_switches_are_each_keyed_by_value(monkeypatch):
@@ -177,3 +191,64 @@ def test_an_empty_table_variable_is_not_keyed(monkeypatch):
     monkeypatch.setenv(BF16, "")
 
     assert keyed_env() == {}
+
+
+WIDTHS = ("tensor", "data", "pipeline", "prefill_context")
+
+
+@pytest.mark.parametrize("width", [f"{name}_parallel_size" for name in WIDTHS])
+def test_above_one_rank_rccls_choice_of_algorithm_alone_is_keyed(monkeypatch, width):
+    assert keyed_env({width: 2}) == {}
+    monkeypatch.setenv("NCCL_MIN_NCHANNELS", "4")  # of `SIZING`
+    for name in CHOOSING:
+        monkeypatch.setenv(name, "")
+
+    assert keyed_env({width: 1}) == {}
+    assert keyed_env({width: 2}) == dict.fromkeys(CHOOSING, "")
+
+
+@pytest.mark.parametrize("file", [False, True])
+@pytest.mark.parametrize("other", [None, "Ring"])
+def test_a_law_on_two_ranks_refuses_a_start_under_another_algorithm(
+    monkeypatch, tmp_path, other, file
+):
+    def choose(algo):
+        monkeypatch.delenv("NCCL_ALGO", raising=False)
+        (tmp_path / ".rccl.conf").write_text(
+            f"NCCL_ALGO={algo}" if algo and file else ""
+        )
+        if algo and not file:
+            monkeypatch.setenv("NCCL_ALGO", algo)
+
+    config = deployment(tmp_path, tensor_parallel_size=2).config
+    runs = {}
+    for algo in ("Tree", other):
+        choose(algo)
+        law = step_linear(tmp_path, deployment(tmp_path, tensor_parallel_size=2))
+        runs[algo] = build(tmp_path, "--step-linear", law.key.token())
+        compass_run.refuse_unfitted_law(runs[algo], config)
+
+    for law, start in (("Tree", other), (other, "Tree")):
+        choose(start)
+        with pytest.raises(ValueError) as refused:
+            compass_run.refuse_unfitted_law(runs[law], config)
+        named = f"env NCCL_ALGO {law!r} in the law and {start!r} here"
+        assert str(refused.value).endswith(f"another engine config: {named}")
+
+
+def test_each_reader_of_an_engines_key_states_the_algorithm(monkeypatch, tmp_path):
+    engine = ENGINE | {"tensor_parallel_size": 2, "env": {"NCCL_ALGO": "Tree"}}
+    run = record(tmp_path / "run", LINES[:3])
+    (run / "steps" / "dp0.engine.json").write_text(json.dumps(engine))
+    assert prewarm._env_refusal([str(run)]).endswith("environment: ['NCCL_ALGO']")
+    with pytest.raises(ValueError, match="env NCCL_ALGO 'Tree' in its engine file"):
+        _main(monkeypatch, tmp_path, [run], tp=2)
+
+    monkeypatch.setenv("NCCL_ALGO", "Tree")
+    assert prewarm._env_refusal([str(run)]) is None
+    _main(monkeypatch, tmp_path, [run], tp=2)
+    assert bundle._recorded()["NCCL_ALGO"] == "Tree"
+    config = deployment(tmp_path, max_num_seqs=8, capture_sizes=[1, 2, 4, 8]).config
+    for width, env in (("1", {}), ("2", engine["env"])):
+        args = ["--model", str(tmp_path), "-tp", width]
+        assert lacking.calibrate_inputs(args, config)["env"] == env

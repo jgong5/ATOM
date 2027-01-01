@@ -104,6 +104,7 @@ from compass.cost import node
 from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Kind
 from compass.cost.artifacts.provenance import _run, _stamp
 from compass.cost.artifacts.store import recording
+from compass.cost.measure import CHOOSING
 from compass.cost.records import MARKERS
 from compass.cost.spec import SpecRefusal
 from compass.cost.spec.layers import _locate
@@ -119,7 +120,8 @@ TREE, IN_TREE = Path(__file__).resolve().parents[4], "{tree}/"
 MODEL = "{model}"
 #: The exporting process's variables the manifest holds beside ATOM's registry
 #: and those `keyed_env` reads: by prefix, and by name.
-PREFIXES, NAMES = ("ATOM_", "OFFLOAD_", "LMCACHE_"), ("VLLM_PP_LAYER_PARTITION",)
+PREFIXES = ("ATOM_", "OFFLOAD_", "LMCACHE_")
+NAMES = ("VLLM_PP_LAYER_PARTITION", *CHOOSING)
 #: Those it leaves out: this machine's address, and the image's own name for
 #: its base, which nothing under atom/ reads.
 UNCARRIED = ("ATOM_HOST_IP", "ATOM_BASE_IMAGE")

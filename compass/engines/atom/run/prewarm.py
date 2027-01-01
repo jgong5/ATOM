@@ -70,9 +70,9 @@ def _env_refusal(dirs: list[str]) -> str | None:
     from compass.cost.records import stated_engine
     from compass.engines.atom.run.step_grid import keyed_env
 
-    here = keyed_env()
     for d in dirs:
         stated = stated_engine(min((Path(d) / "steps").glob("dp*[0-9].jsonl")))
+        here = keyed_env(stated)
         if (env := stated.get("env")) is not None and env != here:
             moved = [k for k in sorted({*env, *here}) if env.get(k) != here.get(k)]
             return f"{d}'s engine ran under another performance environment: {moved}"

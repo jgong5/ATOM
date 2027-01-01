@@ -538,7 +538,6 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
             engines.append((path.parent, ran))
     if ops:
         engines.append((ops, json.loads(Path(ops, "engine.json").read_text())))
-    here = {"env": step_grid.keyed_env()}
     for where, ran in engines:
         # A context-parallel width is stated only above one.
         held = {k: (ran.get(k), getattr(config, k)) for k in PRICED}
@@ -550,6 +549,7 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
                     "{} {!r} there, {!r} here".format(k, *held[k]) for k in differ
                 )
             )
+        here = {"env": step_grid.keyed_env(ran)}
         stated = {"env": ran.get("env", here["env"])}
         if named := step_grid.differ(stated, here, "its engine file"):
             raise ValueError(

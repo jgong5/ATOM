@@ -650,7 +650,7 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
     return {
         "model": str(Path(engine.model).resolve()),
         "server": server,
-        "env": dict(sorted(((env or {}) | keyed_env()).items())),
+        "env": dict(sorted(((env or {}) | keyed_env(vars(engine))).items())),
         "gpus": runfile.gpus(atom_args),
         "rungs": records(_ladder(config), bound, width, False),
         "untraced": untraced,
