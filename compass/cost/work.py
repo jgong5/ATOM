@@ -1715,8 +1715,9 @@ def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
     prefilling rank pads none, so its pair sums to them exactly. ATOM cuts a padded
     decode at half its `running_bs`, between requests.
 
-    Each holds its real rows alone, a lower bound, or one pad row where it has none:
-    it launches every kernel all the same. Beside a pad row, which routes to no
+    Each holds its real rows alone, a lower bound, or one pad row where it has none,
+    in a decode as long as the group's longest verify: it launches every kernel all
+    the same. Beside a pad row, which routes to no
     expert, `moe_tokens` is the fewest real rows the group can run there, as long as
     each rank's verifies have one length: a rank of unlike ones can run fewer.
     """
@@ -1731,10 +1732,11 @@ def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
             f"the two-batch-overlap split {split} names no single "
             f"pair of micro-batches for this rank's {own} tokens"
         )
-    left, halves = pairs[0][0], ([], [])
+    left, halves, pad_tokens = pairs[0][0], ([], []), 1
     if sum(pairs[0]) > own and view.decode:
         bs = view.graph_rows or view.target_bs or len(view.requests)
         left = sum_tokens(view.requests[: bs // 2])
+        pad_tokens = sum(pairs[0]) // bs
     for r in view.requests:
         first = min(left, r.query_tokens)
         left -= first
@@ -1747,7 +1749,7 @@ def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
     pad = 0 if real is None else sum(map(sum, split)) - real
     a, b = (
         BatchView(
-            tuple(h) or (RequestShape(1, 1, not view.prefill),),
+            tuple(h) or (RequestShape(pad_tokens, pad_tokens, not view.prefill),),
             moe_routed_rows=sum(t),
             moe_tokens=max(sum(t) - most, sum_tokens(h)) if pad > 0 else None,
         )
