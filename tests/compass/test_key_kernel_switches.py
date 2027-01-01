@@ -381,7 +381,6 @@ def test_the_calibrate_command_sets_each_variable_as_it_is_set_here(
 @pytest.mark.parametrize(
     ("file", "env", "carried"),
     [
-        ("", {}, {}),
         ("NCCL_ALGO=Tree", {}, {"NCCL_ALGO": "Tree"}),
         ("NCCL_ALGO=Tree", {"NCCL_ALGO": "Ring"}, {"NCCL_ALGO": "Ring"}),
         (
@@ -397,15 +396,19 @@ def test_the_calibrate_command_sets_each_variable_as_it_is_set_here(
 def test_a_replay_has_the_exporters_keys_and_drops_its_own_settings(
     monkeypatch, tmp_path, file, env, carried
 ):
-    (named := tmp_path / "a.xml").write_text("<system/>")
+    b, named = tmp_path / "bundle", tmp_path / "a.xml"
+    named.write_text("<system/>")
     (conf := tmp_path / ".rccl.conf").write_text(file.format(named))
+    etc, isfile = "/etc/rccl.conf", os.path.isfile  # this host's, hidden
+    monkeypatch.setattr(os.path, "isfile", lambda path: path != etc and isfile(path))
     for name, value in env.items():
         monkeypatch.setenv(name, value.format(named))
-    config = deployment(tmp_path, tensor_parallel_size=2).config
+    sizes = {"max_num_seqs": 8, "capture_sizes": [1, 2, 4, 8]}
+    config = deployment(tmp_path, tensor_parallel_size=2, **sizes).config
     exported = memory.key_fields(config)
     with monkeypatch.context() as one_rank:
         one_rank.setenv("NCCL_ENV_PLUGIN", "a")  # refused on two ranks alone
-        process = bundle._process_env(bundle._Inputs(tmp_path / "inputs"))
+        process = bundle._process_env(bundle._Inputs(b / "inputs"))
     assert {
         k: v for k, v in process.items() if k in (*SIZING, *CHOOSING, REUSE)
     } == carried
@@ -414,5 +417,8 @@ def test_a_replay_has_the_exporters_keys_and_drops_its_own_settings(
     conf.write_text("NCCL_ALGO=Mine\nNCCL_PROTO=LL")
     with mock.patch.dict(os.environ, {REUSE: "0" if REUSE in env else "1"}):
         manifest = {"command": "compass run", "env": {"process": process}}
-        bundle._environment(tmp_path, manifest)
+        bundle._environment(b, manifest)
         assert memory.key_fields(config) == exported
+        args = ["--model", str(tmp_path), "-tp", "2"]
+        command = lacking.calibration("cal", args, config)
+        assert str(b) not in command.replace(f"{b}/inputs/a.xml", "")

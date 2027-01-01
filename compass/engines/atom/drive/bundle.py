@@ -537,8 +537,9 @@ def _environment(b: Path, manifest: dict) -> None:
     os.environ.update(
         {k: _at(v, b) if k.startswith(places) else v for k, v in held.items()}
     )
-    # A directory: RCCL then reads no user's file, and so not this account's.
-    os.environ["NCCL_CONF_FILE"] = str(b)
+    # A directory on every machine, since `lacking` prints it in a command: RCCL then
+    # reads no user's file, and so not this account's.
+    os.environ["NCCL_CONF_FILE"] = "/"
     _refuse_switches(f"--bundle {b}")
 
 
