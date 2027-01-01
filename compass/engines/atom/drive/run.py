@@ -484,6 +484,7 @@ def op_coverage(backend, steps) -> dict:
             draft_bs=line.get("draft_bs"),
             draft_rows=line.get("draft_rows"),
             target_bs=line.get("target_bs"),
+            decode_tokens=line.get("decode_tokens"),
             produces_output=line["produces_output"],
             micro_batch_tokens=split and tuple(map(tuple, split)),
             dp_rank=split and line.get("dp_rank"),

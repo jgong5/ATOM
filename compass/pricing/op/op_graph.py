@@ -18,7 +18,8 @@ is a final chunk.
 
 Under a drafter of `drafts` tokens a decode step verifies `drafts` and one in
 each row, or decodes one token in each, as a prefill instance's does, read at
-its shape verifying no draft (`verifies`, ``V=0``), and a step also reads its
+its shape verifying no draft (`verifies`, ``V=0``); one padded to its group's
+longest verify is read at that length (`ran_rows`). A step also reads its
 drafter's graph, `graph(..., draft=True)`,
 the work ATOM queues after `forward_done_event` on a step that samples, else
 from its first draft pass on: its prices are its `draft_terms`, named
@@ -452,6 +453,17 @@ def band(rows, decode: bool) -> tuple[int, int]:
     return sum(c) // len(c), max(c)
 
 
+def ran_rows(view: BatchView) -> list[tuple[int, bool]]:
+    """`view`'s rows, each its query tokens and whether it decodes, as ATOM runs
+    them: each of a padded decode at the group's longest verify. Rows padded to
+    (`BatchView.decode_tokens`) that no such length gives are a token graph's, which
+    packs the verifies: each row at its own."""
+    rows = [(r.query_tokens, r.decode) for r in view.requests]
+    width = view.graph_rows or view.target_bs or len(rows)
+    longest, rest = divmod(view.decode_tokens or 0, width)
+    return rows if rest or longest < max(rows)[0] else [(longest, True)] * len(rows)
+
+
 def verified(rows: Sequence[tuple[int, bool]], drafts: int) -> int:
     """The drafts each row of a decode step of `rows`, each its query tokens
     and whether it decodes, verifies under a drafter of `drafts`: none where
@@ -464,8 +476,8 @@ def step_shape(
     rows: Sequence[tuple[int, bool]], rung: int | None, drafts: int = 0
 ) -> tuple[str, int, int]:
     """The shape a step of `rows`, each its query tokens and whether it
-    decodes, runs at, ``(phase, tokens, seqs)``: a decode step at `rung` when it
-    replayed one, else at its width, and any other step as a prefill of its
+    decodes (`ran_rows`), runs at, ``(phase, tokens, seqs)``: a decode step at `rung` when
+    it replayed one, else at its width, and any other step as a prefill of its
     query tokens over its rows. A decode step whose rows do not each verify a
     drafter's `drafts` tokens and one, or each decode one token (`verified`),
     is refused."""
@@ -831,7 +843,7 @@ class OpGraphBackend(CostBackend):
         (`BatchView.group_rows`), which the DP exchanges on RCCL are priced
         by, a drafter's None."""
         rung = view.graph_rows if self.padded and not draft else None
-        rows = [(r.query_tokens, r.decode) for r in view.requests]
+        rows = ran_rows(view)
         phase, t, b = step_shape(rows, rung, self.drafts)
         drafts = verified(rows, self.drafts) if phase == "decode" else self.drafts
         width = self.padded and (view.draft_bs if draft else view.target_bs)
@@ -901,7 +913,7 @@ class OpGraphBackend(CostBackend):
         else:
             try:
                 rung = view.graph_rows if self.padded else None
-                rows = [(r.query_tokens, r.decode) for r in view.requests]
+                rows = ran_rows(view)
                 shape = step_shape(rows, rung, self.drafts)
             except ValueError as exc:
                 reason = f"a step that {exc}"
@@ -976,16 +988,18 @@ class OpGraphBackend(CostBackend):
         except ValueError as exc:
             raise CostRefused(view, [Refusal(SOURCE, str(exc))]) from None
         at, runs, notes, origins, why = [], [], [], [], []
-        listed = bool(self.resolver)
+        listed, longest = bool(self.resolver), ran_rows(view)[0][0]
         for k, half in enumerate(halves):
             output = k == 1 and view.produces_output
             # the tokens each rank of the group runs in this micro-batch
             each = tuple(view.micro_batch_tokens[k])
+            ran = view.decode_tokens and longest * len(half.requests)
             half = replace(
                 half,
                 produces_output=output,
                 group_max_tokens=max(each),
                 group_rows=each,
+                decode_tokens=ran,
             )
             shape, region = self._region(half, micro_batch=True)
             at.append(shape)

@@ -207,8 +207,8 @@ def population_steps(
     at a step some rank prefills, the rows each rank sends its MoE gather
     (`group_rows`), under the buckets its rank 0 states (`stated_buckets`)
     and `tbo`. A
-    decode step verifies
-    as many drafts in each row as its shortest row does. Under two-batch
+    decode step verifies as many drafts in each row as the group's longest verify
+    it is padded to (`op_graph.ran_rows`). Under two-batch
     overlap (`tbo`, ATOM's `enable_tbo`) a step its ranks split, one rank
     included, a prefill by the rule ATOM's feature provider agrees over every
     rank's line at that step (`FeatureProvider.split`), a decode only under
@@ -244,7 +244,7 @@ def population_steps(
     )
     from compass.cost.shape import BatchView, RequestShape
     from compass.cost.work import micro_batches
-    from compass.pricing.op.op_graph import drafter_g, step_shape, verified
+    from compass.pricing.op.op_graph import drafter_g, ran_rows, step_shape, verified
 
     tbo_split = provider("atom").split
     for name in names:
@@ -275,23 +275,23 @@ def population_steps(
             if dp > 1:
                 line["group_max_tokens"] = peaks[line["step"]]
                 line["group_rows"] = sent.get(line["step"])
-            rows = [(row[0], row[2]) for row in line["rows"]]
             split = splits.get(line["step"])
+            view = BatchView(
+                tuple(RequestShape(q, c, bool(d)) for q, c, d in line["rows"]),
+                line["rung"],
+                target_bs=line.get("target_bs"),
+                moe_tokens=line.get("moe_tokens"),
+                decode_tokens=line.get("decode_tokens"),
+                dp_rank=rank,
+            )
+            rows = ran_rows(view)
             try:
                 drafts = min(q for q, _ in rows) - 1
                 phase, tokens, seqs = step_shape(rows, line["rung"], drafts)
                 if tbo_decode and phase == "decode":
                     split = line.get("tbo_tokens")
                 if split:
-                    held = [RequestShape(q, c, bool(d)) for q, c, d in line["rows"]]
-                    view = BatchView(
-                        tuple(held),
-                        line["rung"],
-                        target_bs=line.get("target_bs"),
-                        moe_tokens=line.get("moe_tokens"),
-                        micro_batch_tokens=split,
-                        dp_rank=rank,
-                    )
+                    view = dataclasses.replace(view, micro_batch_tokens=split)
                     halves = micro_batches(view)
             except ValueError as exc:
                 raise ValueError(f"{name} step {line['step']} {exc}") from None
@@ -318,9 +318,10 @@ def population_steps(
                     yield draft, line
             if split:
                 for half, each in zip(halves, split):
-                    rows = [(r.query_tokens, r.decode) for r in half.requests]
-                    drafts = min(q for q, _ in rows) - 1
-                    _, tokens, seqs = step_shape(rows, None, drafts)
+                    # a decode's each at the step's length, which may be a peer's
+                    alike = rows[:1] * len(half.requests)
+                    ran = alike if phase == "decode" else ran_rows(half)
+                    _, tokens, seqs = step_shape(ran, None, drafts)
                     own = {"rows": [dataclasses.astuple(r) for r in half.requests]}
                     if dp > 1:
                         own |= {
@@ -329,7 +330,7 @@ def population_steps(
                         }
                     gathered = half.moe_routed_rows
                     if phase == "decode":
-                        none = run_drafts and not verified(rows, run_drafts)
+                        none = run_drafts and not verified(ran, run_drafts)
                         shape = decode(tokens, gathered)
                         shape = shape._replace(verifies=0 if none else None)
                         own |= {"moe_rows": gathered, "moe_tokens": half.moe_tokens}
