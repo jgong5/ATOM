@@ -339,7 +339,9 @@ def test_measure_ops_coverage_counts_a_stated_split_covered_where_it_is_measured
         }
 
     monkeypatch.setattr(bench, "graph", graph)
-    config = SimpleNamespace(enable_tbo=False, speculative_config=None)
+    config = SimpleNamespace(
+        enable_tbo=False, enable_tbo_decode=False, speculative_config=None
+    )
     records = _points(GATHER) + _points(SCATTER)
 
     report = bench.coverage(None, None, config, [str(tmp_path)], records, "gfx942")

@@ -272,8 +272,10 @@ def test_a_population_names_a_split_step_s_micro_batches(tbo, tmp_path):
         # split again.
         ([[1024, 1024, False]], 512, "prefill", "prefill T=512 B=1"),
         ([[1, 9, True]] * 4, 2, "all", "decode B=2"),
+        # A record made under `all`, traced where no decode splits.
+        ([[1, 9, True]] * 4, 2, "prefill", "decode B=4"),
     ],
-    ids=["prefill", "decode"],
+    ids=["prefill", "decode", "decode-whole"],
 )
 def test_a_population_s_micro_batch_is_traced_as_one_forward(
     rows, half, mode, shape, monkeypatch, tmp_path_factory

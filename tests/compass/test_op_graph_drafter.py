@@ -734,7 +734,6 @@ def _decodes(*held, query=1, **at):
             ],
             1,
         ),
-        (_decodes(4, 4), 0),
         (_decodes(3, 3, target_bs=4), 0),
         (_decodes(3, 3, rung=4), 0),
         # Rank 0's second micro-batch is one pad row.
@@ -744,7 +743,7 @@ def _decodes(*held, query=1, **at):
         # Rows of one token verify no draft.
         (_decodes(4, 4), 1),
     ],
-    ids=["prefill", "decode", "padded", "rung", "pad", "idle", "verify", "one"],
+    ids=["prefill", "padded", "rung", "pad", "idle", "verify", "one"],
 )
 def test_a_split_step_s_listed_shapes_are_the_graphs_it_is_priced_from(
     ranks, drafts, tmp_path, monkeypatch
@@ -778,11 +777,17 @@ def test_a_split_step_s_listed_shapes_are_the_graphs_it_is_priced_from(
     op_coverage(backend, [("", own) for own in lines if not own["is_dummy_run"]])
 
     spec = SimpleNamespace(use_dspark=lambda: True, num_speculative_tokens=drafts)
-    config = SimpleNamespace(enable_tbo=True, speculative_config=drafts and spec)
+    config = SimpleNamespace(
+        enable_tbo=True, enable_tbo_decode=True, speculative_config=drafts and spec
+    )
     assert set(asked) == {
         r for _, reads in parts([str(tmp_path)], config) for r in reads
     }
-    held = list(population_steps([str(tmp_path)], True, True, run_drafts=drafts))
+    held = list(
+        population_steps(
+            [str(tmp_path)], True, True, run_drafts=drafts, tbo_decode=True
+        )
+    )
     assert {shape for _, shape, *_ in asked} == {shape for shape, _ in held}
     halves = [(shape, own) for shape, own in held if shape.micro_batch]
     assert [s for _, s, *_ in asked if s.micro_batch] == [s for s, _ in halves]
@@ -790,3 +795,7 @@ def test_a_split_step_s_listed_shapes_are_the_graphs_it_is_priced_from(
     assert {(b[6], b[9]) for b in listed_at.bounds if b[0] == "decode" and b[9]} == {
         (_real(own), own["group_rows"]) for s, own in halves if s.phase == "decode"
     }
+    # `--enable-tbo prefill` runs every decode whole.
+    config.enable_tbo_decode = False
+    whole = [s for _, reads in parts([str(tmp_path)], config) for _, s, *_ in reads]
+    assert {s.phase for s in whole if s.micro_batch} <= {"prefill"}

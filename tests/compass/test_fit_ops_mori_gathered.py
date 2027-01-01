@@ -184,7 +184,9 @@ def test_measure_ops_coverage_asks_each_rank_at_its_group_s_largest_rank(
             "region": _dispatch(shape.tokens, shape.gathered)
         },
     )
-    config = SimpleNamespace(enable_tbo=False, speculative_config=None)
+    config = SimpleNamespace(
+        enable_tbo=False, enable_tbo_decode=False, speculative_config=None
+    )
 
     report = bench.coverage(None, None, config, [_record(tmp_path)], POINTS, "gfx950")
 

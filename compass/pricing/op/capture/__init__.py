@@ -22,9 +22,7 @@ rank's dummy forward at a step its group prefills is a prefill of one token
 over one row at the group's `moe_rows`, unpadded, as the op-level backend
 prices that rank (`step_linear.dummy_view`). Under
 `--enable-tbo` a step its DP group split is its two
-micro-batches, each at its own tokens and the group's rows of it, a prefill
-by the split ATOM's feature provider rebuilds from every rank's line, a decode
-by the one its line states (`tbo_tokens`); a population's
+micro-batches, each at its own tokens and the group's rows of it; a population's
 prefill is traced as one forward, as it ran, where ATOM would split a step of
 its tokens, a micro-batch's MoE on one stream as under overlap, and with
 `--whole` each `--prefill` too. Each is traced at that
@@ -184,17 +182,21 @@ def _gathering(shape: Shape) -> Shape:
     return shape
 
 
-def population_shapes(names, tbo=False, run_drafts=0):
+def population_shapes(names, tbo=False, run_drafts=0, tbo_decode=False):
     """The shape of each step the record directories `names` hold, a DP
     rank's dummy forward at a step its group prefills among them; under
     two-batch overlap (`tbo`) a split step's two
     micro-batches' (`population_steps`), and its whole step's under a drafter
     of `run_drafts` tokens; each drafter's too."""
-    steps = population_steps(names, tbo, drafters=True, run_drafts=run_drafts)
+    steps = population_steps(
+        names, tbo, drafters=True, run_drafts=run_drafts, tbo_decode=tbo_decode
+    )
     return [shape for shape, _ in steps]
 
 
-def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
+def population_steps(
+    names, tbo=False, drafters=False, stage=0, run_drafts=0, tbo_decode=False
+):
     """Each step the record directories `names` hold, of pipeline stage
     `stage` (above 0, its records ``pp<k>.dp<r>.jsonl``),
     as its shape, the one the op-level backend prices it at
@@ -209,8 +211,9 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     as many drafts in each row as its shortest row does. Under two-batch
     overlap (`tbo`, ATOM's `enable_tbo`) a step its ranks split, one rank
     included, a prefill by the rule ATOM's feature provider agrees over every
-    rank's line at that step (`FeatureProvider.split`), a decode as its line
-    states (`tbo_tokens`), is its two micro-batches (`work.micro_batches`),
+    rank's line at that step (`FeatureProvider.split`), a decode only under
+    `tbo_decode` (ATOM's `enable_tbo_decode`), as its line states (`tbo_tokens`),
+    is its two micro-batches (`work.micro_batches`),
     each at its own tokens and the group's rows of it, marked a
     micro-batch (`Shape`), its line holding its own rows and the
     most tokens a rank runs of it and the tokens each runs. With
@@ -277,7 +280,7 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
             try:
                 drafts = min(q for q, _ in rows) - 1
                 phase, tokens, seqs = step_shape(rows, line["rung"], drafts)
-                if tbo and phase == "decode":
+                if tbo_decode and phase == "decode":
                     split = line.get("tbo_tokens")
                 if split:
                     held = [RequestShape(q, c, bool(d)) for q, c, d in line["rows"]]
