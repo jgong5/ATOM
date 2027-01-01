@@ -90,8 +90,8 @@ def _allowed() -> dict:
 
 
 def _refuse_moved(out: Path) -> None:
-    """Refuse a serve one of whose processes may now run on other CPUs than it stated in
-    the first line of its file in `out`."""
+    """Refuse a serve one of whose processes has ended, or may now run on other CPUs
+    than it stated in the first line of its file in `out`."""
     for file in sorted(out.glob("*-dp*.jsonl")):
         with file.open() as lines:
             line = lines.readline()
@@ -99,7 +99,13 @@ def _refuse_moved(out: Path) -> None:
             continue
         told = json.loads(line)
         was = told.get("allowed", told)["cpus"]
-        now = _status(PROC.parent / str(told["pid"]))["Cpus_allowed_list"]
+        try:
+            now = _status(PROC.parent / str(told["pid"]))["Cpus_allowed_list"]
+        except (FileNotFoundError, ProcessLookupError) as error:
+            raise ValueError(
+                f"the serve is no record: {file.stem}'s process {told['pid']} ended "
+                f"before the recording was stopped; see {out / 'server.log'}"
+            ) from error
         if now != was:
             raise ValueError(
                 f"the serve is no record: {file.stem}'s process {told['pid']} might run "

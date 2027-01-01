@@ -351,6 +351,7 @@ a scheduler or a worker may run on are not those it stated at its start: somethi
 as `numad`, moved it. A move before that statement, or away and back since, is not seen.
 In what `fit` prints, a `numa_nodes` of two nodes in a record's host state, beside stated CPUs of one
 in `node`'s `processes`, is such a move; at `dp2` and `pd` the node read may be another scheduler's.
+`fit` prints neither for recordings it refuses to pool: fit one of them alone to see them.
 `MVP_RUN_ARGS=--cpuset-cpus=<one node's CPUs>`, set before `<MVP_CONTAINER>_rec` is made, starts every
 recording on the same CPUs; this was not tried.
 
