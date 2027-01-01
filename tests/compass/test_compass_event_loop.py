@@ -1284,9 +1284,10 @@ def _relayed_to_decode(
     LP time in `sends`; frontend-D serves a request per send, relay seq `k`
     with body ``bodies(k, arrival)``, with ``serve(body)``, by default through
     its `HttpChannel` to an app that records the seq it reads and the loop
-    time it is entered at, and answers `held` seconds later. Returns those
-    records in entry order, or with `serve` what each call returned in seq
-    order, and the relay channel's lookahead."""
+    time it is entered at, and answers `held` seconds later, with a
+    background task of four times that after it. Returns those records in entry
+    order, or with `serve` what each call returned in seq order, and the relay
+    channel's lookahead."""
     table = table or prefill_decode_table(
         admission_s=0.54e-3,
         ipc_s=0.001,
@@ -1326,6 +1327,12 @@ def _relayed_to_decode(
         entered.append((carriers.relay_carried(body)[0][1], loop.time()))
         if held:
             await asyncio.sleep(held)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+            await asyncio.sleep(4 * held)
+
+    async def answered(message):
+        pass
 
     def wire(body: bytes):
         parts = [{"type": "http.request", "body": body, "more_body": False}]
@@ -1342,7 +1349,7 @@ def _relayed_to_decode(
             arrival, seq = carriers.relay_carried(body)[0]
             stamp = f"{arrival!r} {seq}"
             headers = [(b"x-test-stamp", stamp.encode())]
-            return channel({"type": "http", "headers": headers}, wire(body), None)
+            return channel({"type": "http", "headers": headers}, wire(body), answered)
 
         each = serve or received
         return await asyncio.gather(

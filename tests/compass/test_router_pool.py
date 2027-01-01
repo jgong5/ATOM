@@ -257,8 +257,9 @@ def _dual_table():
 def _taken_in(channel, table=None):
     """The ``(stream, seconds after its burst's first arrival)`` each stream's
     body is taken in at, of two bursts of `STREAMS` on `channel`, 4 s apart,
-    each request answered 1 s on. A last request leaves the second burst's
-    connections idle, which no other server's requests may take."""
+    each request answered 1 s on, with a background task of 4 s after it. A last
+    request leaves the second burst's connections idle, which no other server's
+    requests may take."""
     sends = [0.0, 2.0] + [2.01] * 15 + [6.0] * 16 + [9.0]
 
     def bodies(k, arrival):

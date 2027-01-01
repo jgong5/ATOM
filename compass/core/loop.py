@@ -2748,6 +2748,13 @@ class HttpChannel:
         relay_in = relay_out = hangup = route = None
         uv = False  # COMPASS_HTTP_INTAKE_UVLOOP: an HTTP request's reads, not a turn
         taken = [0]  # the request's body bytes, once taken in
+        request, sent = None, send  # its channel and seq, once stamped
+
+        async def send(message):
+            await sent(message)
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                self._idle(request)
+
         if rt is not None and scope["type"] == "http":
             relay_in = _relay(rt.table.channels_into(rt.me))
             relay_out = _relay(rt.table.channels_from(rt.me))
@@ -2795,6 +2802,7 @@ class HttpChannel:
                 if c.name.endswith(":http")
             )
             arrival, seq = got
+            request = ch, seq
             rt.check_arrival(ch, arrival, seq)
             trigger = _TRIGGER.set((ch, seq))
             jitter = 0.0 if relay_in is not None else _intake_jitter(scope)
@@ -2939,21 +2947,21 @@ class HttpChannel:
         finally:
             if hangup is not None:
                 del self.hangups[seq]
-            if uv and (ch, seq) in self.uv_conns:  # the router read its response
-                self.uv_pool.give(self.uv_conns.pop((ch, seq)), loop.time())
-            if (
-                self.pool is not None
-                and got is not None
-                and (ch, seq) in self.pool_marks
-            ):
-                # The router reads the response's end, and the connection is idle.
-                self.pool_gives.append(
-                    (loop.time(), seq, self.pool_marks.pop((ch, seq))[1])
-                )
+            self._idle(request)  # one that failed before its response's end
             if got is not None and rt is not None and rt.loop is not None:
                 rt.loop.settle((ch, seq))
                 for key in rt.loop.cancel_waits.pop(seq, ()):
                     rt.loop.settle(key)
+
+    def _idle(self, key: tuple[str, int] | None) -> None:
+        """The router has read the end of request `key`'s response, and its
+        connection is idle, whatever background task the app still runs."""
+        if key in self.uv_conns:
+            self.uv_pool.give(self.uv_conns.pop(key), asyncio.get_running_loop().time())
+        if key in self.pool_marks:
+            conn = self.pool_marks.pop(key)[1]
+            now = asyncio.get_running_loop().time()
+            self.pool_gives.append((now, key[1], conn))
 
     def _connection(self, arrival: float, key: tuple[str, int]) -> bool:
         """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: whether request `key`,
