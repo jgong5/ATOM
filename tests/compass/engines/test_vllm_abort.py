@@ -98,10 +98,8 @@ def _started(command, log, env):
         process.wait()
 
 
-def abort_a_running_one(engine, out, id_field, abort, flags):
-    """Serves two completions, the first aborted at 0.3 s, in a KV pool `flags`
-    cut to one's size: the first's end, and when the second's prefill starts."""
-    model = os.environ["COMPASS_TEST_QWEN3_8B"]
+def write_run(engine, out):
+    """`out`/run.json, of a start of `engine` with a context of 2048 tokens."""
     # vLLM's reading is keyed by its max_model_len, which its flags cut too.
     reading = (ACCEPTANCE / f"mvp_{engine}/tp1.json").read_text()
     (out / "reading.json").write_text(reading.replace("262144", "2048"))
@@ -112,6 +110,13 @@ def abort_a_running_one(engine, out, id_field, abort, flags):
     args = [template, engine, path, "", "1", "1", out / "reading.json"]
     wrote = subprocess.call([sys.executable, "-c", write, *args])
     assert wrote == 0, "the run-file script in mvp.sh fails on these arguments"
+
+
+def abort_a_running_one(engine, out, id_field, abort, flags):
+    """Serves two completions, the first aborted at 0.3 s, in a KV pool `flags`
+    cut to one's size: the first's end, and when the second's prefill starts."""
+    model = os.environ["COMPASS_TEST_QWEN3_8B"]
+    write_run(engine, out)
 
     def completion(name, words):
         body = {"model": model, "prompt": words * 150, "max_tokens": 256}

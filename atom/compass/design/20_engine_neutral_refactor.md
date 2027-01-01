@@ -1516,11 +1516,11 @@ step where some kernels wait for their launch and others do not, which `max` pri
 all did or none. V3 reports it, with no bar: the free steps' elapsed time less the
 recurrence's, for decode and prefill.
 
-**What neither law covers.** The frontend and transfer's 0.657 s: a run file's `tokenizer`
-term prices the tokenizer's part where stated, and the rest stays unpriced. The first cold
-forward, the CPU's cache state and the host's jitter are not modelled. A step kind with no
-fitted vector aborts the run. It does not fall back to the roofline, which would mix two
-prices in one run.
+**What neither law covers.** The frontend and transfer's 0.657 s: where the run file's `host`
+entry states them, its `tokenizer` term prices the tokenizer's part and its `http_intake` term
+the API server's intake of a request. The rest stays unpriced. The first cold forward, the
+CPU's cache state and the host's jitter are not modelled. A step kind with no fitted vector
+aborts the run. It does not fall back to the roofline, which would mix two prices in one run.
 
 **Code tasks.** Lines are `line_count.py` code / test lines. W27 does not wait for them.
 
@@ -1561,10 +1561,8 @@ joined as time outside steps.
 
 V5 fits Qwen3-8B at TP1, and #6031 at TP2, at DP2 x TP1 and for each side of a TP1
 prefill-decode pair: these differ in key, so each has its own recordings and its own two laws.
-Only TP2 meets the bar on 16 unequal streams, one real serve a layout. TTFT p90, TPOT p90 and
-requests/s: TP2 -6.4%, +3.2%, +2.6%; DP2 +80.9%, -49.9%, -6.4% (#6963); the pair +13.0%, +19.2%,
--12.1% (#6962). DP2's figures are of one draw of its load: the order of the first sends alone moves its
-simulated TTFT p90 from 1.3 to 4.4 s (#6970).
+Only TP2 meets the bar on 16 unequal streams, one real serve a layout; DP2 (#6970) and the pair
+(#6962) miss it. `scripts/compass/acceptance/README.md` states each one's errors.
 
 ### SGLang's step law and host law
 
@@ -1687,8 +1685,7 @@ card by 0.97 to 4.02 ms under either schedule, and of one behind a running step 
 | A result read before the launch (`should_process_last_batch_early`) | Refused, as today: it takes `SGLANG_DISABLE_OVERLAP_AFTER_PREFILL`, or a grammar under a drafter |
 | Bursts | Slow passes on a shared node, 0.23 to 0.27 ms a decode on average, cause not traced. The host fit's outlier rule drops them, and no run prices them |
 
-**What neither law covers.** The frontend, as for vLLM, less the API server's
-intake of a request (the `host` entry's `http_intake`), and these, until each issue closes:
+**What neither law covers.** The frontend, as for vLLM, and these, until each issue closes:
 
 | Left out | A run is off by |
 |---|---|

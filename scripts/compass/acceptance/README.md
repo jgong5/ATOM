@@ -329,7 +329,9 @@ named alone reads the earlier ones' there:
   and a streamed answer's detokenization per token. Each call is alone, an encode or a whole
   decode on vLLM's own pool of tokenizer copies, on the text aiperf makes cc-traces' prompts
   of, for another text's tokens take another time each. It prints the term's error at each
-  length from 500 to 216,000 tokens. Run it again after `fit`, which writes `OUT/laws` anew;
+  length from 500 to 216,000 tokens. It then states
+  [`http_intake`](../../../compass/engines/vllm/README.md#request-intake). Run it
+  again after `fit`, which writes `OUT/laws` anew;
 - `compare` runs `mvp_compare.sh vllm` at the layout under them into `OUT/compare`, and samples the
   card beside its real serve into `OUT/card.json`, and the host into `OUT/host.jsonl`;
 - `split` divides the seconds between the two sides, over the turns both finished, into time
@@ -404,13 +406,14 @@ the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 a
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 
 **On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout; DP2's other is void.
-One draw decides DP2's row: the order of the first sends alone moves its simulated TTFT p90 from 1.3 to 4.4 s.
+The simulated runs state `http_intake`. One draw decides DP2's row: the order of the first sends alone moved its
+simulated TTFT p90 from 1.3 to 4.4 s, measured without that term.
 
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
-| TP2 | -0.9%, -6.4% | +0.8%, +3.2% | -1.3%, +2.6% |
-| DP2 ([#6963](https://github.com/jgong5/ATOM/issues/6963), [#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.3%, **+80.9%** | -2.6%, **-49.9%** | +0.6%, -6.4% |
-| prefill-decode ([#6962](https://github.com/jgong5/ATOM/issues/6962)) | +0.2%, **+13.0%** | +6.6%, **+19.2%** | -3.5%, **-12.1%** |
+| TP2 | -0.8%, +1.9% | +0.8%, +3.7% | -1.4%, +1.2% |
+| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **-27.4%** | -2.6%, **+20.5%** | +0.6%, **-26.3%** |
+| prefill-decode ([#6962](https://github.com/jgong5/ATOM/issues/6962)) | +0.3%, +5.1% | +6.6%, **+15.6%** | -3.6%, **-11.4%** |
 
 ## `sglang_laws.sh [record|fit|tokenizer|compare|stamped|split]...`
 

@@ -5,11 +5,13 @@
 of step and the segments the host law prices, when a step launches and ends, and what
 a run that prices by the two refuses of them. An engine gives its own kinds."""
 
+import logging
 from collections.abc import Mapping, Sequence
 
 from compass.cost.artifacts.keys import differ
 from compass.cost.json_file import finite
 from compass.cost.registry import priced_key
+from compass.pricing.step.ingress import _number
 
 #: The run-file key of the step law, which prices a run with the host laws.
 STEP_LAW = "step_linear"
@@ -23,6 +25,8 @@ SEGMENTS = ("E", "W_launch", "W_post")
 LOOP = "W_loop"
 #: The part of `W_launch` before the step's first kernel, which a law may leave out.
 GRAPH = "W_graph"
+#: The seconds an ``http_intake`` term states, as `loop.IntakeTerms` orders them.
+INTAKE_SECONDS = ("fixed_s", "per_byte_s", "idle_s")
 
 
 def step_kind(tokens: list[int]) -> str:
@@ -61,13 +65,66 @@ def seconds(host: Mapping, kind: str, tokens: int, rows: int) -> dict[str, float
     return {s: sum(c * n for c, n in zip(law, x)) for s, law in host[kind].items()}
 
 
-def without_laws(run: Mapping) -> dict:
-    """The run file `run` less the host laws, whose ``host`` entry then states the
-    API server's terms alone."""
+def tokenizer_alone(run: Mapping) -> dict:
+    """The run file `run` less what its ``host`` entry states beside the ``key`` and the
+    ``tokenizer`` term: the host laws, and the ``http_intake`` term, checked here."""
+    _check_intake(run)
     host = run.get("host")
-    if isinstance(host, dict) and "laws" in host:
-        host = {k: v for k, v in host.items() if k not in ("laws", "node")}
+    if isinstance(host, dict):
+        priced = ("laws", "node", "http_intake") if "laws" in host else ("http_intake",)
+        host = {k: v for k, v in host.items() if k not in priced}
     return {**run, "host": host}
+
+
+def _check_intake(run: Mapping) -> None:
+    """Refuse an ``http_intake`` term stated otherwise than the engines' fits write it."""
+    host = run.get("host")
+    if not isinstance(host, dict) or "http_intake" not in host:
+        return
+    term = host["http_intake"]
+    if not (
+        isinstance(term, dict)
+        and term.keys() == {*INTAKE_SECONDS, "bytes"}
+        and all(_number(term[k]) for k in INTAKE_SECONDS)
+        and isinstance(term["bytes"], list)
+        and len(term["bytes"]) == 2
+        and all(map(_number, term["bytes"]))
+        and term["bytes"][0] <= term["bytes"][1]
+    ):
+        raise ValueError(
+            f"the run file's host http_intake is {term!r}: state exactly "
+            f"{', '.join(INTAKE_SECONDS)}, each a finite number of at least 0, and "
+            "bytes, the [lo, hi] of the bodies it was fitted on"
+        )
+
+
+def intake_terms(run: Mapping):
+    """What `loop.HttpChannel` charges: the ``http_intake`` term, if stated."""
+    from compass.core import loop
+
+    terms = dict.fromkeys(loop.IntakeTerms._fields)
+    terms |= {"extrapolated": _outside_hull, "knot": False}
+    if term := (run.get("host") or {}).get("http_intake"):
+        fixed, per_byte, idle = (term[k] for k in INTAKE_SECONDS)
+        terms |= {
+            "intake": (fixed, per_byte, idle),
+            "hull": tuple(term["bytes"]),
+            "intake_bytes": lambda nbytes: per_byte * nbytes,
+        }
+    elif run.get("host"):
+        logging.getLogger(__name__).warning(
+            "the run file's host entry states no http_intake: the API server is "
+            "charged 0 s to take in a request's body"
+        )
+    return loop.IntakeTerms(**terms)
+
+
+def _outside_hull(lp, nbytes, hull, at, seconds) -> None:
+    logging.getLogger(__name__).warning(
+        "%s takes in a request body of %d B, outside the %d to %d B the run file's "
+        "host http_intake was fitted on, for %.6f s",
+        *(lp, nbytes, *hull, seconds),
+    )
 
 
 def priced_by_laws(run: Mapping, who: str, image: str) -> bool:

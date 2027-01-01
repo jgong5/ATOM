@@ -96,6 +96,14 @@ def _post(address: str, path: str, body: bytes, headers: dict | None = None):
     return connection
 
 
+def complete(address: str, bodies: list[bytes]) -> None:
+    """Sends the completions `bodies` at once, a moment after the ones before ended."""
+    time.sleep(0.1)
+    for sent in [_post(address, "/v1/completions", body) for body in bodies]:
+        if b"[DONE]" not in sent.getresponse().read():
+            raise ValueError("a completion did not end")
+
+
 def _asked(engine: str, seed: str) -> Iterator[tuple]:
     """Each load of `loops`: its number of streams, whether a comparison grades it, and
     each stream's prompts with the tokens each is to answer."""
@@ -350,12 +358,8 @@ def drive(address: str, model: str, seed: str, log: str) -> None:
         if got != [tokens] * len(prompts):
             raise ValueError(f"an answer is not of {tokens} tokens")
 
-    def complete(sizes: list[int]) -> None:
-        bodies = [_body(model, draw(size), 2) for size in sizes]
-        time.sleep(0.1)
-        for sent in [_post(address, "/v1/completions", body) for body in bodies]:
-            if b"[DONE]" not in sent.getresponse().read():
-                raise ValueError("a completion did not end")
+    def ask(sizes: list[int]) -> None:
+        complete(address, [_body(model, draw(size), 2) for size in sizes])
 
     cuts, calls = _calls(rng)
     # A request's own node, and its slot's that end within its cached tokens.
@@ -372,9 +376,9 @@ def drive(address: str, model: str, seed: str, log: str) -> None:
 
         done(f"prefix tree nodes: median {median(depths):.0f}, most {max(depths)}")
         for size in rng.sample(LONE, len(LONE)):
-            complete([size])
+            ask([size])
         for count in BURSTS:
-            complete([PROMPT] * count)
+            ask([PROMPT] * count)
         done(f"{len(LONE)} completions alone, {len(BURSTS)} bursts")
         slots = [draw(size) for size in SLOTS]
 

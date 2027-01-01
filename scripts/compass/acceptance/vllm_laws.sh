@@ -13,7 +13,8 @@
 #   operators  a layer's matrix products and a decode step's, timed alone on a card of each side
 #   fit        both laws, once, on the recordings of all of SEEDS, and their held-out errors
 #              and elapsed-time check
-#   tokenizer  the tokenizer and the block hash, timed on this host's CPUs, into the host law
+#   tokenizer  the tokenizer, the block hash and the API server's intake of a request, timed on
+#              this host's CPUs, into the host law
 #   compare    mvp_compare.sh vllm at the layout under them
 #   split      its gap, by where the seconds are
 #
