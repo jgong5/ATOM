@@ -8,6 +8,7 @@ It imports no SGLang: its caller hands it over."""
 import json
 import os
 
+from compass.cost import measure
 from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.records import _file_digest
 from compass.engines.sglang import memory
@@ -67,7 +68,7 @@ def key(server_args, resolved, envs, image: str) -> dict:
         "model": _file_digest(server_args.model_path, "config.json"),
         **{name: getattr(resolved, name) for name in STATED},
         "decode_graphs": resolved.cuda_graph_config.decode.bs,
-        **memory.sizing(server_args),
+        **memory.sizing(server_args, measure.CHOOSING),
         **memory.off_default(server_args, IDLE | RECORDED | {*STATED}),
         "environment": {
             name: value
