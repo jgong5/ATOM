@@ -1297,10 +1297,10 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         self.starved = False
         self.giving: asyncio.Task | None = None
         self.turn_over: asyncio.Future | None = None
-        # New connections not taken in yet (`HttpChannel._accept`): (channel,
-        # seq) -> [reads its body takes, the pass that accepted it or None];
+        # New connections not taken in yet (`HttpChannel._accept`): (seq,
+        # channel) -> [reads its body takes, the pass that accepted it or None];
         # and the last pass that accepted or read one to its end.
-        self.conns: dict[tuple[str, int], list] = {}
+        self.conns: dict[tuple[int, str], list] = {}
         self.passes = 0
         # COMPASS_HTTP_INTAKE_UVLOOP: the requests with reads still to make
         # (`UvRead`), and the task that runs the poll phases (`_polls`).
@@ -1701,15 +1701,14 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
             sent = [i for i, (order, _) in enumerate(self.turns) if order[0] < math.inf]
             i = min(sent, key=lambda j: self.turns[j][0][1:3], default=None)
         else:
-            i = self._read_first()
+            i = self._read_first() if self.conns else None
         if i is None:
             got = heapq.heappop(self.turns)
         else:
             got, self.turns[i] = self.turns[i], self.turns[-1]
             self.turns.pop()
             heapq.heapify(self.turns)
-        _, _, seq, ch = got[0]
-        self.conns.pop((ch, seq), None)
+        self.conns.pop(got[0][2:], None)
         return got
 
     def _read_first(self) -> int | None:
@@ -1722,16 +1721,16 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         sent later that need fewer. One that finds the loop idle, its turn
         given at its arrival, is read to its end before the next comes."""
         order, _ = self.turns[0]
-        if order[1] >= self.time() or (order[3], order[2]) not in self.conns:
+        if order[1] >= self.time() or order[2:] not in self.conns:
             return None
         waiting = sorted(
-            (arrival, seq, ch, i)
-            for i, ((_, arrival, seq, ch), _) in enumerate(self.turns)
-            if (ch, seq) in self.conns
+            (order[1:], i)
+            for i, (order, _) in enumerate(self.turns)
+            if order[2:] in self.conns
         )
         ends = []
-        for _, seq, ch, i in waiting:
-            conn = self.conns[ch, seq]
+        for _, i in waiting:
+            conn = self.conns[self.turns[i][0][2:]]
             if conn[1] is None:
                 self.passes += 1
                 conn[1] = self.passes
@@ -3151,7 +3150,7 @@ class HttpChannel:
             weighed = self.size_weight * bytes_s(nbytes)
             self.accept_end = max(arrival + service, self.accept_end) + fixed + weighed
             if self.by_body:
-                loop.conns[ch, seq] = [conn_reads(nbytes), None]
+                loop.conns[seq, ch] = [conn_reads(nbytes), None]
             if not ready.done():
                 ready.set_result(self.accept_end)
 

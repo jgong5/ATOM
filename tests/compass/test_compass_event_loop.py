@@ -1814,7 +1814,10 @@ def _turns_loop(held):
     ]
     heapq.heapify(turns)
     return SimpleNamespace(
-        executor=SimpleNamespace(station=station), turns=turns, time=lambda: 5.0
+        executor=SimpleNamespace(station=station),
+        turns=turns,
+        time=lambda: 5.0,
+        conns={},
     )
 
 
