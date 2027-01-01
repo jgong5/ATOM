@@ -122,8 +122,8 @@ AROUND = {f"{MODELS}{n}Attention": _norm_copies for n in (*NORMED, "qwen3.Qwen3"
         [("fused copy",)] * 2 + [("copy", q, q), ("copy", k, k)] * (layer.tp_size > 1)
     ),
     # The casts of Q and K to fp32, in which a hand-written kernel rotates them, and back.
-    # One in PyTorch, as any LongRoPE's, could do them: its products promote Q and K, and
-    # its add can write bf16.
+    # One in PyTorch, as any LongRoPE's, could do them with its table held in fp32: its
+    # products then promote Q and K, and its add can write bf16.
     MINICPM: lambda layer, q, k: [
         ("fused launch", *d)
         for d in ((q, 2 * q), (k, 2 * k), (2 * q, q), (2 * k, k))

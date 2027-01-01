@@ -467,6 +467,8 @@ bootstrap.init_layer_runtime(model_config=config)
 runner = Runner(config, 0.75, 0, nccl_port=0, server_args=args)
 step = BatchView((RequestShape(1, 8192, True),) * 32)
 print("step", runner.backend.price(step).seconds)
+prefill = BatchView((RequestShape(512, 512, False),))
+print("prefill", runner.backend.price(prefill).seconds)
 try:
     runner.alloc_memory_pool()
 except ArtifactRefusal as e:
@@ -500,17 +502,21 @@ def test_a_qwen3_under_rl_on_policy_target_prices_a_step_without_a_card(tmp_path
     assert 0 < plain < native  # which runs a kernel an operator
 
 
-def test_a_deepseeks_rotary_embedding_is_the_gpus_with_and_without_a_scaling(tmp_path):
+@pytest.mark.parametrize("machine", ["mi308x-node1", "mi455-b0"])
+def test_a_deepseeks_rotary_embedding_is_the_gpus_with_and_without_a_scaling(
+    tmp_path, machine
+):
     v3 = Path(__file__).parents[1] / "deepseek_v3_config.json"
     dense = json.loads(v3.read_text()) | {"num_hidden_layers": 3}
     plain, steps = dense | {"rope_scaling": None}, []
     for config, *flags in (dense,), (plain,), (plain, "--rl-on-policy-target", "fsdp"):
         (tmp_path / "config.json").write_text(json.dumps(config))
-        out = _under_a_run(tmp_path, STEP, tmp_path, *flags, machine="mi308x-node1")
-        steps += [float(x.split()[1]) for x in out if x.startswith("step ")]
-    # aiter's rotates by one kernel, whatever table it reads.
+        out = _under_a_run(tmp_path, STEP, tmp_path, *flags, machine=machine)
+        steps += [float(x.split()[1]) for x in out if x.startswith("prefill ")]
     scaled, plain, native = steps
-    assert 0 < scaled == plain < native  # whose norms run a kernel an operator
+    assert 0 < plain < native  # whose norms run a kernel an operator
+    # aiter's rotates by one kernel, whatever table it reads. A gfx1250 takes SGLang's.
+    assert scaled == plain if machine == "mi308x-node1" else scaled > plain
 
 
 def test_the_mi455_b0_readings_are_at_that_machines_platform_alone():
