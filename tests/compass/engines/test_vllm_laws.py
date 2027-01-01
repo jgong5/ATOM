@@ -14,7 +14,7 @@ import sys
 from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from test_vllm_abort import answers, write_run
@@ -403,7 +403,8 @@ def test_each_side_is_charged_by_its_own_laws_and_refuses_the_others(
         run = load(listed).run
         assert run["step_linear"]["vllm_key"]["kv_role"] == role
         assert run["host"]["key"]["kv_role"] == role
-        with pytest.raises(InterruptedError):
+        vllm = patch.dict(sys.modules, vllm=MagicMock())  # absent off its image
+        with vllm, pytest.raises(InterruptedError):
             plugin._frontend(run)
         charged = register.call_args.kwargs["intake_terms"]()
         assert charged.intake == (1e-3, 1e-6, 3e-3)
