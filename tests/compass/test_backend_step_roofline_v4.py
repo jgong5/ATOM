@@ -55,6 +55,7 @@ CONFIG = pathlib.Path(__file__).with_name("deepseek_v4_pro_config.json")
 #: and the bytes an expert holds: its fp4 weights and a byte per 32 of them.
 EP_OFF = (8, 8, 2, 16, 32, 2, 2, 0, 816)
 EP2 = (8, 4, 2, 32, 32, 2, 2, 0, 1632)
+EAGER = {"graph_rows": None, "target_bs": 4}
 #: The link: one hop of 2 us, 1e12 B/s derated by 0.8, one lane at two ranks.
 LINK = 1.0e12 * 0.80
 
@@ -410,6 +411,61 @@ def test_a_rank_s_view_names_its_own_slot_of_the_split():
     ]
     with pytest.raises(ValueError, match="names no single pair"):
         micro_batches(dataclasses.replace(view, dp_rank=None))
+
+
+@pytest.mark.parametrize(
+    "q,decode,tbo,states,halves",
+    [
+        # Three requests of an eager batch padded to four, beside a full peer.
+        (3 * [1], True, (2, 2), EAGER | {"moe_tokens": 7}, [([1, 1], 4), ([1], 3)]),
+        # A second micro-batch all padding.
+        ([1], True, (2, 2), {"moe_tokens": 5}, [([1], 3), ([1], 1)]),
+        # A full rank beside a peer of one: its own rows are among the real ones.
+        (4 * [1], True, (2, 2), {"moe_tokens": 5}, [([1, 1], 3), ([1, 1], 2)]),
+        # A group of one over TP, which states no rank: no expert runs on padding alone.
+        ([1], True, (2,), {"dp_rank": None}, [([1], 1), ([1], 0)]),
+        # Verifies of 2 beside a peer's of 4: cut by request, not at the first count, 8.
+        (3 * [2], True, (8, 8), {"moe_tokens": 22}, [([2, 2], 11), ([2], 6)]),
+        # An idle rank beside a peer that splits a decode, and a prefill.
+        ([1], True, (2, 2), {"moe_tokens": 4, "dp_dummy": True}, [([1], 2), ([1], 0)]),
+        (
+            *([1], False, (1, 300), {"moe_tokens": 600, "dp_dummy": True}),
+            [([1], 300), ([1], 299)],
+        ),
+    ],
+    ids=["short", "one-side", "full", "alone", "ragged", "idle-decode", "idle-prefill"],
+)
+def test_a_padded_split_holds_its_real_rows_and_is_priced(
+    q, decode, tbo, states, halves
+):
+    step = dataclasses.replace(
+        view(*((n, n, decode) for n in q), tbo=(tbo, tbo)),
+        **{"dp_rank": 0, "graph_rows": 4 if decode else None} | states,
+    )
+    assert [
+        ([r.query_tokens for r in h.requests], h.moe_tokens)
+        for h in micro_batches(step)
+    ] == halves
+    # A micro-batch of pad rows launches each kernel: a second at the least.
+    floor = copy.deepcopy(ROOFLINE)
+    floor["device"]["kernel_floor_s"] = 1.0
+    layer = [
+        Module("proj", "gemm", (32, 32), layer=0),
+        Module("experts", "moe", EP_OFF, "fp4", ranks=2, layer=0),
+    ]
+    by_name = _price(layer, step, MachineSpec.from_mapping(floor))
+    assert by_name["roofline.tbo"] >= overlap([[(1, 1), (0, 0), (1, 1), (0, 0)]])
+
+
+@pytest.mark.parametrize(
+    "q,decode,rank",
+    [(3, True, None), (5, True, 0), (3, False, 0)],
+    ids=["unstated-rank", "too-few", "prefill"],
+)
+def test_a_split_no_padding_explains_is_refused(q, decode, rank):
+    step = view(*[(1, 1, decode)] * q, tbo=((2, 2), (2, 2)))
+    with pytest.raises(ValueError, match="names no single pair"):
+        micro_batches(dataclasses.replace(step, dp_rank=rank))
 
 
 WALK = """

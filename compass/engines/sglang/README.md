@@ -154,8 +154,9 @@ output's length, which the scheduler and the client set, is simulated.
 A tied model's LM head is its embedding, priced as the head it is and once more as the lookup.
 Under `--enable-fp32-lm-head` a head that is not quantized writes fp32 logits, which its all-gather
 carries past one TP rank. Its product stays at the bf16 rate.
-LongRoPE's rotary embedding costs a launch floor a kernel, two or three if torch-compiled.
-DeepSeek's, of a checkpoint with a `rope_scaling`, costs 15 and two, with the option below or without, but
+LongRoPE's rotary embedding costs 10 launches, 12 where it rotates part of the head.
+DeepSeek's, of a checkpoint with a `rope_scaling`, costs 12, two of them casts to bf16, as PyTorch
+adds in the fp32 of its table, and two if compiled, with the option below or without, but
 one on a decode whose KV write rotates too: aiter's on a gfx95, and any on a gfx1250.
 A plain attention's KV write is a launch too, but a Qwen3 decode with a plain RoPE or an M-RoPE norms, rotates and writes in one,
 and a plain RoPE's prefill norms and rotates in one, or in three under `--no-enable-fused-qk-norm-rope` or `--enable-deterministic-inference`.
@@ -164,8 +165,8 @@ plain or M-RoPE rotary embedding is a launch, but for those it could skip, liste
 what its norms write in fp32 and, if tied, casts its head's weight in a launch, unless its logits are fp32. Gemma's own norm stays one kernel,
 as do those aiter runs for DeepSeek: its two latents', and one that also quantizes, for blocks under `weight_scale`.
 Linears in other blocks quantize their own input. A decode compiled by `--enable-torch-compile` runs its norms, activations and
-rotary embeddings in PyTorch with or without the option: a norm or an activation in one launch, and a plain
-rotary embedding in two, one where K is as wide as Q, or a Qwen3's under the option in four. An M-RoPE reads its table in one more.
+rotary embeddings in PyTorch with or without the option: a norm or an activation in one launch, and any
+rotary embedding in two, one where K is as wide as Q.
 A Qwen3's kernel that writes K and V stays one. The walk reads the option
 from the rotary embedding, so that a model without one, or with LongRoPE's, keeps its price.
 On Triton an fp8 one costs two more, with KV scales four or, on a prefill, six; one if compiled.
@@ -201,14 +202,15 @@ These attentions launch more around their rotary embedding, by the table `AROUND
   token: at one TP rank inside the norm, so for a launch and no bytes. Past one rank each is copied for
   the all-gather, and the gathered whole again inside the norm. A compiled decode runs one launch a norm,
   with the copy inside it. The copy ahead of the gather stays a launch.
-- MiniCPM casts Q and K to fp32, rotates them in it, and casts them back.
+- MiniCPM casts Q and K to fp32, rotates them in it, and casts them back. An eager step is priced these, as a
+  hand-written kernel or an operator a launch rotates there, but under `--rl-on-policy-target` for a LongRoPE alone.
 - Ministral-3 scales Q by its positions, in eight launches, three if compiled. A `llama_4_scaling_beta` of 0.0, as
   Devstral-2-123B's, runs them for nothing: SGLang could skip them, so they are not priced (below).
 - MiniCPM3 copies its latents in and out, priced at five launches, or three for one token. SGLang runs
   two more, compiled or not (below).
 
-An M-RoPE of one position a token, a text model's, rotates in 19 launches, unless compiled,
-and in 21 where it rotates part of the head.
+An M-RoPE of one position a token, a text model's, rotates in 14 launches, unless compiled,
+and in 16 where it rotates part of the head.
 What a `forward` of any other class launches between its modules is not priced.
 
 Simulated MLA decodes and prefills on Triton are far too fast. For MiniCPM3-4B at TP1
@@ -246,9 +248,10 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
   not compiled, would take 112.3 us more (1.9%).
   The same holds for a plain rotary embedding under `--rl-on-policy-target` (#6907), whose 32 such decodes of Qwen3-8B
   would take 126.4 us more (1.8%).
-- Under that option it reads a plain or an M-RoPE rotary embedding's table in every layer, at the same positions, and casts
-  a Qwen3's rotated Q and K to bf16, which the rotation could write (#6945). A compiled decode is charged what Inductor
-  leaves of these. Not priced in an eager step: those 32 decodes of Qwen3-8B would take 189.5 us more (2.7%).
+- Where it rotates in PyTorch it derives the same cos and sin from the positions in every layer, and casts Q and K, a
+  Qwen3's or a MiniCPM's, in launches beside a rotation it compiles, which could cast them (#6945, #6958). Not priced:
+  those 32 decodes of MiniCPM4-8B would take 561.6 us more (10.7%), of which one layer still needs 17.6 us, and those
+  of Qwen3-8B 189.5 us more (2.7%).
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
