@@ -88,8 +88,8 @@ def test_a_layer_reads_the_top_k_it_is_given_and_scores_at_most_its_candidates(
         for p in range(kv - q + 1, kv + 1):
             keys += min(p, 4) + min(p // 3, 2)
             scored += min(p // 3, 1)
-    # Q read and O written in bf16; each row's window and its top 2 once.
-    read = (4 + 2) + (4 + 2)
+    # Q read and O written in bf16; each row's windows and its top 2 once.
+    read = (6 + 2) + (4 + 2)
     attention = Work({"bf16": 4 * 2 * 8 * keys}, 4 * 2 * 8 * 4 + read * 8 * 2)
     # Each row's one candidate index key, at a byte.
     index = Work({"fp8": 2 * 3 * 4 * scored}, 2 * 4)
@@ -115,7 +115,7 @@ def test_an_fp8_pool_is_read_at_a_byte_and_multiplied_at_qs_format(spec):
         for p in range(kv - q + 1, kv + 1):
             keys += min(p, 4) + min(p // 3, 2)
             scored += min(p // 3, 1)
-    read = (4 + 2) + (4 + 2)
+    read = (6 + 2) + (4 + 2)
     attention = Work({"fp8": 4 * 2 * 8 * keys}, 4 * 2 * 8 * (1 + 2) + read * 8)
     index = Work({"fp8": 2 * 3 * 4 * scored}, 2 * 4)
 
@@ -293,9 +293,9 @@ def test_a_replayed_tail_reads_the_compressed_entries_of_its_whole_context(spec)
 @pytest.mark.parametrize(
     "replay, step, queries, keys, read, lists",
     [
-        # Each of the last 10 of 30 tokens attends 4 window rows and 2 entries: 60, of
+        # The last 10 of 30 tokens attend 4 of 13 window rows and 2 entries each: 60, of
         # which the 1 + 2 + 3 + 7 * 4 window rows the step brings are of 4 bytes.
-        (0, prefill((10, 30)), 10, 60, 4 + 2, 8 * 26 + 4 * 34),
+        (0, prefill((10, 30)), 10, 60, 13 + 2, 8 * 26 + 4 * 34),
         # The last layer's one row, over the 4 window rows the layer before it ran on.
         (1, prefill((10, 30)), 1, 4 + 2, 4 + 2, 8 * 2 + 4 * 4),
         # A chunk of 3 tokens replays no more than those.

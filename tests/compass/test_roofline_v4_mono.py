@@ -180,8 +180,9 @@ def test_a_kernel_moves_its_weights_its_kv_and_the_streams_it_takes_and_hands_on
     k1 += 2 * 2048 * hidden  # the compressor's
     k1 += 8192 * 1536 + 2 * (64 + 512) * hidden  # the indexer's
     # A window of 128 that holds the new row, every fourth token's pooled entry and its
-    # fp4 index key read, and the new row of the indexer's own window stored.
-    k1 += rows * ((128 + 256) * 512 + 256 * 128 / 2 + 128)
+    # fp4 index key read, the window's int32 list, and the new row of the indexer's
+    # own window stored.
+    k1 += rows * ((128 + 256) * 512 + 256 * 128 / 2 + 128 + 4 * 128)
     k2 = seam + 2 * 384 * hidden + 3 * 384 * hidden
     k2 += reached(384, 6, rows) * expert(384, hidden, pad=4)
     if rows == 1:
@@ -245,7 +246,7 @@ def test_a_layer_that_reuses_a_selection_runs_no_indexer_and_reads_the_keys():
         assert (len(ratio), len(reused)) == (30, 22)
         for m in attention:
             dims = held[m.name].dims
-            assert m.dims == ((*dims[:5], 0, 0) if m.layer in reused else dims)
+            assert m.dims == ((*dims[:5], 0, 0, 0, 4) if m.layer in reused else dims)
         gone = {n for n, m in held.items() if ".indexer" in n and m.layer in reused}
         assert gone and {m.name for m in walked} == held.keys() - gone
     step = _decode(1)

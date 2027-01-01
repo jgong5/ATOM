@@ -432,13 +432,14 @@ def test_a_prefill_s_later_chunk_reads_its_cached_keys_too(
     # its window of 128 and the compressed entries before it: at ratio 4 1920 or
     # more, past the top 1024; at 128, 60 from 7681 to 7807, 61, 62 and 63 over
     # the next 128 each, and 64 at 8192. The lists of this graph, traced with
-    # nothing cached, name a fraction of them.
+    # nothing cached, name a fraction of them. The row reads
+    # its window from the first new token's on, and an int32 index a key.
     graph, _ = captures[name].result()["prefill T=512 B=1"]
     view = replace(rows((512, 8192), decode=False), produces_output=True)
     window = 512 * 128
     keys = {4: window + 512 * 1024}
     keys[128] = window + 127 * 60 + 128 * (61 + 62 + 63) + 64
-    read = {4: 128 + 1024, 128: 128 + 64}
+    read = {4: 512 + 127 + 1024, 128: 512 + 127 + 64}
 
     seen = set()
     for op in (op for layer in _decoder(graph) for op in layer):
@@ -449,7 +450,7 @@ def test_a_prefill_s_later_chunk_reads_its_cached_keys_too(
         # Q read, and the 64 bf16 rotary values a head has beside an fp8 one, O
         # written in bf16, the sink, and the row's entries once.
         moved = 512 * 128 * (512 * size + rotary + 512 * 2)
-        moved += 128 * 4 + read[ratio] * 512 * size
+        moved += 128 * 4 + read[ratio] * 512 * size + 4 * keys[ratio]
         want = Work({kv: 2 * 2 * 128 * 512 * keys[ratio]}, moved)
         assert work(op, view, 1, kv) == want
     assert seen == {4, 128}

@@ -190,9 +190,9 @@ def test_sparse_attention_and_the_hyper_connection_mix_by_hand(spec):
         for p in range(kv - q + 1, kv + 1):
             keys += min(p, 4) + min(p // 3, 2)
             scored += p // 3
-    # Each row reads its window and its top 2 compressed entries once, and
-    # every compressed index key once.
-    read = (4 + 2) + (4 + 2)
+    # Each row reads its queries' windows and its top 2 compressed entries once,
+    # and every compressed index key once.
+    read = (6 + 2) + (4 + 2)
     work = Work({"bf16": 4 * 2 * 8 * keys}, 2 * 4 * 2 * 8 * 2 + read * 8)
     work += Work({"fp8": 2 * 3 * 4 * scored}, (3 + 2) * 4)
     # Read the residual's four copies and the output, write both back; the
@@ -252,28 +252,31 @@ def test_the_targets_compute_logits_runs_on_every_row_of_a_step_that_samples(spe
 
 
 @BOUND
-def test_sparse_attention_over_an_fp8_q_and_without_an_indexer_by_hand(spec):
-    # Window 4, every 3 tokens compressed; Q in fp8 as the KV is.
-    csa = Module("attn", "sparse_attention", (2, 8, 4, 3, 2, 3, 4), "fp8", act="fp8")
-    hca = dataclasses.replace(csa, dims=(2, 8, 4, 3, 0, 0, 0))
-    rows = [(3, 10, False), (1, 7, True)]
-    top = every = scored = 0
-    for q, kv, _ in rows:
-        for p in range(kv - q + 1, kv + 1):
-            top += min(p, 4) + min(p // 3, 2)
-            every += min(p, 4) + p // 3
-            scored += p // 3
-    # The products run at fp8 and Q is read at a byte, O written in bf16. A
-    # layer with no indexer reads every compressed entry: 3 and 2.
-    q = 4 * 2 * 8 * (1 + 2)
-    work = Work({"fp8": 4 * 2 * 8 * top + 2 * 3 * 4 * scored}, q + 12 * 8 + 5 * 4)
-    hca_work = Work({"fp8": 4 * 2 * 8 * every}, q + (7 + 6) * 8)
+@pytest.mark.parametrize(
+    "dims, keys, read, lists, scored",
+    [
+        ((2, 3, 4, None, 4), 23 + 10, 13 + 4, 23, 13),
+        ((2, 0, 0, 0, 4), 23 + 10, 13 + 4, 23 + 10, 0),
+        ((0, 0, 0, 0, 4), 23 + 13, 13 + 6, 23 + 13, 0),
+    ],
+    ids=["csa", "csa-reused", "hca"],
+)
+def test_sparse_attention_over_an_fp8_q_reads_its_lists_by_hand(
+    spec, dims, keys, read, lists, scored
+):
+    # Window 4, every 3 tokens compressed; Q in fp8 as the KV is. A later chunk, a
+    # first one and a decode of 2 tokens: windows of 3 * 4, 1 + 2 and 2 * 4 keys
+    # over 6, 2 and 5 tokens; 2 + 3 + 3, 0 and 2 + 3 compressed entries of 3, 0 and
+    # 3, or the top 2, whose lists the layer that scores every entry writes.
+    attn = Module("attn", "sparse_attention", (2, 8, 4, 3, *dims), "fp8", act="fp8")
+    rows = [(3, 10, False), (2, 2, False), (2, 9, True)]
+    # The products run at fp8 and Q is read at a byte, O written in bf16, each
+    # list's key at 4 bytes and each of the 6 index keys scored at a byte.
+    moved = 7 * 2 * 8 * (1 + 2) + read * 8 + 4 * lists + (6 * 4 if scored else 0)
+    work = Work({"fp8": 4 * 2 * 8 * keys + 2 * 3 * 4 * scored}, moved)
 
-    assert _price([csa], view(*rows), spec)["roofline.sparse_attention"] == (
+    assert _price([attn], view(*rows), spec)["roofline.sparse_attention"] == (
         pytest.approx(_module(work, spec))
-    )
-    assert _price([hca], view(*rows), spec)["roofline.sparse_attention"] == (
-        pytest.approx(_module(hca_work, spec))
     )
 
 
@@ -292,7 +295,7 @@ def test_the_fp4_indexer_scores_at_fp4_by_hand(spec):
             scored += p // 3
     # Q read at a byte, O written in bf16, the window and the top 2 at a byte;
     # the 3 and 2 index keys at half a byte.
-    work = Work({"fp8": 4 * 2 * 8 * keys}, 4 * 2 * 8 * (1 + 2) + 12 * 8)
+    work = Work({"fp8": 4 * 2 * 8 * keys}, 4 * 2 * 8 * (1 + 2) + 14 * 8)
     work += Work({"fp4": 2 * 3 * 4 * scored}, (3 + 2) * 4 / 2)
 
     assert _price([attn], view(*rows), spec)["roofline.sparse_attention"] == (
@@ -636,7 +639,7 @@ def test_the_v4_pro_dpa_tp8_build_classifies_every_module(ep, tmp_path):
     for plane in 512, 64 * 2:
         assert found[("window_write", (plane, 128), "bf16", "bf16")] == 61
     # The fp8 KV cache's kernels take Q in fp8.
-    for ratio, top in ((128, (0, 0, 0)), (4, (1024, 64, 128))):
+    for ratio, top in ((128, (0, 0, 0, 0, 4)), (4, (1024, 64, 128, None, 4))):
         dims = (128, 512, 128, ratio) + top
         assert found[("sparse_attention", dims, "fp8", "fp8")] == ratios.count(ratio)
     moe = (384, 48, 6, 3072) if ep else (384, 384, 6, 384)
