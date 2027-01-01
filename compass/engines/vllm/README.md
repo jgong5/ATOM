@@ -327,9 +327,10 @@ host law's own and refuses nothing, as is a NUMA binding vLLM took unasked, whic
 run without cards never takes: only a run with `--no-numa-bind` refuses it. The host
 law's key also states `--disable-log-stats`, without which each step counts its
 statistics. Both keys state each variable of `SIZING` (Memory readings, below) off its default:
-RCCL's move a TP rank's all-reduces. At a TP width over 1 they state each variable of
-`CHOOSING`, beside it, that is set, `NCCL_ALGO` and `NCCL_PROTO` among them, to any value or
-to none: record again a law recorded with one set that its key does not name.
+RCCL's move a TP rank's all-reduces. At a TP width over 1 they also state each variable of
+`CHOOSING` that is set, even to an empty value. A law recorded with one set before its key
+stated it still prices a start without it: record it again. A tuner file is stated by its
+path, so one changed in place is not seen.
 The start is eager. Refused too: one law without the
 other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two nodes or
 of none, and a host law of another kind, segment or number of coefficients. A step of a

@@ -182,6 +182,7 @@ def test_a_key_states_what_moves_an_all_reduce_where_a_rank_has_a_peer(
         if widths != "tp2":
             assert other == law
             continue
+        assert other[name] == value
         for theirs, ours in ((law, other), (other, law)):
             there, here = theirs.get(name), ours.get(name)
             said = f"law is another engine's: {name} {there!r}, this run's {here!r}"
