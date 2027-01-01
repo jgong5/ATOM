@@ -3,6 +3,7 @@
 taken in.
 """
 
+import asyncio
 import json
 import sys
 
@@ -254,22 +255,36 @@ def _dual_table():
     return table
 
 
+async def _streamed(seq, send, fails=()):
+    """An answer of two body messages, 1 s and 2 s on, with a background task of
+    4 s after it. One of `fails` ends after the first."""
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await asyncio.sleep(1.0)
+    await send({"type": "http.response.body", "body": b"", "more_body": True})
+    if seq in fails:
+        return
+    await asyncio.sleep(1.0)
+    await send({"type": "http.response.body", "body": b""})
+    await asyncio.sleep(4.0)
+
+
 def _taken_in(channel, table=None):
     """The ``(stream, seconds after its burst's first arrival)`` each stream's
     body is taken in at, of two bursts of `STREAMS` on `channel`, 4 s apart,
-    each request answered 1 s on, with a background task of 4 s after it. A last
-    request leaves the second burst's connections idle, which no other server's
-    requests may take."""
-    sends = [0.0, 2.0] + [2.01] * 15 + [6.0] * 16 + [9.0]
+    each request answered as `_streamed` does. A last request leaves the second
+    burst's connections idle, which no other server's requests may take."""
+    sends = [0.0, 3.0] + [3.01] * 15 + [7.0] * 16 + [11.0]
 
     def bodies(k, arrival):
         body = {"kv_transfer_params": {"compass": f"a:{arrival!r};s:{k}"}, "pad": ""}
         short = ([99] + STREAMS * 2 + [99])[k] - len(json.dumps(body))
         return json.dumps(body | {"pad": "x" * max(short, 0)}).encode()
 
-    entered, lookahead = _relayed_to_decode(sends, bodies, None, channel, table, 1.0)
+    entered, lookahead = _relayed_to_decode(
+        sends, bodies, None, channel, table, _streamed
+    )
     got = [(k - 1, t - lookahead) for k, t in entered[1:-1]]
-    return [(k, t - 2.0) for k, t in got[:16]], [(k - 16, t - 6.0) for k, t in got[16:]]
+    return [(k, t - 3.0) for k, t in got[:16]], [(k - 16, t - 7.0) for k, t in got[16:]]
 
 
 @pytest.fixture
@@ -306,3 +321,34 @@ def test_a_request_the_pool_serves_is_taken_in_as_on_a_kept_alive_connection(
     monkeypatch.setattr(RouterPool, "take", lambda self, t: (False, 0))
     _, kept = _taken_in("router->frontend-P:http")
     assert again == kept
+
+
+def test_a_connection_is_idle_once_at_its_response_s_end_and_never_if_cut_short(
+    intake, monkeypatch
+):
+    take, new = RouterPool.take, []
+
+    def taken(pool, t):
+        mark = take(pool, t)
+        new.append(mark[0])
+        return mark
+
+    monkeypatch.setattr(RouterPool, "take", taken)
+    sends = [0.0, 1.5]  # the second between the first's two body messages
+    sends += [5.0] * 3  # both connections idle, each once
+    sends += [8.0] + [9.5] * 3  # request 5 fails at 9: two of three are left
+    sends += [12.0, 13.5] + [14.5] * 3  # request 10, a cancel, hangs request 9 up
+
+    def bodies(k, arrival):
+        cancel = '"compass_cancel": 9, ' if k == 10 else ""
+        entry = f'"kv_transfer_params": {{"compass": "a:{arrival!r};s:{k}"}}'
+        return f"{{{cancel}{entry}}}".encode()
+
+    async def answer(seq, send):
+        await _streamed(seq, send, fails=[5])
+
+    _relayed_to_decode(sends, bodies, answer=answer)
+    assert new[:2] == [True, True]
+    assert new[2:5] == [False, False, True]
+    assert new[5:9] == [False, False, False, True]
+    assert new[9:] == [False, False, False, True]

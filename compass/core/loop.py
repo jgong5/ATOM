@@ -2005,6 +2005,8 @@ def intake_read() -> str:
 #: intake stamps as ``conn`` (the ``stamp_router_conn`` part). ``1`` does so
 #: under ``COMPASS_HTTP_INTAKE_UVLOOP=1`` and ``COMPASS_HTTP_INTAKE_READ=ps``
 #: too, and for a channel no router feeds, where the mark is a stamp alone.
+#: Unset, empty or ``0`` turns the pool off in those cases only: without either
+#: intake, a channel a router feeds keeps it whatever this says.
 ROUTER_POOL_ENV = "COMPASS_ROUTER_POOL"
 #: atomesh's client to its workers (atom/mesh/src/app_context.rs
 #: `with_client`): an idle connection is dropped after 50 s (`pool_idle_timeout`),
@@ -2023,10 +2025,12 @@ def router_pool() -> bool:
 #: before the point's first send, replayed through `RouterPool`'s rule), the
 #: record and point named by `ROUTER_POOL_SEED_RECORD_ENV` and
 #: `ROUTER_POOL_SEED_POINT_ENV`; workload history from the record itself, as a
-#: warm cache would be. It seeds the HTTP channel's pool (``COMPASS_ROUTER_POOL=1``'s,
-#: else the uvloop intake's own) at its first request; a relayed channel's pool
-#: is not seeded. Unset, empty or ``0``: an empty pool, as before. For a 1P
-#: record's points that do not simulate the traffic before them themselves.
+#: warm cache would be. It seeds the HTTP channel's pool at its first request:
+#: the one `ROUTER_POOL_ENV` describes, kept under ``COMPASS_ROUTER_POOL=1`` and,
+#: whatever that says, for a channel a router feeds without the uvloop or ``ps``
+#: intake; else the uvloop intake's own. A relayed channel's pool is not seeded.
+#: Unset, empty or ``0``: an empty pool, as before. For a 1P record's points that
+#: do not simulate the traffic before them themselves.
 ROUTER_POOL_SEED_ENV = "COMPASS_ROUTER_POOL_SEED"
 ROUTER_POOL_SEED_RECORD_ENV = "COMPASS_ROUTER_POOL_SEED_RECORD"
 ROUTER_POOL_SEED_POINT_ENV = "COMPASS_ROUTER_POOL_SEED_POINT"
@@ -2528,7 +2532,11 @@ class HttpChannel:
     to this one holds none idle (`RouterPool`). One that had to wait and whose
     body is longer than two receive windows is passed by those sent later that
     take fewer reads (`CompassEventLoop._read_first`), each still charged its
-    own intake once, at its turn. #752 DeepSeek-V4.1 Cell A v2: on
+    own intake once, at its turn. The pool connects requests as the router
+    sends them, and leaves out the router's threads that first read a large body
+    whole and parse it: a real router connects such a request later, so the real
+    servers of a prefill-decode pair took the two largest bodies of a burst in
+    behind more of the others than here. #752 DeepSeek-V4.1 Cell A v2: on
     a kept-alive connection the real frontend starts reading a 300 s burst's
     body 0.01-0.14 s (p50) after its send, all of them together, and they end
     in about their sizes' order; on a new one 5.2-5.5 s after, the heads
@@ -2752,7 +2760,9 @@ class HttpChannel:
 
         async def send(message):
             await sent(message)
-            if message["type"] == "http.response.body" and not message.get("more_body"):
+            last = message["type"] == "http.response.body"
+            last = last and not message.get("more_body")
+            if last and not (hangup is not None and hangup.is_set()):
                 self._idle(request)
 
         if rt is not None and scope["type"] == "http":
@@ -2947,7 +2957,10 @@ class HttpChannel:
         finally:
             if hangup is not None:
                 del self.hangups[seq]
-            self._idle(request)  # one that failed before its response's end
+            # Failed or hung up before its response's end: that closes its
+            # connection, so the router never has it idle.
+            self.uv_conns.pop(request, None)
+            self.pool_marks.pop(request, None)
             if got is not None and rt is not None and rt.loop is not None:
                 rt.loop.settle((ch, seq))
                 for key in rt.loop.cancel_waits.pop(seq, ()):

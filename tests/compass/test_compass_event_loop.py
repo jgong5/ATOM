@@ -1277,17 +1277,16 @@ def test_a_cancel_on_the_relay_hangs_its_request_up_at_its_arrival_never_the_soc
 
 
 def _relayed_to_decode(
-    sends, bodies, serve=None, relay="router->frontend-D:relay", table=None, held=None
+    sends, bodies, serve=None, relay="router->frontend-D:relay", table=None, answer=None
 ):
     """frontend-D, or the LP channel `relay` of `table` comes into, behind a
     router LP: the router stamps a relay send at each
     LP time in `sends`; frontend-D serves a request per send, relay seq `k`
     with body ``bodies(k, arrival)``, with ``serve(body)``, by default through
     its `HttpChannel` to an app that records the seq it reads and the loop
-    time it is entered at, and answers `held` seconds later, with a
-    background task of four times that after it. Returns those records in entry
-    order, or with `serve` what each call returned in seq order, and the relay
-    channel's lookahead."""
+    time it is entered at, then awaits ``answer(seq, send)``, where given.
+    Returns those records in entry order, or with `serve` what each call
+    returned in seq order, and the relay channel's lookahead."""
     table = table or prefill_decode_table(
         admission_s=0.54e-3,
         ipc_s=0.001,
@@ -1324,12 +1323,10 @@ def _relayed_to_decode(
 
     async def app(scope, receive, send):
         body = (await receive())["body"]
-        entered.append((carriers.relay_carried(body)[0][1], loop.time()))
-        if held:
-            await asyncio.sleep(held)
-            await send({"type": "http.response.start", "status": 200, "headers": []})
-            await send({"type": "http.response.body", "body": b""})
-            await asyncio.sleep(4 * held)
+        seq = carriers.relay_carried(body)[0][1]
+        entered.append((seq, loop.time()))
+        if answer:
+            await answer(seq, send)
 
     async def answered(message):
         pass
