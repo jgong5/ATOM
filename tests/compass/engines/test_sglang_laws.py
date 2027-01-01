@@ -576,7 +576,7 @@ def split():
 def test_a_simulated_loop_sends_on_connections_of_their_own(
     split, monkeypatch, tmp_path
 ):
-    """So a server takes a burst in as sent, as a real one does, not smallest first."""
+    """So a simulated server takes a burst in as sent, not smallest first."""
 
     class Clock(NS):
         now = 0.0
@@ -598,6 +598,14 @@ def test_a_simulated_loop_sends_on_connections_of_their_own(
     monkeypatch.setattr(split, "_post", post)
     with pytest.raises(InterruptedError, match=r"7;n:1$"):
         split.loops("", "m", "6180", str(tmp_path / "out"), "sglang")
+
+
+def test_a_dp_ranks_load_names_its_rank_in_each_request(split, monkeypatch, tmp_path):
+    named = '"routed_dp_rank": 1'
+    monkeypatch.setattr(split, "complete", lambda _, b: b[0].index(named.encode()))
+    monkeypatch.setattr(split, "_post", lambda *sent: sys.exit(sent[2]))
+    with pytest.raises(SystemExit, match=named):
+        split.drive("", "m", "6180", str(tmp_path / "log"), "dp2", "1")
 
 
 def test_split_replays_a_serve_by_the_laws_as_a_worker_charges_them(
@@ -731,12 +739,15 @@ def test_split_moves_a_turn_by_the_steps_of_the_servers_it_was_on(
         at = [1e3 + s["handed"] + 1e-6 for s in steps[7:16]]
         [context, *_] = (r.context_tokens + 9000 * i for r in steps[8]["requests"])
         turn = {"from": at[0], "ttft": at[3] - at[0], "decode": at[8] - at[3]}
-        loads[f"load {i}"] = {(0, 1, context, 6): turn}
+        # Its stream's next starts as much later as it ends.
+        loads[f"load {i}"] = {(0, n, context, 6): turn for n in (1, 2)}
     monkeypatch.setattr(split, "_loads", lambda run: loads)
     split.split("", str(run), str(tmp_path / "laws"))
-    rows = re.findall(r"  the step law +(\S+) +(\S+)", capsys.readouterr().out)
+    rows = re.findall(r"  the step law +(\S+) +(\S+) +(\S+)", capsys.readouterr().out)
+    took = turn["ttft"] + turn["decode"]
     assert [tuple(map(float, row)) for row in rows] == [
-        pytest.approx(ms, abs=1e-6) for ms in late
+        pytest.approx((*ms, 2 / (took + 2e-3 * np.dot(ms, (1, 5))) - 2 / took), 1e-3)
+        for ms in late
     ]
 
 

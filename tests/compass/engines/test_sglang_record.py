@@ -308,6 +308,12 @@ def test_each_rank_writes_its_own_file_and_the_first_the_passes(serve, tmp_path)
     ]
     assert "idle" not in {r["kind"] for r in rows}
     assert len(engine.read_text().splitlines()) == 1 + len(steps)
+    rows = worker.read_text().splitlines(keepends=True)
+    worker.write_text("".join(rows[:-1]))  # as a stop may leave it
+    assert serve_record.read(tmp_path)["steps"]
+    worker.write_text("".join(rows[:-2]))
+    with pytest.raises(ValueError, match="launched lines: one ends early"):
+        serve_record.read(tmp_path)
     ran = [step(6, 6), *LOAD[1:]]  # another batch than the first rank's
     with pytest.raises(ValueError, match="files are of different steps"):
         serve(ran, hold=False, tp=1, tp_size=2)

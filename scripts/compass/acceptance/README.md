@@ -406,8 +406,11 @@ the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 a
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 
 **On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout; DP2's other is void.
-The simulated runs state `http_intake` and take a burst in as sent. One draw decides DP2's row: the
-order of the first sends alone moved its simulated TTFT p90 from 1.3 to 4.4 s, measured without that term.
+The simulated runs state `http_intake` and take a burst in as sent, which a real server may not where a body is over
+about 131,000 bytes ([#7034](https://github.com/jgong5/ATOM/issues/7034)). In vLLM's image, without a card, the unequal
+streams' body of 301,478 bytes was in after the next one sent in 19 of 20 bursts, so the unequal figures below are
+likely of another order than the real one. DP2's move most with it: the order of the first sends alone moved its
+simulated TTFT p90 from 1.3 to 4.4 s, measured without that term.
 
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
@@ -445,9 +448,10 @@ GPUS=0 OUT=<directory> DURATION_S=130 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl>
   On both sides a loop's first request leaves 10 ms before the rest: at an equal start, a race on
   the real host decides whether the first prompt batch takes one request or two, and where it
   took two, at 8 streams, the simulated TTFT p90 was 152% and 158% over. Each request comes on a
-  connection of its own, so the simulated server takes a burst in as sent, as uvicorn does, and
-  not smallest first. `loops.log` states each first batch's size. The conversation and the loops
-  are this comparison's only loads: cc-traces from end to end is yet to be compared;
+  connection of its own, so the simulated server takes a burst in as sent, not smallest first. A
+  real one may have a body over about 131,000 bytes in after smaller ones sent later (#7034).
+  `loops.log` states each first batch's size. The conversation and the loops are this
+  comparison's only loads: cc-traces from end to end is yet to be compared;
 - `stamped` records the same serve with its loads, no step held. It is not a compared serve;
 - `split` divides each metric's gap between the simulated run and the stamped serve into the step
   law's part, the host law's, the wait in a launch, which no law prices, and the rest, by timing
@@ -499,13 +503,16 @@ read. Each cell holds the conversation, 1, 8 and 32 streams, and the unequal str
 - **Most of DP2's miss is different batches** ([#7034](https://github.com/jgong5/ATOM/issues/7034)). Against a stamped serve the unequal streams' TTFT p90 is 1.39 s
   high: 1.01 s from different batches and 0.38 s, 13% of the real p90, from the step law. At 8 streams it is all batches.
   In nine other orders of the first sends the simulated unequal streams read 0.97 to 7.7 s on TTFT p90 and 63 to
-  128 ms on TPOT p90. One run cannot grade this row.
+  128 ms on TPOT p90. The graded order is not the real one either: in all five real serves stream 6's body, 301,478
+  bytes, was in after stream 7's, so stream 6 ran on rank 1, which held 43,152 of its tokens. In the simulated run it
+  runs on rank 0, which holds none.
 - **Long prompts behind a long cached prefix** are priced up to 17% high at TP2 and 10% at DP2 ([#7038](https://github.com/jgong5/ATOM/issues/7038)).
   The step law is 0.49 s high on TP2's conversation, more than its whole TTFT gap.
 - **The pair's miss at 32 streams:** a prompt's KV write ends only with the prompt step launched after it, which
   no law prices ([#7025](https://github.com/jgong5/ATOM/issues/7025)).
-- **The pair's unequal streams** depend on the order too: the real servers take a burst as sent, the simulated
-  ones smallest first, since the router keeps its connections open. As sent, TTFT p90 reads -1% to +50%.
+- **The pair's unequal streams** depend on the order too. The simulated servers take a burst in smallest first, since
+  the router keeps its connections open. The real ones took it in as sent but for the two largest bodies, in after up
+  to three sent later, in three void stamped serves. As sent, TTFT p90 reads -1% to +50%.
 
 ## `engine_tests.sh`
 

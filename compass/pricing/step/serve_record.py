@@ -290,7 +290,11 @@ def _rows(files: Sequence[Path]) -> Iterator[tuple[dict, ...]]:
     """The lines of one DP rank's workers, each with its other TP ranks', which write
     none for an idle pass."""
     first, *others = map(_lines, files)
-    launched = (row for row in first if row.get("kind") != "idle")
+    launched = [row for row in first if row.get("kind") != "idle"]
+    counts = [len(rows) for rows in (launched, *others)]
+    if max(counts) - min(counts) > 1:  # a stop can cut one line of a file
+        names = [f.name for f in files]
+        raise ValueError(f"{names} hold {counts} launched lines: one ends early")
     joined = zip(launched, *others)
     for row in first:
         if row.get("kind") == "idle":
