@@ -1994,7 +1994,16 @@ def test_v4_index_leaves_write_the_indptrs_atom_passes_and_a_decode_its_split_pl
     }
 
 
-def test_v4_prefill_index_leaves_take_atom_s_lists_whole_by_ratio_past_cached_tokens():
+@pytest.mark.parametrize(
+    "attend",
+    [
+        "aiter.pa_sparse_prefill_fp8_opus.default",
+        "aiter.mla_sparse_prefill_fp8_asm.default",
+    ],
+)
+def test_v4_prefill_index_leaves_take_atom_s_lists_whole_by_ratio_past_cached_tokens(
+    attend,
+):
     # A prefill of 6 tokens over one row past 8 cached: each leaf's slots as the
     # capture, which caches none, sized them, and ATOM's step lists longer.
     # Bound by size, the writer's indptrs were `kv_indptr`, its batch ids
@@ -2003,7 +2012,6 @@ def test_v4_prefill_index_leaves_take_atom_s_lists_whole_by_ratio_past_cached_to
     fill = (
         "atom.model_ops.v4_kernels.paged_prefill_indices:write_v4_paged_prefill_indices"
     )
-    attend = "aiter.pa_sparse_prefill_fp8_opus.default"
 
     def i32(*shape):
         return torch.zeros(shape, dtype=torch.int32)
