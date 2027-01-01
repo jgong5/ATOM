@@ -64,8 +64,7 @@ SIZING = dict(
     )
     for entry in entries.split()
 )
-#: The variables that choose how RCCL runs a collective on one node, its algorithm,
-#: protocol or path, or its channels, threads and chunks, which set its speed.
+#: The variables that choose how RCCL runs a collective on one node, or set its speed.
 #: RCCL drops choices of its own where `NCCL_ALGO` or `NCCL_PROTO` is set, even empty.
 CHOOSING = tuple(
     name
