@@ -226,7 +226,7 @@ def test_a_head_under_another_name_is_the_only_one_and_an_embedding_model_has_no
 
 
 # With part of the head not rotated, each rotation of Q and K ends in a join.
-@pytest.mark.parametrize("head, kernels", [(HEAD_DIM, 20), (2 * HEAD_DIM, 22)])
+@pytest.mark.parametrize("head, kernels", [(HEAD_DIM, 10), (2 * HEAD_DIM, 12)])
 def test_an_eager_longrope_is_priced_a_floor_a_kernel(head, kernels):
     LongRoPE = _cls(
         L + "rotary_embedding.rope_variant.Phi3LongRoPEScaledRotaryEmbedding"
@@ -303,7 +303,7 @@ MRope = _cls(L + "rotary_embedding.mrope.MRotaryEmbedding", Rotary)
 
 
 @pytest.mark.parametrize("option", [None, True, False])
-@pytest.mark.parametrize("three, past", [(True, 2), (False, 20)])
+@pytest.mark.parametrize("three, past", [(True, 2), (False, 15)])
 def test_an_mropes_decode_fuses_its_norms_and_write_and_its_prefill_neither(
     option, three, past
 ):
@@ -338,7 +338,7 @@ def test_an_mropes_decode_fuses_its_norms_and_write_and_its_prefill_neither(
 
 
 @pytest.mark.parametrize(
-    "three, head, kernels", [(True, 128, 1), (False, 128, 19), (False, 256, 21)]
+    "three, head, kernels", [(True, 128, 1), (False, 128, 14), (False, 256, 16)]
 )
 def test_an_mrope_of_one_position_rotates_an_operator_a_kernel(three, head, kernels):
     layer = _layer()
@@ -352,11 +352,11 @@ def test_an_mrope_of_one_position_rotates_an_operator_a_kernel(three, head, kern
         return [m.kernels for m in modules if m.kind == "rotary"]
 
     assert ran(walked) == [kernels]
-    for rows in (1, 8):  # one reads its table, and Q's and K's
-        assert ran(walk.compiled(walked, rows)) == [3]
+    for rows in (1, 8):
+        assert ran(walk.compiled(walked, rows)) == [2]
     layer.self_attn.attn.tp_k_head_num = HEADS  # as wide as Q, so both in one
     walked = walk.walk(layer, torch.bfloat16)
-    assert ran(walk.compiled(walked, 8)) == [2]
+    assert ran(walk.compiled(walked, 8)) == [1]
 
 
 def _around(attention, **attrs) -> nn.Module:
@@ -451,7 +451,7 @@ def test_a_qwen3s_kernel_that_norms_and_rotates_copies_no_rows():
     assert _launched(walk.compiled(walked, 8), "copy", rows=8) == []
 
 
-def test_a_minicpm_casts_q_and_k_to_fp32_to_rotate_them_and_back():
+def test_a_minicpm_casts_q_and_k_to_rotate_them_unless_sglang_compiles_the_rotation():
     walked = walk.walk(_around("minicpm.MiniCPMAttention"), torch.bfloat16)
     casts = [6 * Q, 6 * K, 6 * Q, 6 * K]
     assert _launched(walked, "launch") == casts
@@ -461,13 +461,16 @@ def test_a_minicpm_casts_q_and_k_to_fp32_to_rotate_them_and_back():
     )
     assert _launched(walked, "rotary") == [2 * n for n in own]
     compiled = walk.compiled(walked, 8)
-    assert _launched(compiled, "launch", rows=8) == casts
-    assert _launched(compiled, "rotary", rows=8) == [2 * n for n in own]
+    assert _launched(compiled, "launch", rows=8) == []
+    assert _launched(compiled, "rotary", rows=8) == own
     layer = _around("minicpm.MiniCPMAttention")
     layer.self_attn.attn.tp_k_head_num = HEADS
     wide = walk.compiled(walk.walk(layer, torch.bfloat16), 8)
-    # Q and K run as one where K is as wide, in fp32 too.
     assert (_kernels(compiled, "rotary"), _kernels(wide, "rotary")) == ([2], [1])
+    layer.self_attn.rotary_emb._force_native = True  # as `--rl-on-policy-target` does
+    native = walk.walk(layer, torch.bfloat16)
+    assert _launched(native, "launch") == []
+    assert (_launched(native, "rotary"), _kernels(native, "rotary")) == (own, [2])
 
 
 @pytest.mark.parametrize("beta", [0.1, 0.0, None])
@@ -522,10 +525,8 @@ def test_an_olmo2_norms_q_and_k_an_operator_a_kernel(ranks):
         assert kernels == [own, own, 1, 1]
 
 
-@pytest.mark.parametrize("rope, rotation, own", [(Rotary, 2, 4), (MRope, 14, 5)])
-def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(
-    rope, rotation, own
-):
+@pytest.mark.parametrize("rope, rotation", [(Rotary, 2), (MRope, 14)])
+def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(rope, rotation):
     tree = _qwen3_8b()
     native = {"rotary_dim": HEAD_DIM, "head_size": HEAD_DIM}
     native["mrope_section"] = [24, 20, 20]
@@ -547,7 +548,7 @@ def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(
     norms = 2 * (8 + 8) + 7 + 3 * 10 + 10
     assert launches(walked) == [norms, 2 * rotation, 2 * 2, 2]
     fused = {(m.kind, m.kernels) for m in walk.compiled(walked, 8) if m.kernels > 1}
-    assert fused == {("rotary", own)}
+    assert fused == {("rotary", 2)}
     # Q's norm reads bf16 and writes fp32; a layer's norm and the embedding are in fp32.
     layer = [6 * Q, 6 * K, 8 * HIDDEN, 8 * HIDDEN]
     want = [8 * HIDDEN, *layer, *layer, 8 * HIDDEN]
@@ -555,19 +556,16 @@ def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(
 
 
 @pytest.mark.parametrize("head, joins", [(HEAD_DIM, 0), (2 * HEAD_DIM, 2)])
-@pytest.mark.parametrize(
-    "attention, kernels, own",
-    [("llama.LlamaAttention", 2, [2, 1]), ("qwen3.Qwen3Attention", 2, [4, 4])],
-)
-def test_a_native_rotary_embedding_is_spared_what_sglang_could_skip_unless_compiled(
-    attention, kernels, own, head, joins
+@pytest.mark.parametrize("attention", ["llama.LlamaAttention", "qwen3.Qwen3Attention"])
+def test_a_native_rotary_embedding_is_spared_what_sglang_could_skip(
+    attention, head, joins
 ):
     layer = _around(attention)
     layer.self_attn.rotary_emb.__dict__.update(head_size=head, _force_native=True)
-    for heads, compiled in zip((KV_HEADS, HEADS), own):  # K as wide as Q too
+    for heads, compiled in ((KV_HEADS, 2), (HEADS, 1)):  # K as wide as Q too
         layer.self_attn.attn.tp_k_head_num = heads
         walked = walk.walk(layer, torch.bfloat16)
-        assert _kernels(walked, "rotary") == [kernels + joins]
+        assert _kernels(walked, "rotary") == [2 + joins]
         for rows in (1, 2, 3, 8, 32):
             assert _kernels(walk.compiled(walked, rows), "rotary") == [compiled]
 
@@ -2020,13 +2018,13 @@ def test_a_deepseeks_latent_norms_share_a_kernel_but_ahead_of_up_projected_keys(
     ("backends", "device", "sarvam", "launches"),
     [
         # On a decode, a prefill with nothing cached and one of a prefix; a compiled decode.
-        (("triton", "triton"), None, False, (15, 15, 15, 2)),
-        (("aiter", "aiter"), None, False, (15, 15, 15, 2)),
-        (("triton", "triton"), "gfx95", False, (15, 15, 15, 2)),
+        (("triton", "triton"), None, False, (12, 12, 12, 2)),
+        (("aiter", "aiter"), None, False, (12, 12, 12, 2)),
+        (("triton", "triton"), "gfx95", False, (12, 12, 12, 2)),
         # The kernel that writes a decode's keys rotates them.
-        (("aiter", "aiter"), "gfx95", False, (1, 15, 15, 1)),
-        (("triton", "triton"), "gfx1250", False, (1, 15, 15, 1)),
-        (("triton", "triton"), "gfx1250", True, (15, 15, 15, 2)),
+        (("aiter", "aiter"), "gfx95", False, (1, 12, 12, 1)),
+        (("triton", "triton"), "gfx1250", False, (1, 12, 12, 1)),
+        (("triton", "triton"), "gfx1250", True, (12, 12, 12, 2)),
     ],
 )
 @pytest.mark.parametrize("native", [False, True])

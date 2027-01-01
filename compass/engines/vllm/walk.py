@@ -19,16 +19,15 @@ TYPES = engines.LayerTypes(
     norms=tuple(LAYERS + "layernorm." + n for n in ("RMSNorm", "GemmaRMSNorm")),
     # LongRoPE's class is no subclass of the plain one. It too reads one table row a
     # token, of the short or the long table, whose scale the build multiplied in.
-    # Its kernels are index_select, 2 repeat, and for each of Q and K 2 mul, neg, add
-    # and 2 cat; the long table's positions take full_like and add first. The last cat of
-    # each adds the part not rotated: where that is empty vLLM could skip it, so no charge.
+    # For each of Q and K its kernels are 2 mul, neg, add and 2 cat. The last cat adds the
+    # part not rotated: where that is empty vLLM could skip it, so no charge. Nor for the
+    # table's read, which every layer repeats.
     # Inductor fuses them all, with the copies into the attention's inputs, into one where
     # Q and K are of one size, as MiniCPM3-4B's, else into two (`_by_q_and_k`).
     rotary={
         LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
         LAYERS + "rotary_embedding.phi3_long_rope_scaled_rope"
-        ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: 15
-        + 2 * rope.use_long_rope
+        ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: 12
         - 2 * (rope.rotary_dim == rope.head_size),
     },
     attention=LAYERS + "attention.attention.Attention",
@@ -100,13 +99,14 @@ def walk(tree, whole=False, once=False) -> list[Module]:
                 first = replace(norms[0], residual=norms[0].residual + 1)
                 found[found.index(norms[0])] = first
             found = [replace(m, eager=True) if m in looked else m for m in found]
-        found = _by_q_and_k(tree, found)
+        found = _by_q_and_k(tree, found, whole and not once)
     return found
 
 
-def _by_q_and_k(tree, found):
+def _by_q_and_k(tree, found, anew):
     # Inductor turns Q in one kernel and K in another, or both in one where a rank's
-    # are of one size, each with the norm ahead of it. Llama 4's norm follows its rope, and
+    # are of one size, each with the norm ahead of it. Llama 4's norm follows its rope, whose
+    # kernel takes it only in a graph of one row, which stock mode compiles `anew`.
     # K2 Horizon's of several groups is a kernel of its own; one over the TP group's rows
     # keeps its all-gather. Muse Glimmer's Q, scaled between its norm and its rope, takes
     # two kernels, so an attention's are as many as its modules.
@@ -124,6 +124,10 @@ def _by_q_and_k(tree, found):
             if named and not grouped:
                 widths[of[0]] += norm.dims[0]
                 found.remove(norm)
+            elif anew and (of, rest) == ("qk", "norm"):
+                # The same bytes, and a launch only above one row.
+                copy = replace(norm, kind="copy", dims=norm.dims * 2)
+                found[found.index(norm)] = copy
         q, k = heads[0]
         each = [sum(widths.values())] if q == k else widths.values()
         at = found.index(rope)

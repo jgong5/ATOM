@@ -980,7 +980,7 @@ def test_a_longrope_is_priced_at_its_compiled_kernels_in_a_decode_sglang_compile
                 return_logprob=False,
             )
         )
-    assert priced == [2, 3, 20, 20]
+    assert priced == [2, 2, 10, 10]
 
 
 @pytest.mark.parametrize(
