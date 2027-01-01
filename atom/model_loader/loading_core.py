@@ -25,7 +25,9 @@ from torch import nn
 from transformers import AutoConfig
 from transformers.utils import SAFE_WEIGHTS_INDEX_NAME
 
+from atom.model_loader.checked_copy import CheckedCopies
 from atom.model_loader.expert_staging import ExpertStagingPool
+from atom.model_loader.weight_cache.values import release_checksum_buffers
 from atom.model_loader.weight_dispatch import WeightDispatcher
 from atom.model_loader.weight_names import (
     CheckpointNameRewriter,
@@ -242,15 +244,21 @@ def load_weights_into_model(
         executor = None
     futures = []
 
+    def _checked(fn, *args):
+        with CheckedCopies():
+            fn(*args)
+
     def _submit(fn, *args):
         # All streamed writes pass through `run` for completion tracking.
         if online_quant_streamer is not None:
             if executor is None:
                 online_quant_streamer.run(fn, args)
             else:
-                futures.append(executor.submit(online_quant_streamer.run, fn, args))
+                futures.append(
+                    executor.submit(_checked, online_quant_streamer.run, fn, args)
+                )
         elif executor is not None:
-            futures.append(executor.submit(fn, *args))
+            futures.append(executor.submit(_checked, fn, *args))
         else:
             fn(*args)
 
@@ -380,10 +388,13 @@ def load_weights_into_model(
 
     try:
         if groups is None:
-            _load(_wanted)
+            _checked(_load, _wanted)
         else:
             for takes, loaded in groups:
-                _load(lambda n, takes=takes: _wanted(n) and takes(rewritten[n]))
+                _checked(
+                    _load,
+                    lambda n, takes=takes: _wanted(n) and takes(rewritten[n]),
+                )
                 loaded()
         loaded_weights_record = dispatcher.loaded_weights_record
         dropped_ckpt_keys = dispatcher.dropped_ckpt_keys
@@ -393,6 +404,7 @@ def load_weights_into_model(
             executor.shutdown(wait=True)
         if online_quant_streamer is not None:
             online_quant_streamer.shutdown()
+        release_checksum_buffers()
 
     # Every rank logs its own line: the spread between ranks is itself one of
     # the things these numbers exist to explain.
