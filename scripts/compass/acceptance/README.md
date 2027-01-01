@@ -496,8 +496,12 @@ read. Each cell holds the conversation, 1, 8 and 32 streams, and the unequal str
 | DP2, 3 | +4.3, +0.2, **+13.8**, +3.7, -4.2 | -1.6, -1.0, -2.4, +2.7, **+29.6** | -0.6, +0.5, -0.2, -0.4, **-12.8** |
 | prefill-decode | -0.5, +1.5, +2.4, -7.1, +9.3 | -0.8, +0.3, -2.5, **-19.2**, +1.0 | +0.8, -0.5, -0.0, +8.1, +2.2 |
 
-- **DP2's misses are different batches, not prices** ([#7034](https://github.com/jgong5/ATOM/issues/7034)). In nine other orders of the first sends the simulated
-  unequal streams read 0.97 to 7.7 s on TTFT p90 and 63 to 128 ms on TPOT p90. One run cannot grade this row.
+- **Most of DP2's miss is different batches** ([#7034](https://github.com/jgong5/ATOM/issues/7034)). Against a stamped serve the unequal streams' TTFT p90 is 1.39 s
+  high: 1.01 s from different batches and 0.38 s, 13% of the real p90, from the step law. At 8 streams it is all batches.
+  In nine other orders of the first sends the simulated unequal streams read 0.97 to 7.7 s on TTFT p90 and 63 to
+  128 ms on TPOT p90. One run cannot grade this row.
+- **Long prompts behind a long cached prefix** are priced up to 17% high at TP2 and 10% at DP2 ([#7038](https://github.com/jgong5/ATOM/issues/7038)).
+  The step law is 0.49 s high on TP2's conversation, more than its whole TTFT gap.
 - **The pair's miss at 32 streams:** a prompt's KV write ends only with the prompt step launched after it, which
   no law prices ([#7025](https://github.com/jgong5/ATOM/issues/7025)).
 - **The pair's unequal streams** depend on the order too: the real servers take a burst as sent, the simulated
