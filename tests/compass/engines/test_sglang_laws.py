@@ -573,6 +573,33 @@ def split():
     return module
 
 
+def test_a_simulated_loop_sends_on_connections_of_their_own(
+    split, monkeypatch, tmp_path
+):
+    """So a server takes a burst in as sent, as a real one does, not smallest first."""
+
+    class Clock(NS):
+        now = 0.0
+        stamp_send = staticmethod(lambda channel: (0.0, 7))
+
+        def next_event(self, until):
+            self.now = until
+
+    def post(address, path, body, headers):
+        raise InterruptedError(headers["tracestate"])
+
+    table = NS(channels_from=lambda me: [NS(name="asked")], channels_into=lambda me: [])
+    spec = {"clock_endpoint": ""}
+    monkeypatch.setenv("ATOM_COMPASS_RUN", "{}")
+    monkeypatch.setattr("compass.core.runfile.spec", lambda: spec)
+    monkeypatch.setattr("compass.engines.topology", lambda run: (table, None))
+    monkeypatch.setattr("compass.core.clock_transport.connect", lambda *a: None)
+    monkeypatch.setattr("compass.core.runtime.LPRuntime", lambda *a: Clock())
+    monkeypatch.setattr(split, "_post", post)
+    with pytest.raises(InterruptedError, match=r"7;n:1$"):
+        split.loops("", "m", "6180", str(tmp_path / "out"), "sglang")
+
+
 def test_split_replays_a_serve_by_the_laws_as_a_worker_charges_them(
     sgl, split, monkeypatch, tmp_path  # noqa: F811
 ):

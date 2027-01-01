@@ -180,7 +180,9 @@ def loops(address: str, model: str, seed: str, out: str, engine: str, pd="") -> 
         body, headers = _body(model, text(prompt), tokens), {}
         told = {"inputs": len(prompt), "outputs": tokens, "from": now()}
         if run:
-            headers["tracestate"] = tracestate_with(None, *clock.stamp_send(asked.name))
+            # Each comes on a connection of its own, which a server takes in as sent.
+            stamp = clock.stamp_send(asked.name)
+            headers["tracestate"] = tracestate_with(None, *stamp, new_conn=True)
         connection = _post(address, "/v1/completions", body, headers)
         threading.Thread(target=read, args=(stream, connection), daemon=True).start()
         return told | {"connection": connection}

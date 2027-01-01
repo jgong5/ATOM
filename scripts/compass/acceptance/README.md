@@ -444,9 +444,10 @@ GPUS=0 OUT=<directory> DURATION_S=130 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl>
   `mvp.sh`'s unequal streams come last.
   On both sides a loop's first request leaves 10 ms before the rest: at an equal start, a race on
   the real host decides whether the first prompt batch takes one request or two, and where it
-  took two, at 8 streams, the simulated TTFT p90 was 152% and 158% over. `loops.log` states each
-  first batch's size. The conversation and the loops are this comparison's only loads: cc-traces
-  from end to end is yet to be compared;
+  took two, at 8 streams, the simulated TTFT p90 was 152% and 158% over. Each request comes on a
+  connection of its own, so the simulated server takes a burst in as sent, as uvicorn does, and
+  not smallest first. `loops.log` states each first batch's size. The conversation and the loops
+  are this comparison's only loads: cc-traces from end to end is yet to be compared;
 - `stamped` records the same serve with its loads, no step held. It is not a compared serve;
 - `split` divides each metric's gap between the simulated run and the stamped serve into the step
   law's part, the host law's, the wait in a launch, which no law prices, and the rest, by timing
