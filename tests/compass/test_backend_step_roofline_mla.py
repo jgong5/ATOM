@@ -367,6 +367,9 @@ def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
         61 * _module(attention, machine)
     )
     assert by_name["roofline.mla_up"] == pytest.approx(61 * _module(up, machine))
+    # The grouped top k of each of the 58 expert layers, a launch of its own.
+    picks = 58 * machine.value("device.kernel_floor_s")
+    assert by_name["roofline.launch"] == pytest.approx(picks)
 
 
 @pytest.mark.parametrize(

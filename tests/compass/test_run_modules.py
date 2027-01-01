@@ -289,6 +289,9 @@ def launches(flag=None):
         if hasattr(getattr(m, "quant_method", None), flag or ""):
             setattr(m.quant_method, flag, True)
     return {m.kernels for m in walk(tree, drafter(config)) if m.kind == "moe"}
+ran = walk(tree, drafter(config))
+print("topk", *{sum(n.kernels for n in ran if n.name == m.name + ".topk") for m in ran
+                if m.kind == "moe"})
 print("kernels", *launches(), *launches("fp8_activations"), *launches("use_triton"))
 for m in tree.modules():
     if hasattr(m, "_shared_in_expert"):
@@ -368,6 +371,9 @@ def test_a_shared_expert_run_apart_is_summed_in_one_launch_where_no_kernel_takes
     # As built, on fp8 rows and in Triton: one FLAT kernel; gate-up and down; a sort and
     # those two, as each time in bf16.
     assert f"kernels {launches}" in out
+    # One more picks each row's experts, before every layer's: aiter's, or V4's own that
+    # reads its first layers' from a table.
+    assert "topk 1" in out
     ran = [x for x in out if x[:2] in ("@ ", "ta")]
     one = f"0 {8 * hidden * 3 * 2} experts gate shared_experts"
     assert ran == [f"@ {one}"] * sums + [f"taken {one}"] * taken

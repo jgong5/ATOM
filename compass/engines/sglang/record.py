@@ -42,7 +42,6 @@ import json
 import os
 import statistics
 import sys
-import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,11 +50,16 @@ import torch
 
 from compass.cost import node
 from compass.cost.artifacts import Kind, keyed_platform
-from compass.cost.records import INTAKE_RECORD
 from compass.engines.sglang import laws, project
 from compass.engines.sglang.plugin import MANAGERS, OPENAI, RECORD_ENV, REQUEST_JOBS
 from compass.pricing.step import serve_record
-from compass.pricing.step.serve_record import KINDS, _blocked_s, _event, _evicted_s
+from compass.pricing.step.serve_record import (
+    KINDS,
+    _blocked_s,
+    _clocks,
+    _event,
+    _evicted_s,
+)
 
 IDLE_EVERY_S = 0.1
 #: A launch over this many times its kind's median is a slow one.
@@ -132,6 +136,7 @@ class Recorder:
         files = (f"worker-dp{dp}-{self.tp}", head), (f"engine-dp{dp}", allowed)
         for name, line in files[: 1 if self.tp else 2]:
             self.out.append(Path(told["out"], f"{name}.jsonl").open("w", buffering=1))
+            line = {"pid": os.getpid(), **line}
             self.out[-1].write(json.dumps(line, default=str) + "\n")
         self.steps, self.since = collections.deque(), KINDS.index("free")
         self.count, self.idled = 0, float("-inf")
@@ -270,12 +275,7 @@ class Recorder:
                 file.write(json.dumps(line) + "\n")
 
 
-def _clocks() -> tuple[int, int]:
-    """The host's clock and this thread's CPU clock, in ns."""
-    return time.monotonic_ns(), time.thread_time_ns()
-
-
-class Intake:
+class Intake(serve_record.Intake):
     """The API server's work on each chat and completion request, stamped as
     `step_linear_fit.fit_intake` reads it, but for the ``wait`` of a burst's marks: this
     server's loop calls the app for a request only once it has submitted the pool job of
@@ -285,8 +285,6 @@ class Intake:
     `/tokenize`'s or one refused, is closed by a ``send`` as it ends, and a request's
     sends after its first are the loop's `other` work. `/generate` and `/v1/messages` do
     not go through `handle`, and are not taken for requests, nor is one over gRPC."""
-
-    file = None  # until its first request, and nothing is stamped
 
     def __init__(self):
         self.taken = contextvars.ContextVar("compass_taken", default=None)
@@ -303,38 +301,15 @@ class Intake:
             manager + "_handle_batch_output": self.other,
         }
 
-    def _stamp(self, kind: str, since: tuple, until: tuple, size: int = 0) -> None:
-        if self.file is None:
-            return
-        (start, cpu), (end, end_cpu) = since, until
-        thread = threading.get_ident()
-        line = f"{end} {thread} {kind} {start} {size} {end_cpu} {cpu}\n"
-        os.write(self.file, line.encode())  # whole, from any thread
-
-    def app(self, orig, app, scope, receive, send):
-        called, read, sizes = _clocks(), [], []
-
-        async def received():
-            if not read:
-                read.append(_clocks())
-            message = await receive()
-            sizes.append(len(message.get("body", b"")))
-            return message
-
-        scope["compass_intake"] = called, read, sizes
-        return orig(app, scope, received, send)
+    def out(self) -> Path:
+        return Path(json.loads(os.environ[RECORD_ENV])["out"])
 
     async def handle(self, orig, serving, request, raw_request):
         """The request is read and parsed, and its pool job comes next."""
         now, scope = _clocks(), getattr(raw_request, "scope", {})
         if "compass_intake" not in scope:  # as the gRPC bridge's stand-in for a request
             return await orig(serving, request, raw_request)
-        called, read, sizes = scope["compass_intake"]
-        if self.file is None:
-            path = Path(json.loads(os.environ[RECORD_ENV])["out"], INTAKE_RECORD)
-            self.file = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o644)
-        self._stamp("app", called, called)
-        self._stamp("body", read[0], now, sum(sizes))
+        self.body(scope, now)
         self.taken.set(taken := SimpleNamespace(sent=False))
         try:
             return await orig(serving, request, raw_request)

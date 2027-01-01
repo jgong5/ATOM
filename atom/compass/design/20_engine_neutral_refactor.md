@@ -1171,10 +1171,13 @@ adapter's, no feature of the law, and counts the longest context of the step, a 
 
 **Recordings.** Rows, longest context, mean context and a long row's place vary apart, and
 prompts of unequal length share a step; else the columns take each other's cost. SGLang has
-two such loads, #6203's, and two more that end with 240 such single prompts, #6903's, and vLLM two, #6588's. #6315's is left out: that start of the server ran its
-one-request decodes 0.8 to 1.0 ms slower than either (#6768). vLLM's two hold too few steps of
-two or more long unequal prompts: 21, 223 s, read 25% off at p90 with any column. A new one needs
-such steps at several row counts, with and without cached text (#6910).
+two such loads, #6203's, and two more that end with 240 such single prompts, #6903's, and vLLM four,
+#6588's and #6910's. #6315's is left out: that start of the server ran its one-request decodes 0.8 to
+1.0 ms slower than #6588's (#6768).
+*Revised (2027-01-01, #6910):* #6588's two hold 21 timed steps of two or more prompts over 512 new
+tokens, too few. The recorder now sends 120 calls of 2 to 6 such prompts beside 1 to 12 decoding requests,
+and #6910's two hold 58 more. With them the 41 of those 58 with no empty tile (below) read 6.1% off at
+p90 against 6.7%, each recording held out.
 `fit` refuses #5988's and #6092's first together: they come from two cards and two KV cache
 settings.
 
@@ -1198,14 +1201,30 @@ said. vLLM's rows without a date are before [#6626](https://github.com/jgong5/AT
 | *#6626:* vLLM prompts on it | under 512 new tokens beside 8 or more one-token rows 8.5% high (17.5% before), longer 0.9% (3.4%); two steps of 2 or more prompts over 512, 25.6 s, 66% low (65%) |
 | *#6626:* vLLM prompt steps, held out by span | 13.9% at p90 (20.1%); the slowest tenth 14.8% (14.9%), under 512 new tokens beside 8 or more one-token rows, 21 steps, 23.0% (21.7%) |
 | *#6626:* vLLM decodes held out by span, longest context to 16,384, 32,768, 65,536 and 131,072 | 3.2%, 3.7%, 4.9%, 3.1% (3.3%, 4.3%, 3.8%, 4.6%) |
+| *2027-01-01, #6910:* vLLM prompt steps with no empty tile, held out by recording | 2.5% at the median and 11.8% at p90, on 635 (2.6% and 11.8%, on #6588's 423) |
+| *#6910:* of these, two or more prompts over 512 new tokens | 2.4% and 8.9%, on 55 (6.7% and 10.8%, on 14) |
+| *#6910:* vLLM prompt steps with an empty tile (next) | 28.6% and 56.3%, on 33 (19.8% and 40.3%, on 7) |
+
+**A prompt with cached text beside a longer one.** *Added (2027-01-01, #6910).* vLLM's prefill kernel
+runs every prompt of a step over as many tiles of query tokens as the longest one fills. Past its own
+end a shorter prompt still loops over its cached text in each, so the step takes up to 8 times its own time.
+That is a defect of the kernel ([#6924](https://github.com/jgong5/ATOM/issues/6924)), so no column prices
+it, and such steps stay far too low. The test of this cause posted before the runs came out neither way.
+Two runs of one load, compared step by step afterwards, support it: with the kernel fixed the 16 steps
+it slows most took 0.385 of their time, 0.393 computed, and the 120 with no empty tile took what they did.
+
+For the other steps no column passed the
+[rule posted first](https://github.com/jgong5/ATOM/issues/6910#issuecomment-8250768338), a fall of over
+one point of p90 over all prompt steps. The best it allows, the largest N_Q·cached of one row, takes them from 11.8%
+to 11.1%, and this kind from 8.9% to 5.6%.
 
 On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 
 | Serve | TTFT p90 | TPOT p90 | Tokens/s |
 |---|---|---|---|
 | vLLM, #5988's conversation | +0.3% | +0.8% | −1.1% |
-| vLLM, #6588's conversation | +2.4% each | +4.5%, +2.1%, +3.6% | −3.0%, −2.3%, −2.5% |
-| vLLM, 16 unequal streams | +3.2% each | +2.4% each | +3.7%, +3.6%, +3.7% |
+| vLLM, #6588's conversation | +0.8% each | +4.4%, +2.0%, +3.5% | −2.2%, −1.5%, −1.8% |
+| vLLM, 16 unequal streams | +3.3%, +3.3%, +3.4% | +2.4% each | +3.4% each |
 | SGLang, the conversation | +1.0% each | −1.2%, −1.0%, −1.0% | +0.8%, +0.6%, +0.7% |
 | SGLang, 1 stream | +0.6%, +0.4%, +0.2% | −0.7%, −0.5%, −0.6% | +0.5%, +0.3%, +0.4% |
 | SGLang, 8 streams | +1.5%, +1.4%, +1.4% | −1.1%, −1.0%, −1.1% | +1.1%, +1.0%, +1.1% |
@@ -1231,6 +1250,11 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 - *Revised (2026-12-31, #6888):* SGLang's rows are the same serves under laws fitted again on the same
   two recordings, with `eager` apart. No step there has over 34 rows, and no prompt's price moved. Of the
   decodes' seconds, the conversation's rose 0.2%, 1 stream's 0.4%, and 32 streams' fell 0.2%.
+- *Revised (2027-01-01, #6910):* #6588's vLLM rows are the same serves under laws fitted again, with
+  #6910's two recordings and, as planned before the runs, without the 33 of 668 timed prompt steps with an
+  empty tile. Before, TTFT p90 read +2.4% on the conversation and +3.2% on the unequal streams. The `fit`
+  command keeps every timed step ([Ruling](https://github.com/jgong5/ATOM/pull/6957#issuecomment-8268122643)):
+  so fitted it reads +2.8% and **+15.3%**, and the streams' TPOT p90 **+11.5%**, a miss. #5988's row is not graded again.
 - vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
   sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
   mean, 80% past 4. On vLLM the totals held while the decodes with the longest contexts were priced
@@ -1492,11 +1516,11 @@ step where some kernels wait for their launch and others do not, which `max` pri
 all did or none. V3 reports it, with no bar: the free steps' elapsed time less the
 recurrence's, for decode and prefill.
 
-**What neither law covers.** The frontend and transfer's 0.657 s: a run file's `tokenizer`
-term prices the tokenizer's part where stated, and the rest stays unpriced. The first cold
-forward, the CPU's cache state and the host's jitter are not modelled. A step kind with no
-fitted vector aborts the run. It does not fall back to the roofline, which would mix two
-prices in one run.
+**What neither law covers.** The frontend and transfer's 0.657 s: where the run file's `host`
+entry states them, its `tokenizer` term prices the tokenizer's part and its `http_intake` term
+the API server's intake of a request. The rest stays unpriced. The first cold forward, the
+CPU's cache state and the host's jitter are not modelled. A step kind with no fitted vector
+aborts the run. It does not fall back to the roofline, which would mix two prices in one run.
 
 **Code tasks.** Lines are `line_count.py` code / test lines. W27 does not wait for them.
 
@@ -1537,10 +1561,8 @@ joined as time outside steps.
 
 V5 fits Qwen3-8B at TP1, and #6031 at TP2, at DP2 x TP1 and for each side of a TP1
 prefill-decode pair: these differ in key, so each has its own recordings and its own two laws.
-Only TP2 meets the bar on 16 unequal streams, one real serve a layout. TTFT p90, TPOT p90 and
-requests/s: TP2 -6.4%, +3.2%, +2.6%; DP2 +80.9%, -49.9%, -6.4% (#6963); the pair +13.0%, +19.2%,
--12.1% (#6962). DP2's figures are of one draw of its load: the order of the first sends alone moves its
-simulated TTFT p90 from 1.3 to 4.4 s (#6970).
+Only TP2 meets the bar on 16 unequal streams, one real serve a layout; DP2 (#6970) and the pair
+(#6962) miss it. `scripts/compass/acceptance/README.md` states each one's errors.
 
 ### SGLang's step law and host law
 
@@ -1663,8 +1685,7 @@ card by 0.97 to 4.02 ms under either schedule, and of one behind a running step 
 | A result read before the launch (`should_process_last_batch_early`) | Refused, as today: it takes `SGLANG_DISABLE_OVERLAP_AFTER_PREFILL`, or a grammar under a drafter |
 | Bursts | Slow passes on a shared node, 0.23 to 0.27 ms a decode on average, cause not traced. The host fit's outlier rule drops them, and no run prices them |
 
-**What neither law covers.** The frontend, as for vLLM, less the API server's
-intake of a request (the `host` entry's `http_intake`), and these, until each issue closes:
+**What neither law covers.** The frontend, as for vLLM, and these, until each issue closes:
 
 | Left out | A run is off by |
 |---|---|

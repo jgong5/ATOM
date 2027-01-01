@@ -179,13 +179,13 @@ def _serve(run: dict | None) -> None:
 
 
 def _frontend(run: dict) -> None:
-    from compass.pricing.step.serve_laws import without_laws
+    from compass.pricing.step import serve_laws
     from compass.pricing.step.tokenizer import stated_term
 
     side = kv.side(run)
     dp = width(run, side)
     # The engine cores charge the host laws.
-    term = stated_term(without_laws(run), TOKENIZER_KINDS, "vLLM")
+    term = stated_term(serve_laws.tokenizer_alone(run), TOKENIZER_KINDS, "vLLM")
     # Forked, an engine core would hold this process's runtime and plugins.
     os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
     from vllm import envs
@@ -196,16 +196,7 @@ def _frontend(run: dict) -> None:
     loop.register(
         fast_paths=lambda: None,
         record_dir=lambda: None,
-        intake_terms=lambda: loop.IntakeTerms(
-            intake=None,
-            hull=None,
-            extrapolated=lambda *a: None,
-            intake_bytes=None,
-            relay=None,
-            relay_bytes=None,
-            stream=None,
-            knot=False,
-        ),
+        intake_terms=lambda: serve_laws.intake_terms(run),
         stamp_router_conn=lambda *a: None,
         inline_extra=lambda body: 0,
         id_count=len,

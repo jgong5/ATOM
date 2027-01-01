@@ -202,7 +202,7 @@ the development routes it adds), `--headless` and `--data-parallel-multi-port-ex
 a local DP size below the DP size, several API servers, a MoE model's DP (its ranks step in
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
 offload is priced), the send floor, and a `host` entry it would not charge: a
-list of them, a key other than `key`, `tokenizer` and, with `laws`, `node`, an `encode_batch` or `segment`
+list of them, a key other than `key`, `tokenizer`, `http_intake` and, with `laws`, `node`, an `encode_batch` or `segment`
 term, a `decode_stream` that states anything but `fixed_s`, or a kind whose price is not
 finite and at least 0.
 
@@ -285,6 +285,12 @@ several request counts, one or two requests with a long context among short ones
 than one place in the batch, and all of one length; and prompts of unequal length in one
 step. It must also reach the simulated serve's request counts and contexts, or that serve's
 steps are extrapolated. Record two such serves, for `fit` to pick `k` by.
+
+**Keep a prompt with cached text from running beside a longer prompt.** vLLM's prefill kernel
+makes the step take up to 8 times its own time, for no result
+([#6924](https://github.com/jgong5/ATOM/issues/6924)). No term prices that: 33 such steps read
+29% low at the median. `fit` keeps every recorded step, and these pull the law for the others:
+26 of them among 668 timed prompt steps moved one serve's TTFT p90 error from +3.7% to +15.3%.
 
 `fit` prints, under `vif`, how far the other columns already hold each fitted column of a
 vector: 1 where they say nothing of it, 1e15 or more where they give it exactly. It
@@ -388,6 +394,22 @@ kind a stated `tokenizer` term lacks, of `encode`, `decode`, `decode_stream` and
 Not charged: the few tokens of the prompt's end a new request's detokenizer decodes
 once, and the token ids `LogprobsProcessor` decodes for a request that asks for
 `logprobs`.
+
+## Request intake
+
+    host: {..., http_intake: {fixed_s: 1.0e-3, per_byte_s: 2.0e-8, idle_s: 1.1e-3, bytes: [820, 970000]}}
+
+`http_intake` is the API server's seconds to take in a completion or chat request, from the call of
+its app to its send to the engine core: `idle_s` and `per_byte_s` a byte of its body, or `fixed_s` in
+place of `idle_s` behind another request. The server has one event loop, so it takes requests in one
+after another, and of those sent at once the shortest first. A `host` entry without the term charges
+nothing for it, and a run warns of that. A body outside `bytes` is charged by the same line, with a
+warning.
+
+`vllm_laws.sh tokenizer` times it on vLLM's own API server, with a stand-in for its engine core, and
+states it. It is the CPU time of the server's event loop for completions of token IDs, sent alone
+and in bursts. It leaves out the renderer's pool jobs, whose encodes the `tokenizer` term prices. A
+text or a chat body of as many bytes takes about as long.
 
 ## Memory readings
 

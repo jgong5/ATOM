@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import itertools
 import json
+import os
 import sys
 from types import SimpleNamespace as NS
 
@@ -221,8 +222,11 @@ LOAD += [None, step(6), step(6), step(6, evicted_ms=40), step(6), step(prompt=2)
 
 
 @pytest.mark.parametrize("overlap", [True, False])
-def test_a_recorded_serve_reads_back_pass_by_pass(serve, overlap):
+def test_a_recorded_serve_reads_back_pass_by_pass(serve, tmp_path, overlap):
     recorded = serve(LOAD, overlap)
+    files = [tmp_path / f"{name}.jsonl" for name in recorded["node"]["processes"]]
+    heads = [json.loads(file.read_text().splitlines()[0]) for file in files]
+    assert [head["pid"] for head in heads] == [os.getpid()] * 2
     steps = recorded["steps"]
     # The second of the two idle passes comes too soon after the first to be kept.
     sizes = {s["step"]: s["graph_rows"] for s in steps if "graph_rows" in s}
@@ -358,9 +362,9 @@ def api_server(monkeypatch, tmp_path):
     now = {"loop": 0, "pool": 0, "host": 10**9}
     on = ["loop"]
     clocks = NS(monotonic_ns=lambda: now["host"], thread_time_ns=lambda: now[on[0]])
-    monkeypatch.setattr(record, "time", clocks)
+    monkeypatch.setattr(serve_record, "time", clocks)
     thread = NS(get_ident=lambda: int(on[0] == "pool"))
-    monkeypatch.setattr(record, "threading", thread)
+    monkeypatch.setattr(serve_record, "threading", thread)
     monkeypatch.setenv(plugin.RECORD_ENV, json.dumps({"out": str(tmp_path)}))
     hooks = {path.rpartition(".")[2]: h for path, h in record.Intake().hooks().items()}
     app, handle, chat, send, encode, output = map(

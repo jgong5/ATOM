@@ -16,6 +16,7 @@ import random
 import re
 import statistics
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import suppress
@@ -29,6 +30,7 @@ from compass.core.recording import write_whole
 from compass.cost import measure, node
 from compass.cost.artifacts import Kind, keyed_platform
 from compass.cost.artifacts.keys import differ
+from compass.cost.records import INTAKE_RECORD
 from compass.cost.shape import RequestShape
 from compass.pricing.step.step_linear import Operators
 
@@ -52,6 +54,49 @@ PRODUCT_PASSES, DECODE_PASSES = 9, 5
 TAKES = 1000
 
 
+def _clocks() -> tuple[int, int]:
+    """The host's clock and this thread's CPU clock, in ns."""
+    return time.monotonic_ns(), time.thread_time_ns()
+
+
+class Intake:
+    """An API server's work on each request it takes in, stamped into the
+    `INTAKE_RECORD` of the directory `out` gives, as `step_linear_fit.fit_intake` reads
+    it: `app` wraps its ASGI app, and its hook of a request's handler calls `body`."""
+
+    file = None  # until its first request, and nothing is stamped
+
+    def _stamp(self, kind: str, since: tuple, until: tuple, size: int = 0) -> None:
+        if self.file is None:
+            return
+        (start, cpu), (end, end_cpu) = since, until
+        thread = threading.get_ident()
+        line = f"{end} {thread} {kind} {start} {size} {end_cpu} {cpu}\n"
+        os.write(self.file, line.encode())  # whole, from any thread
+
+    def app(self, orig, app, scope, receive, send):
+        called, read, sizes = _clocks(), [], []
+
+        async def received():
+            if not read:
+                read.append(_clocks())
+            message = await receive()
+            sizes.append(len(message.get("body", b"")))
+            return message
+
+        scope["compass_intake"] = called, read, sizes
+        return orig(app, scope, received, send)
+
+    def body(self, scope, now: tuple) -> None:
+        """The request of `scope` is read and parsed, at `now` of `_clocks`."""
+        called, read, sizes = scope["compass_intake"]
+        if self.file is None:
+            path = self.out() / INTAKE_RECORD
+            self.file = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o644)
+        self._stamp("app", called, called)
+        self._stamp("body", read[0], now, sum(sizes))
+
+
 def _event():
     event = torch.cuda.Event(enable_timing=True)
     event.record()
@@ -71,11 +116,15 @@ def _cpu_quota() -> float | str:
     return "unknown"
 
 
+def _status(process: Path) -> dict[str, str]:
+    lines = (process / "status").read_text().splitlines()
+    return dict(line.split(":\t", 1) for line in lines)
+
+
 def _allowed() -> dict:
     """The CPUs and memory nodes this process may run on and allocate from, its
     `_cpu_quota`, and its main thread's memory policy, as Linux writes it."""
-    lines = (PROC / "status").read_text().splitlines()
-    status = dict(line.split(":\t", 1) for line in lines)
+    status = _status(PROC)
     told = {n: status[f"{n.title()}_allowed_list"] for n in ("cpus", "mems")}
     told |= {"cpu_quota": _cpu_quota(), "mem_policy": "unknown"}
     with suppress(OSError, ValueError, LookupError):
@@ -83,6 +132,31 @@ def _allowed() -> dict:
         # A range `mbind` was called on shows its own policy; the stack, the thread's.
         told["mem_policy"] = re.findall(r" (.*) stack\b", maps)[0]
     return told
+
+
+def _refuse_moved(out: Path) -> None:
+    """Refuse a serve one of whose processes has ended, or may now run on other CPUs
+    than it stated in the first line of its file in `out`."""
+    for file in sorted(out.glob("*-dp*.jsonl")):
+        with file.open() as lines:
+            line = lines.readline()
+        if not line:  # stopped as it started
+            continue
+        told = json.loads(line)
+        was = told.get("allowed", told)["cpus"]
+        try:
+            now = _status(PROC.parent / str(told["pid"]))["Cpus_allowed_list"]
+        except (FileNotFoundError, ProcessLookupError) as error:
+            raise ValueError(
+                f"the serve is no record: {file.stem}'s process {told['pid']} ended "
+                f"before the recording was stopped; see {out / 'server.log'}"
+            ) from error
+        if now != was:
+            raise ValueError(
+                f"the serve is no record: {file.stem}'s process {told['pid']} might run "
+                f"on CPUs {was} at its start and {now} at its end, so something on the "
+                "host moved it, as numad does"
+            )
 
 
 def _blocked() -> Callable:
@@ -311,6 +385,8 @@ def read(out) -> dict:
         heads.append(head)
         ran = _lines(out / f"engine-dp{dp}.jsonl")
         core = None if not ran or "step" in ran[0] else ran.pop(0)  # an older record's
+        if core:
+            core.pop("pid", None)  # two runs of one node differ in it
         processes[f"engine-dp{dp}"] = core
         processes |= {f.stem: r.get("allowed") for f, r in zip(files, (head, *others))}
         free_at, ended_at, known = -math.inf, -math.inf, True
@@ -416,6 +492,8 @@ def serve(args, command: Sequence[str], variable: str) -> None:
                     for gpu, samples in zip(cards, clocks):
                         with suppress(OSError):  # the driver answers none now and then
                             samples.append(_core_mhz(gpu))
+            if stopped:
+                _refuse_moved(out)
         finally:
             node._stop(server.pid, kfd)
             server.wait()

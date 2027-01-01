@@ -6,22 +6,26 @@ core adds a step's device and host seconds up, on steps worked by hand, and what
 the worker refuses and logs."""
 
 import copy
+import io
 import json
 import logging
+import os
 import re
 import sys
 from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
+from test_vllm_abort import answers, write_run
 from test_vllm_memory import MODEL, runner  # noqa: F401  (a fixture)
 from test_vllm_plugin_ranks import _Rt
 from test_vllm_record import HOST, STEP, WIDTHS, start  # noqa: F401  (a fixture)
 from test_vllm_runner import MACHINE, _params, init_device  # noqa: F401  (a fixture)
 from test_vllm_walk import _new, _so
 
+from compass.core import loop
 from compass.cost.artifacts import machine_platform
 from compass.cost.resolver import CostRefused
 from compass.cost.spec.machine import MachineSpec
@@ -29,6 +33,10 @@ from compass.engines.vllm import kv, laws, plugin, project
 from compass.pricing import StepLinearBackend, StepLinearLaw
 from compass.pricing.step import serve_laws
 from compass.pricing.step.step_linear import BY_TOKENS, ENGINE_COLUMNS, hull_axes
+
+SCRIPTS = Path(__file__).resolve().parents[3] / "scripts/compass/acceptance"
+#: An API server's intake: 10 ms and more for a body of 10,000 bytes.
+INTAKE = {"fixed_s": 1e-3, "per_byte_s": 1e-6, "idle_s": 3e-3, "bytes": [10, 90000]}
 
 
 def _vector(key, order=(), **coefficients):
@@ -198,8 +206,7 @@ def test_a_step_reads_kv_at_its_launch(monkeypatch, caplog, ordered, charged):
 
 
 def test_the_split_reads_both_sides_steps_in_the_order_run(monkeypatch, tmp_path):
-    scripts = Path(__file__).resolve().parents[3] / "scripts/compass/acceptance"
-    monkeypatch.syspath_prepend(scripts)
+    monkeypatch.syspath_prepend(SCRIPTS)
     from vllm_laws import cut, real, simulated
 
     def read(side, lines):
@@ -253,6 +260,44 @@ def test_the_server_refuses_a_host_entry_beside_the_laws():
     with pytest.raises(ValueError, match="other") as refused:
         plugin._frontend({"engine": "vllm", "host": host})
     assert not re.search("laws|node", str(refused.value))
+    host = {"key": {}, "http_intake": INTAKE | {"idle_s": -1}}
+    with pytest.raises(ValueError, match="http_intake is .*: state exactly fixed_s"):
+        plugin._frontend({"engine": "vllm", "host": host})
+
+
+def test_a_host_entry_that_states_no_intake_charges_none_and_says_so(caplog):
+    assert serve_laws.intake_terms({"host": {"key": {}}}).intake is None
+    assert "states no http_intake: the API server is charged 0 s" in caplog.text
+
+
+def test_of_two_requests_sent_at_once_the_short_one_reaches_the_engine_first(tmp_path):
+    pytest.importorskip("vllm")
+    write_run("vllm", tmp_path)
+    path = tmp_path / "run.json"
+    run = json.loads(path.read_text()) | {"host": {"http_intake": INTAKE}}
+    path.write_text(json.dumps(run))
+    body = {"model": os.environ["COMPASS_TEST_QWEN3_8B"], "max_tokens": 1}
+    body |= {"ignore_eos": True, "stream": True}
+    sent = [(0, "/v1/completions", body | {"prompt": [9] * n}) for n in (1500, 100)]
+    flags = ["--worker-cls", "compass.engines.vllm.runner.Worker"]
+    flags += ["--max-model-len", "2048"]
+    long, short = answers("vllm", tmp_path, sent, flags)
+    assert short[1] < long[1]
+
+
+def test_vllms_own_api_server_gives_the_term_a_run_may_state(monkeypatch):
+    pytest.importorskip("vllm")
+    monkeypatch.syspath_prepend(SCRIPTS)
+    from vllm_laws import intake_term
+
+    lengths = [100, 20000, 60000] * 4
+    term, told = intake_term(os.environ["COMPASS_TEST_QWEN3_8B"], lengths, [8, 8])
+    assert term, told
+    # Of another form than a run file takes, it is refused.
+    serve_laws.tokenizer_alone({"host": json.loads(json.dumps({"http_intake": term}))})
+    low, high = term["bytes"]
+    assert low < 1000 and 60000 * 5 < high
+    assert term["fixed_s"] > 0 and term["per_byte_s"] > 0
 
 
 @pytest.mark.parametrize(
@@ -344,10 +389,14 @@ def test_each_side_is_charged_by_its_own_laws_and_refuses_the_others(
             run[law] = [theirs, run[law]]
         run["router_s"] = 0.0
         kv.pick_laws(run)
+        run["host"]["http_intake"] = INTAKE
 
     def alone(run):
         run["step_linear"]["vllm_key"]["kv_role"] = other
 
+    register = MagicMock(side_effect=InterruptedError)  # before it changes vLLM
+    monkeypatch.setattr(loop, "register", register)
+    monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")  # put back after
     for role, side in kv.ROLES.items():
         other = next(r for r in kv.ROLES if r != role)
         monkeypatch.setenv(kv.SIDE, side)
@@ -355,6 +404,11 @@ def test_each_side_is_charged_by_its_own_laws_and_refuses_the_others(
         run = load(listed).run
         assert run["step_linear"]["vllm_key"]["kv_role"] == role
         assert run["host"]["key"]["kv_role"] == role
+        vllm = patch.dict(sys.modules, vllm=MagicMock())  # absent off its image
+        with vllm, pytest.raises(InterruptedError):
+            plugin._frontend(run)
+        charged = register.call_args.kwargs["intake_terms"]()
+        assert charged.intake == (1e-3, 1e-6, 3e-3)
         with pytest.raises(ValueError, match=f"another engine's: kv_role '{other}'"):
             load(alone)
 
@@ -578,3 +632,51 @@ def test_a_refused_step_leaves_no_earlier_steps_output(load):
     with pytest.raises(CostRefused):
         worker.execute_model(NS(**vars(DECODE), total_num_scheduled_tokens=1))
     assert worker.sample_tokens(None) is None
+
+
+@pytest.mark.parametrize("seed", ["6910", "7910"])
+def test_a_recordings_long_prompts_have_cached_text_before_the_longest_alone(
+    monkeypatch, tmp_path, seed
+):
+    scripts = Path(__file__).parents[3] / "scripts/compass/acceptance"
+    monkeypatch.syspath_prepend(scripts)
+    import vllm_laws as module
+
+    calls, now = [], MagicMock()
+    pool = now.return_value.__enter__.return_value
+    pool.submit.side_effect = lambda send, *told: send(*told) and MagicMock(
+        **{"done.return_value": False}
+    )
+
+    def urlopen(asked):
+        body = json.loads(asked.data)
+        calls.append((body["max_tokens"], body["prompt"]))
+        choice = {"token_ids": [0] * body["max_tokens"]}
+        return io.StringIO(json.dumps({"choices": [choice] * len(body["prompt"])}))
+
+    monkeypatch.setattr(module, "ThreadPoolExecutor", now)
+    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    monkeypatch.setattr(module.urllib.request, "urlopen", urlopen)
+    for name in ("CONCURRENCY", "COUNTS", "BESIDE"):
+        monkeypatch.setattr(module, name, ())
+    module.drive("http://server", "model", seed, str(tmp_path / "log"), "tp1")
+
+    streams = {tuple(s[:9]): s for _, [s] in calls[: len(module.STREAMS)]}
+    calls = calls[len(module.STREAMS) :]
+    assert len(calls) == 2 * module.LONG
+    assert {len(rows) for _, rows in calls[::2]} == set(range(1, 13))
+    behind = 0
+    for tokens, prompts in calls[1::2]:
+        new = []
+        for prompt in prompts:
+            stream = streams.get(tuple(prompt[:9]), [])
+            cached = next(
+                (i for i, (a, b) in enumerate(zip(prompt, stream)) if a != b),
+                min(len(prompt), len(stream)),
+            )
+            new.append((len(prompt) - cached, cached))
+        assert tokens == 1 and 2 <= len(new) <= 6
+        assert min(new)[0] >= 598 and sum(n for n, _ in new) <= 16000
+        assert not any(cached for _, cached in sorted(new)[:-1])
+        behind += max(new)[1] > 0
+    assert module.LONG / 3 < behind < module.LONG * 2 / 3
