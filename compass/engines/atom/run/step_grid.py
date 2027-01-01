@@ -41,7 +41,8 @@ context-parallel width above one, the model config's
 variable of `READ_OFF_DEFAULT` in it when ATOM reads it off its default too,
 each of MiniMax-M3.1's amd-kernels switches (`KERNEL_SWITCHES`) set off ATOM's
 default, each aiter tuned-table variable (`TABLES`) by its file's content,
-above one rank RCCL's settings (`RCCL`),
+torch's allocator's variables, above one rank RCCL's and aiter's of an
+all-reduce (`ALL_REDUCE`) and ``disable_custom_all_reduce``,
 and, under speculation, its method and draft width, and the digest of the
 draft's config.json where it is not the target's.
 
@@ -185,6 +186,21 @@ KERNEL_SWITCHES = {
     # a finished request's generated blocks evicted first
     "ATOM_P1_PREFIX_DEMOTE_DECODE": _FLAG,
 }
+_ON = ("", lambda value: value.strip().lower() in ("1", "true", "yes", "on"))
+#: aiter's variables that pick an all-reduce's kernel, algorithm or transport. A
+#: maximum is keyed at aiter's default too: on gfx1250, stating it moves sizes to
+#: aiter's kernel that run on RCCL with it unset.
+ALL_REDUCE = {
+    "AITER_CUSTOM_AR_MAX_SIZE": ("", str),
+    "AITER_CUSTOM_AR_MIN_SIZE": ("0", lambda value: int(value or 0)),
+    "AITER_CUSTOM_AR_LAMPORT_RMS_MAX_SIZE": ("", str),
+    "AITER_CUSTOM_AR_DISABLE_LAMPORT": _ON,
+    "AITER_CUSTOM_AR_DISABLE_GFX1250": _ON,
+    "AITER_CUSTOM_AR_DISABLE_LL": _ON,
+    "AITER_CUSTOM_AR_FORCE_IPC": _ON,
+    "AITER_CUSTOM_AR_FORCE_VMM": _ON,
+    "AITER_CUSTOM_AR_USE_SYMM_MEM": _ON,
+}
 #: aiter's tuned-table variables: each names a file that replaces aiter's own
 #: table (and its model_configs/ merge) for an op. Keyed where set, by the
 #: file's content, ``sha256:`` and the first 16 hex digits of its digest, since
@@ -230,7 +246,8 @@ def keyed(config, ladder: bool = True) -> dict:
     """The conditions a bundle is measured under, as the resolved config holds them,
     `OFF_DEFAULT` and `LEVEL` only off their default, `MORI` only where mori does
     not import, MiniMax-M3's indexer-only context parallelism only when on,
-    `DCP` with `DCP_CONFIG` and `PCP` only above one, the model config's
+    `DCP` with `DCP_CONFIG` and `PCP` only above one,
+    `disable_custom_all_reduce` only above one rank, the model config's
     overrides only when it states some, and the performance environment of this
     process less the client's and the device selection (`keyed_env`), and under
     speculation its method and draft width, and `DRAFT` (`_draft`); the ladder
@@ -272,6 +289,9 @@ def keyed(config, ladder: bool = True) -> dict:
         drafts[DCP_CONFIG] = {k: getattr(knobs, k) for k in DCP_KNOBS}
     if (pcp := getattr(config, PCP, 1)) > 1:
         drafts[PCP] = pcp
+    tp, dp = config.tensor_parallel_size, config.parallel_config.data_parallel_size
+    if max(tp, dp, pp, pcp) > 1 and getattr(config, "disable_custom_all_reduce", False):
+        drafts["disable_custom_all_reduce"] = True
     # ATOM applies them to the model config after it reads config.json.
     if overrides := getattr(config, "hf_overrides", None):
         drafts["hf_overrides"] = overrides
@@ -390,8 +410,8 @@ def _remapped(pickled: bytes) -> str:
     return quant.compute_hash()
 
 
-#: RCCL's variables `keyed_env` states: `sizing_env`'s less torch's allocator's.
-RCCL = tuple(n for n in (*SIZING, *CHOOSING) if not n.startswith("PYTORCH_"))
+#: The variables of torch, RCCL and aiter that `keyed_env` states by `engine`'s width.
+BY_WIDTH = (*SIZING, *CHOOSING, *ALL_REDUCE)
 
 
 def keyed_env(engine: Mapping = {}) -> dict:
@@ -399,9 +419,10 @@ def keyed_env(engine: Mapping = {}) -> dict:
     client's variables and the device selection, each of `READ_OFF_DEFAULT` in
     it only where ATOM reads it off its default, each of `KERNEL_SWITCHES` only
     where set off its default (`_switches`), each `TABLES` variable by its
-    file's content (`_tables`), and each of `RCCL` as `sizing_env` states it, where
-    `engine`, one rank wide where it states no width, has more."""
-    held = performance_env() | _off_default() | _switches() | _tables()
+    file's content (`_tables`), torch's allocator's as `sizing_env` states them,
+    and RCCL's too and each of `ALL_REDUCE` off its default where `engine`, one
+    rank wide where it states no width, has more."""
+    held = performance_env() | _off_default() | _switches(KERNEL_SWITCHES) | _tables()
     widths = "tensor_parallel_size", "data_parallel_size", "pipeline_parallel_size", PCP
     ranks = math.prod(engine.get(width, 1) for width in widths)
     try:
@@ -409,8 +430,9 @@ def keyed_env(engine: Mapping = {}) -> dict:
         home = pwd.getpwuid(os.getuid()).pw_dir
     except KeyError:
         home = None
-    rccl = sizing_env(ranks, home, CHOOSING)
-    held |= {name: rccl[name] for name in RCCL if name in rccl}
+    held |= sizing_env(ranks, home, CHOOSING)
+    if ranks > 1:
+        held |= _switches(ALL_REDUCE)
     return {
         k: v
         for k, v in sorted(held.items())
@@ -418,12 +440,11 @@ def keyed_env(engine: Mapping = {}) -> dict:
     }
 
 
-def _switches() -> dict:
-    """Each of `KERNEL_SWITCHES` as this process sets it where its parser reads
-    it apart from its default; a value the parser refuses, which ATOM refuses
-    too, as set."""
+def _switches(switches: Mapping) -> dict:
+    """Each of `switches` as this process sets it where its parser reads it apart
+    from its default; a value the parser refuses, as set."""
     held = {}
-    for name, (default, read) in KERNEL_SWITCHES.items():
+    for name, (default, read) in switches.items():
         if (value := os.environ.get(name)) is None:
             continue
         try:

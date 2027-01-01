@@ -3,8 +3,9 @@
 tuned-table variables (`TABLES`) change the kernels a step runs, so a law, host
 law or memory reading taken under them is keyed apart: each switch by its value
 where ATOM reads it off its default, each table by its file's content. A server
-that sets none, or sets a switch at its default, keys as before. On more than
-one rank RCCL's settings (`CHOOSING`, `SIZING`) are keyed too.
+that sets none, or sets a switch at its default, keys as before. Torch's
+allocator variables are keyed too, and on more than one rank RCCL's settings
+(`CHOOSING`, `SIZING`) and aiter's of an all-reduce (`ALL_REDUCE`).
 
 No device: `keyed_env` reads only this process's environment and RCCL's files.
 """
@@ -16,18 +17,23 @@ from types import SimpleNamespace
 import pytest
 from test_drive_runfile import build
 from test_drive_runfile_measured import step_linear
+from test_memory_readings import DOCUMENT
 from test_run_step_grid import deployment
 from test_validate_bound import ENGINE, LINES, _main, record
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
+from compass.cost.artifacts import ArtifactRefusal
 from compass.cost.measure import CHOOSING, SIZING
+from compass.cost.spec import MachineSpec
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking
-from compass.engines.atom.run import prewarm
+from compass.engines.atom.run import memory, prewarm
 from compass.engines.atom.run.step_grid import (
+    ALL_REDUCE,
     KERNEL_SWITCHES,
     READ_OFF_DEFAULT,
     TABLES,
+    keyed,
     keyed_env,
 )
 
@@ -95,7 +101,7 @@ def clean(monkeypatch, tmp_path):
     for name in list(os.environ):
         if name.startswith(TABLES):
             monkeypatch.delenv(name)
-    for name in (*CHOOSING, *SIZING, "NCCL_CONF_FILE"):
+    for name in (*CHOOSING, *SIZING, *ALL_REDUCE, "NCCL_CONF_FILE"):
         monkeypatch.delenv(name, raising=False)
     # RCCL takes the user's file from the account's home, and not from HOME.
     account = SimpleNamespace(pw_dir=str(tmp_path))
@@ -160,6 +166,14 @@ def test_a_switch_at_its_default_keys_as_unset(monkeypatch, name):
         ("ATOM_P1_DSPARK_AUX_NEXT", "64", True),
         ("ATOM_P1_K2_SCORER", "", False),
         ("ATOM_P1_K2_SCORER", "rot2_wr2_h1024", True),
+        ("PYTORCH_NO_CUDA_MEMORY_CACHING", "0", False),
+        ("PYTORCH_NO_CUDA_MEMORY_CACHING", "1", True),
+        ("AITER_CUSTOM_AR_MAX_SIZE", "", False),
+        ("AITER_CUSTOM_AR_MAX_SIZE", "67108864", True),  # not as unset on gfx1250
+        ("AITER_CUSTOM_AR_MIN_SIZE", "0", False),
+        ("AITER_CUSTOM_AR_MIN_SIZE", "4096", True),
+        ("AITER_CUSTOM_AR_DISABLE_LAMPORT", "0", False),
+        ("AITER_CUSTOM_AR_DISABLE_LAMPORT", "True", True),
     ],
 )
 def test_a_switch_is_keyed_where_its_parser_reads_it_off_default(
@@ -167,7 +181,8 @@ def test_a_switch_is_keyed_where_its_parser_reads_it_off_default(
 ):
     monkeypatch.setenv(name, value)
 
-    assert keyed_env() == ({name: value} if keyed else {})
+    held = keyed_env({"tensor_parallel_size": 2})
+    assert held == ({name: value} if keyed else {})
 
 
 def test_a_table_is_keyed_by_its_files_content_not_its_path(monkeypatch, tmp_path):
@@ -204,15 +219,16 @@ WIDTHS = ("tensor", "data", "pipeline", "prefill_context")
 
 
 @pytest.mark.parametrize("width", [f"{name}_parallel_size" for name in WIDTHS])
-def test_above_one_rank_rccls_settings_alone_are_keyed(monkeypatch, width):
+def test_above_one_rank_alone_an_all_reduces_settings_are_keyed(monkeypatch, width):
     assert keyed_env({width: 2}) == {}
     off = {"NCCL_MAX_NCHANNELS": "4", "RCCL_CE_ALLREDUCE": "1"}
-    alone = {"PYTORCH_ALLOC_CONF": "backend:native", "NCCL_BUFFSIZE": "4194304"}
-    for name, value in (dict.fromkeys(CHOOSING, "") | off | alone).items():
+    off |= dict.fromkeys(CHOOSING, "") | dict.fromkeys(ALL_REDUCE, "1")
+    torchs = {"PYTORCH_ALLOC_CONF": "backend:native"}
+    for name, value in (off | torchs | {"NCCL_BUFFSIZE": "4194304"}).items():
         monkeypatch.setenv(name, value)
 
-    assert keyed_env({width: 1}) == {}
-    assert keyed_env({width: 2}) == dict.fromkeys(CHOOSING, "") | off
+    assert keyed_env({width: 1}) == torchs
+    assert keyed_env({width: 2}) == off | torchs
 
 
 def test_an_account_without_a_home_has_no_file_of_rccls(monkeypatch):
@@ -249,6 +265,52 @@ def test_a_law_on_two_ranks_refuses_a_start_under_another_algorithm(
     assert str(refused.value).endswith(f"another engine config: {named}")
 
 
+@pytest.mark.parametrize("taken", [True, False])
+@pytest.mark.parametrize(
+    ("tp", "name", "value"),
+    [
+        (1, "PYTORCH_NO_CUDA_MEMORY_CACHING", "1"),
+        (2, "AITER_CUSTOM_AR_MAX_SIZE", "0"),
+        (2, "AITER_CUSTOM_AR_MIN_SIZE", "4096"),
+        (2, "disable_custom_all_reduce", True),
+    ],
+)
+def test_a_law_and_readings_refuse_a_start_apart_in_one_setting(
+    monkeypatch, tmp_path, tp, name, value, taken
+):
+    env = name.isupper()
+
+    def start(on):
+        if env:
+            monkeypatch.setenv(name, value if on else "")
+        return {} if env else {name: on}
+
+    r = deployment(tmp_path, tensor_parallel_size=tp, **start(taken))
+    run = build(tmp_path, "--step-linear", step_linear(tmp_path, r).key.token())
+    machine = MachineSpec.from_mapping(DOCUMENT)
+    store = str(tmp_path / "store")
+    compass_run.refuse_unfitted_law(run, r.config)
+    memory.load(store, r.config, machine, 0)
+
+    vars(r.config).update(start(not taken))
+    law, here = (value, None) if taken else (None, value)
+    named = f"{'env ' * env}{name} {law!r} in the law and {here!r} here"
+    with pytest.raises(ValueError, match=f"another engine config: {named}$"):
+        compass_run.refuse_unfitted_law(run, r.config)
+    with pytest.raises(ArtifactRefusal, match=name):
+        memory.load(store, r.config, machine, 0)
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_above_one_rank_alone_a_disabled_all_reduce_is_keyed(tmp_path, width):
+    config = deployment(tmp_path, disable_custom_all_reduce=True).config
+    assert "disable_custom_all_reduce" not in keyed(config)
+
+    wide = config.parallel_config if width == "data" else config
+    setattr(wide, f"{width}_parallel_size", 2)
+    assert keyed(config)["disable_custom_all_reduce"] is True
+
+
 def test_each_reader_of_an_engines_key_states_the_algorithm(monkeypatch, tmp_path):
     engine = ENGINE | {"tensor_parallel_size": 2, "env": {"NCCL_ALGO": "Tree"}}
     run = record(tmp_path / "run", LINES[:3])
@@ -264,8 +326,9 @@ def test_each_reader_of_an_engines_key_states_the_algorithm(monkeypatch, tmp_pat
     config = deployment(tmp_path, max_num_seqs=8, capture_sizes=[1, 2, 4, 8]).config
     args = ["--model", str(tmp_path), "-tp", "2"]
     assert lacking.calibrate_inputs(args, config)["env"] == engine["env"]
-    monkeypatch.setenv("NCCL_MAX_NCHANNELS", "4")
-    assert bundle._recorded()["NCCL_MAX_NCHANNELS"] == "4"
+    for name in ("NCCL_MAX_NCHANNELS", "AITER_CUSTOM_AR_MIN_SIZE"):
+        monkeypatch.setenv(name, "4")
+        assert bundle._recorded()[name] == "4"
 
 
 def test_the_calibrate_command_sets_each_variable_as_it_is_set_here(

@@ -34,7 +34,8 @@ config), `tensor_parallel_size`, `data_parallel_size`, `enable_dp_attention`, `e
 `enable_tbo`, `enable_tbo_decode`, the CUDA-graph ladder (`[]` under `--enforce-eager`) and `env`. It holds
 these only where they apply: the speculative method and K, a draft model whose config differs from the
 target's, PP width with each stage's layer span, `mori_imports: false`, DCP width above 1 with the
-`dcp_config` knobs, PCP width above 1, `hf_overrides`, `indexer_dcp_only` (MiniMax-M3's indexer context
+`dcp_config` knobs, PCP width above 1, `disable_custom_all_reduce` above one rank,
+`hf_overrides`, `indexer_dcp_only` (MiniMax-M3's indexer context
 parallelism, `ATOM_M3_INDEXER_CP`), DeepSeek-V4.1's mono-decode entry (below), the compilation `--level` off 3,
 and, off their defaults, `moe_backend`, `moe_all2all_backend`, `eplb_enable`,
 `enable_decoder_swa_bounded_replay`, `index_cache_dtype` (where it differs from the KV dtype) and
@@ -75,6 +76,9 @@ KV cache, the change keeps the tier the rest of this file gives it.
   `ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4`, `ATOM_V4_UNIFIED_MQA`, `ATOM_PCP_MOE_MERGE`, `ATOM_M3_SP_*`;
 - `KERNEL_SWITCHES`: the MiniMax-M3.1 amd-kernel switches (`ATOM_M3_AK_*`, `ATOM_P1_*`, `ATOM_M3_DRAFT_*`, ...),
   keyed where set off their default;
+- torch's allocator variables (`PYTORCH_*` of `SIZING`), where off the value they have unset;
+- `ALL_REDUCE`: `AITER_CUSTOM_AR_MAX_SIZE`, `_MIN_SIZE` and the other aiter switches that pick an all-reduce's kernel
+  or transport, keyed on more than one rank where off their default, a maximum wherever set;
 - RCCL's variables in `CHOOSING` and `SIZING` (`compass/cost/measure.py`), such as `NCCL_ALGO`, from the environment
   or RCCL's configuration file: keyed on more than one rank, one of `SIZING` only where off the value it has unset;
 - every `AITER_CONFIG_*` tuned-table variable, keyed by the file's content.
