@@ -47,6 +47,19 @@ READ = {
 }
 BOUND = {"parallel_config.numa_bind": True, "parallel_config.numa_bind_nodes": [0, 1]}
 INSTALLED = importlib.util.find_spec("vllm") is not None
+#: RCCL's variables that add or resize a buffer of an all-reduce, at their defaults.
+BUFFERS = {
+    "RCCL_CE_ALLREDUCE": "0",
+    "NCCL_WIN_ENABLE": "1",
+    "NCCL_LSA_TEAM_SIZE": "0",
+    "RCCL_DDA_ENABLE": "1",
+    "RCCL_DDA_THRESHOLD": "134217728",
+    "RCCL_DDA_LL": "1",
+    "RCCL_DDA_LL128": "0",
+    "RCCL_DDA_LL128_THRESHOLD": "67108864",
+    "RCCL_DDA_FABRIC_BUFFER_SIZE": "-1",
+    "NCCL_MNNVL_ENABLE": "2",
+}
 
 
 @pytest.fixture
@@ -157,6 +170,7 @@ def test_a_law_is_keyed_by_what_moves_its_time(monkeypatch, start, case, step, h
         ("NCCL_PROTO", "^LL128", []),
         ("RCCL_OVERRIDE_ALGO", "Tree", []),
         ("RCCL_OVERRIDE_PROTO", "LL", []),
+        *((name, "7", [f"engine_config.{name}"]) for name in BUFFERS),
     ],
 )
 def test_a_key_states_what_moves_an_all_reduce_where_a_rank_has_a_peer(
@@ -188,6 +202,21 @@ def test_a_key_states_what_moves_an_all_reduce_where_a_rank_has_a_peer(
             said = f"law is another engine's: {name} {there!r}, this run's {here!r}"
             with pytest.raises(ValueError, match=f"^{re.escape(said)}$"):
                 refuse_key("law", theirs, ours)
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_no_key_states_a_buffers_variable_at_its_default(
+    monkeypatch, tmp_path, start, empty
+):
+    def keys():
+        pair = config(tmp_path / "model", tp=2), machine_platform(SPEC)
+        tp2 = [key(kind, start(), widths="tp2") for kind in (STEP, HOST)]
+        return memory.key(*pair, WIDTHS["tp2"], MODEL).values, *tp2
+
+    before = keys()
+    for name, default in BUFFERS.items():
+        monkeypatch.setenv(name, "" if empty else default)
+    assert keys() == before
 
 
 @pytest.mark.parametrize(
