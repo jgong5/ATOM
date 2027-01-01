@@ -329,8 +329,7 @@ law's key also states `--disable-log-stats`, without which each step counts its
 statistics. Both keys state each variable of `SIZING` (Memory readings, below) off its default:
 RCCL's move a TP rank's all-reduces. At a TP width over 1 they also state each variable of
 `CHOOSING` that is set, even to an empty value. A law recorded with one set before its key
-stated it still prices a start without it: record it again. A tuner file is stated by its
-path, so one changed in place is not seen.
+stated it still prices a start without it: record it again.
 The start is eager. Refused too: one law without the
 other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two nodes or
 of none, and a host law of another kind, segment or number of coefficients. A step of a

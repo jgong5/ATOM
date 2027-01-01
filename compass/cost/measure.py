@@ -68,11 +68,10 @@ CHOOSING = tuple(
         "NCCL_TUNER_PLUGIN NCCL_TUNER_CONFIG_FILE NCCL_NET_PLUGIN",
         # The copy engines' all-reduce, and what it needs: init.cc and dev_runtime.cc.
         "RCCL_CE_ALLREDUCE RCCL_FORCE_CE_ALLREDUCE NCCL_WIN_ENABLE NCCL_LSA_TEAM_SIZE",
-        # The direct all-reduce: rccl_wrap.cc. The last three lines: a gfx1250's alone.
-        "RCCL_DDA_ENABLE RCCL_DDA_THRESHOLD NCCL_LAUNCH_ORDER_IMPLICIT",
+        # The direct all-reduce: the LL, LL128, fabric and MNNVL names are a gfx1250's.
+        "RCCL_DDA_ENABLE RCCL_DDA_THRESHOLD NCCL_LAUNCH_ORDER_IMPLICIT RCCL_DDA_LL128",
         "RCCL_DDA_LL RCCL_DDA_LL_ONESHOT_THRESHOLD RCCL_DDA_LL_TWOSHOT_THRESHOLD",
-        "RCCL_DDA_LL128 RCCL_DDA_LL128_THRESHOLD RCCL_DDA_FABRIC_BUFFER_SIZE",
-        "NCCL_MNNVL_ENABLE",
+        "RCCL_DDA_LL128_THRESHOLD RCCL_DDA_FABRIC_BUFFER_SIZE NCCL_MNNVL_ENABLE",
     )
     for name in names.split()
 )
