@@ -88,6 +88,13 @@ CHOOSING = tuple(
         "RCCL_CE_COOP_LAUNCH",
         # The buffers a ring goes through and its order.
         "NCCL_GRAPH_REGISTER NCCL_P2P_READ_ENABLE NCCL_SHM_LOCALITY NCCL_RINGS_REMAP",
+        "NCCL_LEGACY_CUDA_REGISTER NCCL_MULTI_SEGMENT_REGISTER NCCL_CUMEM_HOST_ENABLE",
+        # Where a kernel reads its work, what it waits for, and who reads the links.
+        "NCCL_WORK_FIFO_BYTES NCCL_GDRCOPY_ENABLE NCCL_GDRCOPY_FIFO_ENABLE",
+        "NCCL_GRAPH_MIXING_SUPPORT CUDA_LAUNCH_BLOCKING NCCL_PROXY_APPEND_BATCH_SIZE",
+        "NCCL_PROGRESS_APPENDOP_FREQ RCCL_USE_ROCM_SMI_LIB RCCL_USE_AMD_SMI_LIB",
+        # The symmetric kernels, which the first two run without a registered window.
+        "NCCL_SYM_NOWIN_ENABLE NCCL_SYM_KERNEL NCCL_SYM_CTAS RCCL_SYM_MODEL",
         # A ring's or a tree's kernel: its channels, threads, unrolling and fences.
         "NCCL_NTHREADS NCCL_LL128_NTHREADS NCCL_THREAD_THRESHOLDS",
         "RCCL_THREADS_PER_BLOCK RCCL_UNROLL_FACTOR RCCL_DISABLE_REDUCE_COPY_PIPELINING",
