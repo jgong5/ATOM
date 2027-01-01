@@ -1368,10 +1368,15 @@ def _index_lists(m: Module, view: BatchView) -> Work | None:
     windows' new rows at four. A decode writes one list of both at eight bytes, or two
     at four, the windows' once a step, in the launches that build the step's pointers.
     V4's, once a step, hold no selected entry: each compressed one is written once.
+    A serial drafter's first pass reads the step's; each later one writes its own. At
+    window 0 it is a request's row of block ids, one a block its `ratio` tokens fill,
+    copied to each row of a decode that has more than one.
     A dummy, which attends nothing, builds none."""
-    if view.dp_dummy:
+    if view.dp_dummy or m.passes and view.graph_rows is None:
         return None
     ratio, top, window, size, step, *once = m.dims
+    if not window and (view.prefill or sum_tokens(view.requests) == len(view.requests)):
+        return None
     each = once[0] if once else 4 + (size if view.prefill else step)
     rows = _windowed(m, view.requests)
     picked = _sparse_reads(view.requests, 0, ratio, top)[0]
@@ -1380,7 +1385,7 @@ def _index_lists(m: Module, view: BatchView) -> Work | None:
         own = _sparse_reads(_alone(rows), window, 0)[0]
         lists = each * picked + size * (near - own) + 4 * own
         return Work({}, lists // m.pcp)
-    if step == 4 and m.kernels == 1:
+    if step == 4 and m.kernels == 1 and not once:
         near = 0
     return Work({}, each * picked + step * near)
 

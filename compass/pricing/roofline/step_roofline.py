@@ -846,8 +846,9 @@ class StepRooflineBackend(CostBackend):
         own = m
         if m.kind == "lm_head" and len(m.dims) > 2:  # unsharded, as on the first
             own = dataclasses.replace(m, dims=m.dims[:2])
-        first = BatchView(rows, moe_routed_rows=view.draft_moe_routed_rows), sum_tokens(
-            rows
+        first = (
+            BatchView(rows, moe_routed_rows=view.draft_moe_routed_rows),
+            sum_tokens(rows),
         )
         width = (self.padded and view.draft_bs) or len(rows)
         # Mono takes a first pass whose rows are its verify's of `width` requests, pads
@@ -868,7 +869,8 @@ class StepRooflineBackend(CostBackend):
                 own = m  # the group shards its argmax
             # The first pass always runs eagerly; a later one replays its own graph
             # wherever `m.mailbox` holds its batch: 0 rows with graphs off.
-            at = BatchView(later, graph_rows=width, moe_routed_rows=gathered), width
+            dp = {"moe_routed_rows": gathered, "dp_dummy": view.dp_dummy}
+            at = BatchView(later, graph_rows=width, **dp), width
             runs.append((own, at, width, m.passes - 1))
         return runs
 
