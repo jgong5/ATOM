@@ -241,9 +241,10 @@ group split as its two micro-batches, as `trace ops --population` traces it
 (`population_steps`), capturing each `op_graph` S lacks on the run's first GPU
 as it reads, a prefill as one forward (`_capture`), or, before any point,
 refusing one only that call traces:
-every leaf at every rung of ATOM's decode ladder, at the drafts the steps'
-decode rows verify, none for a P/D producer's (`capture.Shape.verifies`), a
-producer's width captured at none too, and under a speculative
+every leaf at every rung of ATOM's decode ladder, and at half of one where a
+step split there, at the drafts the steps' decode rows verify,
+none for a P/D producer's (`capture.Shape.verifies`), a producer's width
+captured at none too, and under a speculative
 drafter each leaf of its own decode shape past a step's (`parts`) that the
 graphs at its width, its B, do not hold, at its rows padded to that width,
 and under DP each leaf of a decode's drafter's graphs a run asks at its
@@ -251,12 +252,11 @@ later passes' G at that G and the rows it ran there (`_drafter_at`), in
 place of its own shape's point, and each leaf of a decode step's shape
 stating G that the graphs at its width do not hold, those that hold G
 (`fit.ops.holds_g`) among them, at that shape,
-at the steps' lowest and highest row context (`_rows`); then each rung's
-and padded decode micro-batch's
-routed leaf whose ids are every row its MoE runs, a drafter's aside, at each
-count of real rows its steps' MoE ran (`_real`) and at one row's tokens; then
-each leaf of a
-kind those show depends on context (`_dependent`) over a ladder (`_ladder`)
+at the steps' lowest and highest row context (`_rows`); then each rung's and
+decode micro-batch's routed leaf whose ids are every row its MoE runs, a
+drafter's aside, at each count of real rows its MoE ran (`_real`) and at one
+row's tokens; then each leaf of a kind those show depends on context
+(`_dependent`) over a ladder (`_ladder`)
 of the steps' row contexts, and, when some step's rows are ragged, at a
 shape of more than one row on ragged rows too (`_means`): the first at the
 context, the rest sharing a mean, each `GRID`th of it from the least the rows
@@ -4655,6 +4655,10 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     verifies = dict.fromkeys(s.verifies for s, _ in steps if s.phase == "decode")
     ladder = schedulable_ladder(config)
     rungs = [decode(r)._replace(verifies=v) for v in verifies for r in ladder]
+    # a split step's micro-batch that states no G is half a rung, which may be none
+    halves = {s for s, _ in steps if s.phase == "decode" and s.micro_batch}
+    wide = {s._replace(micro_batch=False) for s in halves if s.gathered is None}
+    rungs += sorted(wide.difference(rungs), key=str)
     graphs, done, tried = {}, {}, set()
     prefills, cached, step_tokens = set(), defaultdict(list), defaultdict(set)
     for s, line in steps:
@@ -4662,8 +4666,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
             prefills.add(s)
             cached[s.seqs] += _cached(line)
             step_tokens[s.seqs].add(s.tokens)
-    # one that is a step's shape too is measured whole, as that step's
-    own = {s: outputs for s, outputs in own.items() if s not in prefills}
+    # one that is a prefill step's shape or a rung too is measured whole, as that
+    own = {s: o for s, o in own.items() if s not in prefills and s not in rungs}
     # a decode step stating G: the leaves its width's graphs lack, those that
     # hold G among them, at its shape; a run prices the others at the width.
     # Both ordered as found, not by a per-process string hash
@@ -4671,16 +4675,6 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         s for s, _ in steps if s.phase == "decode" and s.gathered is not None
     )
     apart = dict.fromkeys([*own, *gathered])
-    # the real MoE rows of each rung's steps and padded decode micro-batches, and
-    # of these each of no G between two rungs, whose routed rows no rung's hold
-    real, between = defaultdict(set), {}
-    for s, line in steps:
-        rung, n = s._replace(micro_batch=False), _real(line)
-        if s.phase != "decode" or n is None or not (s.micro_batch or s in rungs):
-            continue
-        real[rung].add(n)
-        if s.gathered is None and rung not in rungs:
-            between[s] = None
     # first, so a graph only `trace ops --population` traces refuses before any
     # point; the rungs too, which a decode's drafter's leaf below may join
     widths = {
@@ -4688,7 +4682,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         for s in apart
         if s.phase == "decode"
     }
-    shapes = prefills | set(apart) | widths | set(rungs) | set(between)
+    shapes = prefills | set(apart) | widths | set(rungs)
     _load(store, config, args.store, shapes, graphs, None, atom_args, args.plan, own)
     for s in apart:
         if s.phase == "prefill":
@@ -4696,8 +4690,6 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
             continue
         width = graphs[decode(s.seqs)._replace(verifies=s.verifies)]
         graphs[s] = {sig: leaf for sig, leaf in graphs[s].items() if sig not in width}
-    for s in between:
-        graphs[s] = {k: v for k, v in graphs[s].items() if routed_rows(v[0])}
     # a leaf of a drafter's graphs is a point at each shape a run asks it at
     # (`_drafter_at`), its later passes' under DP among them: a prefill's at
     # their G, a decode's at their batch and G; and at its own shape only
@@ -4767,10 +4759,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
 
     decodes = [
         *rungs,
-        *sorted(
-            {s for s in [*own, *moved, *gathered, *between] if s.phase == "decode"},
-            key=str,
-        ),
+        *sorted({s for s in [*own, *moved, *gathered] if s.phase == "decode"}, key=str),
     ]
     measure_round(
         {(s, c): None for s in decodes for c in (min(contexts), max(contexts))}, 0
@@ -4784,8 +4773,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                     for at in [c, *((c, m) for m in means)]:
                         fam = _family(shape, at, op["op"], sig, dependent)[0]
                         want[shape, at].add(fam)
-    # each rung's and micro-batch's routed leaves at each count of real rows its MoE ran
-    # (`_real`) and at one row's tokens, at the least context unless their kind
+    # each rung's and micro-batch's routed leaves at each count of real rows its MoE
+    # ran (`_real`) and at one row's tokens, at the least context unless their kind
     # depends on it: a leaf round 0 routed, or drew at the reach table, refused
     # there or not, whose ids are all the rows its MoE runs, not a drafter's. A
     # ladder's points read over `fit ops`' 5% off the line through their
@@ -4796,6 +4785,10 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         dp = config.parallel_config.data_parallel_size
         spec = config.speculative_config
         row = (spec.num_speculative_tokens if spec else 0) + 1
+        real = defaultdict(set)
+        for s, line in steps:
+            if (s in rungs or s in halves) and (n := _real(line)) is not None:
+                real[s._replace(micro_batch=False)].add(n)
         for (text, context, sig), r in routed:
             shape, held = _shape(text), _marked(r)
             tokens = row if shape.verifies is None else shape.verifies + 1
