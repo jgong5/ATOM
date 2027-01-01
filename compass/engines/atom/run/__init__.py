@@ -4337,8 +4337,8 @@ def uncommitted() -> bool:
 def _trace(
     root: str, atom_args, arch: str, shape, symbolic=False, command=None
 ) -> dict:
-    """Trace `shape` as `compass trace ops` traces a record's step, a prefill
-    as one forward, or with `symbolic` a DP prefill's graphs that hold G
+    """Trace `shape` as `compass trace ops` traces a record's step, a split
+    one's micro-batch as one forward, or with `symbolic` a DP prefill's graphs that hold G
     (`forward.Tracer.symbolic`, which raises `forward.PerG` where they
     cannot), from ATOM's arguments `atom_args` less the server's, on a
     declared `arch`, in this process's tracer (`_tracer`), its KV pool the one

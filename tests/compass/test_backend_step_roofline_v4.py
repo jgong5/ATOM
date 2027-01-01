@@ -420,6 +420,10 @@ def test_a_rank_s_view_names_its_own_slot_of_the_split():
         (3 * [1], True, (2, 2), EAGER | {"moe_tokens": 7}, [([1, 1], 4), ([1], 3)]),
         # A second micro-batch all padding.
         ([1], True, (2, 2), {"moe_tokens": 5}, [([1], 3), ([1], 1)]),
+        # The same where every row verifies a draft: a pad row runs two tokens too.
+        ([2], True, (4, 4), {"moe_tokens": 10}, [([2], 5), ([2], 2)]),
+        # Beside a peer's verifies of 4, it runs their length, its real row its own.
+        ([2], True, (8, 8), {"moe_tokens": 18}, [([2], 9), ([4], 2)]),
         # A full rank beside a peer of one: its own rows are among the real ones.
         (4 * [1], True, (2, 2), {"moe_tokens": 5}, [([1, 1], 3), ([1, 1], 2)]),
         # A group of one over TP, which states no rank: no expert runs on padding alone.
@@ -428,12 +432,24 @@ def test_a_rank_s_view_names_its_own_slot_of_the_split():
         (3 * [2], True, (8, 8), {"moe_tokens": 22}, [([2, 2], 11), ([2], 6)]),
         # An idle rank beside a peer that splits a decode, and a prefill.
         ([1], True, (2, 2), {"moe_tokens": 4, "dp_dummy": True}, [([1], 2), ([1], 0)]),
+        ([2], True, (4, 4), {"moe_tokens": 8, "dp_dummy": True}, [([2], 4), ([2], 0)]),
         (
             *([1], False, (1, 300), {"moe_tokens": 600, "dp_dummy": True}),
             [([1], 300), ([1], 299)],
         ),
     ],
-    ids=["short", "one-side", "full", "alone", "ragged", "idle-decode", "idle-prefill"],
+    ids=[
+        "short",
+        "one-side",
+        "one-side-verify",
+        "one-side-ragged",
+        "full",
+        "alone",
+        "ragged",
+        "idle-decode",
+        "idle-verify",
+        "idle-prefill",
+    ],
 )
 def test_a_padded_split_holds_its_real_rows_and_is_priced(
     q, decode, tbo, states, halves

@@ -299,7 +299,10 @@ def test_a_population_s_micro_batch_is_traced_as_one_forward(
 
     found = []
     for shape, (graph, _) in graphs.items():
-        assert '"enable_tbo":true' in graph["structure"]
+        decode_tbo = json.dumps(mode.startswith("all"))
+        assert (
+            f'"enable_tbo":true,"enable_tbo_decode":{decode_tbo}' in graph["structure"]
+        )
         micro = " micro-batch" in graph["structure"]
         # ATOM runs a micro-batch's MoE on one stream.
         assert not (micro and _pars(graph["region"]))

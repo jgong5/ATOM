@@ -740,10 +740,11 @@ def _decodes(*held, query=1, **at):
         (_decodes(1, 4, target_bs=4), 0),
         (_decodes(4, 3, 0, 0, target_bs=4), 0),
         (_decodes(3, 3, query=2, target_bs=4), 1),
+        (_decodes(1, 3, query=2, target_bs=4), 1),
         # Rows of one token verify no draft.
         (_decodes(4, 4), 1),
     ],
-    ids=["prefill", "padded", "rung", "pad", "idle", "verify", "one"],
+    ids=["prefill", "padded", "rung", "pad", "idle", "verify", "pad-verify", "one"],
 )
 def test_a_split_step_s_listed_shapes_are_the_graphs_it_is_priced_from(
     ranks, drafts, tmp_path, monkeypatch
@@ -791,6 +792,9 @@ def test_a_split_step_s_listed_shapes_are_the_graphs_it_is_priced_from(
     assert {shape for _, shape, *_ in asked} == {shape for shape, _ in held}
     halves = [(shape, own) for shape, own in held if shape.micro_batch]
     assert [s for _, s, *_ in asked if s.micro_batch] == [s for s, _ in halves]
+    # A pad row verifies what the group's rows do.
+    none = 0 if drafts and ranks[0]["rows"][0][0] == 1 else None
+    assert {s.verifies for s, _ in halves} == {none}
     # `measure ops --coverage` asks a decode's MoE at the real rows its line states.
     assert {(b[6], b[9]) for b in listed_at.bounds if b[0] == "decode" and b[9]} == {
         (_real(own), own["group_rows"]) for s, own in halves if s.phase == "decode"
