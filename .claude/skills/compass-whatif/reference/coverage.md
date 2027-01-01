@@ -75,8 +75,9 @@ KV cache, the change keeps the tier the rest of this file gives it.
   `ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4`, `ATOM_V4_UNIFIED_MQA`, `ATOM_PCP_MOE_MERGE`, `ATOM_M3_SP_*`;
 - `KERNEL_SWITCHES`: the MiniMax-M3.1 amd-kernel switches (`ATOM_M3_AK_*`, `ATOM_P1_*`, `ATOM_M3_DRAFT_*`, ...),
   keyed where set off their default;
-- every `AITER_CONFIG_*` tuned-table variable, keyed by the file's content;
-- RCCL's `CHOOSING` and `SIZING` (`compass/cost/measure.py`), such as `NCCL_ALGO`: keyed above one rank where set, in RCCL's file too.
+- RCCL's variables in `CHOOSING` and `SIZING` (`compass/cost/measure.py`), such as `NCCL_ALGO`, from the environment
+  or RCCL's configuration file: keyed on more than one rank, one of `SIZING` only where off the value it has unset;
+- every `AITER_CONFIG_*` tuned-table variable, keyed by the file's content.
 
 **A variable in none of these lists moves no key, unless V4.1's mono entry or refusals read it (above).**
 `AITER_LOG_LEVEL` does: set it the same way on every run you compare.

@@ -119,8 +119,7 @@ TREE, IN_TREE = Path(__file__).resolve().parents[4], "{tree}/"
 MODEL = "{model}"
 #: The exporting process's variables the manifest holds beside ATOM's registry
 #: and those `keyed_env` reads: by prefix, and by name.
-PREFIXES = ("ATOM_", "OFFLOAD_", "LMCACHE_")
-NAMES = ("VLLM_PP_LAYER_PARTITION", *RCCL)
+PREFIXES, NAMES = ("ATOM_", "OFFLOAD_", "LMCACHE_"), ("VLLM_PP_LAYER_PARTITION", *RCCL)
 #: Those it leaves out: this machine's address, and the image's own name for
 #: its base, which nothing under atom/ reads.
 UNCARRIED = ("ATOM_HOST_IP", "ATOM_BASE_IMAGE")

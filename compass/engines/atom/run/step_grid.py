@@ -62,6 +62,7 @@ import json
 import math
 import os
 import pickle
+import pwd
 import sys
 import tempfile
 from collections.abc import Mapping
@@ -403,7 +404,12 @@ def keyed_env(engine: Mapping = {}) -> dict:
     held = performance_env() | _off_default() | _switches() | _tables()
     widths = "tensor_parallel_size", "data_parallel_size", "pipeline_parallel_size", PCP
     ranks = math.prod(engine.get(width, 1) for width in widths)
-    rccl = sizing_env(ranks, os.environ.get("HOME"), CHOOSING)
+    try:
+        # `userHomeDir` of RCCL 2.27's misc/param.cc, which does not read HOME.
+        home = pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        home = None
+    rccl = sizing_env(ranks, home, CHOOSING)
     held |= {name: rccl[name] for name in RCCL if name in rccl}
     return {
         k: v

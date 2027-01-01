@@ -614,7 +614,7 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
     `env`, resolved
     as `config`, under this process's environment: its ``model``; its
     ``server`` arguments (`_server_args`); ``env``, `env` and the environment
-    as a law's key states it (`keyed_env`); ``gpus``, those its arguments
+    variables a law's key states (`keyed_env`); ``gpus``, those its arguments
     run (`runfile.gpus`); ``rungs``, a first-turn
     record of each decode rung it schedules (`step_linear_plan.records`); and
     ``untraced``, why `compass record --trace` refuses it, else None. Where
@@ -647,10 +647,14 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
     except ValueError as refused:
         untraced = str(refused)
     bound, width = schedulable_bound(config), runfile._dp_width(atom_args)
+    # Paths, where the key has a digest; a configuration file keeps those it names.
+    paths = "NCCL_CONF_FILE", "NCCL_TOPO_FILE", "NCCL_GRAPH_FILE"
+    keyed = {k: v for k, v in keyed_env(vars(engine)).items() if k not in paths}
+    own = {k: os.environ[k] for k in (*keyed, *paths) if k in os.environ}
     return {
         "model": str(Path(engine.model).resolve()),
         "server": server,
-        "env": dict(sorted(((env or {}) | keyed_env(vars(engine))).items())),
+        "env": dict(sorted(((env or {}) | keyed | own).items())),
         "gpus": runfile.gpus(atom_args),
         "rungs": records(_ladder(config), bound, width, False),
         "untraced": untraced,

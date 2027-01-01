@@ -10,6 +10,8 @@ No device: `keyed_env` reads only this process's environment and RCCL's files.
 """
 
 import json
+import pwd
+from types import SimpleNamespace
 
 import pytest
 from test_drive_runfile import build
@@ -95,7 +97,12 @@ def clean(monkeypatch, tmp_path):
             monkeypatch.delenv(name)
     for name in (*CHOOSING, *SIZING, "NCCL_CONF_FILE"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("HOME", str(tmp_path))
+    # RCCL takes the user's file from the account's home, and not from HOME.
+    account = SimpleNamespace(pw_dir=str(tmp_path))
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: account)
+    (home := tmp_path / "home").mkdir()
+    (home / ".rccl.conf").write_text("NCCL_ALGO=HOME")
+    monkeypatch.setenv("HOME", str(home))
 
 
 def test_the_recipes_decode_switches_are_each_keyed_by_value(monkeypatch):
@@ -208,6 +215,12 @@ def test_above_one_rank_rccls_settings_alone_are_keyed(monkeypatch, width):
     assert keyed_env({width: 2}) == dict.fromkeys(CHOOSING, "") | off
 
 
+def test_an_account_without_a_home_has_no_file_of_rccls(monkeypatch):
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: {}[uid])
+
+    assert keyed_env({"tensor_parallel_size": 2}) == {}
+
+
 @pytest.mark.parametrize("file", [False, True])
 @pytest.mark.parametrize(
     ("law", "start"),
@@ -254,3 +267,22 @@ def test_each_reader_of_an_engines_key_states_the_algorithm(monkeypatch, tmp_pat
         assert lacking.calibrate_inputs(args, config)["env"] == env
     monkeypatch.setenv("NCCL_MAX_NCHANNELS", "4")
     assert bundle._recorded()["NCCL_MAX_NCHANNELS"] == "4"
+
+
+@pytest.mark.parametrize("file", [False, True])
+def test_the_calibrate_command_runs_under_the_same_key(monkeypatch, tmp_path, file):
+    (topology := tmp_path / "topology.xml").write_text("<system/>")
+    (conf := tmp_path / "conf").write_text(f"NCCL_TOPO_FILE={topology}\nNCCL_ALGO=Tree")
+    name, path = ("NCCL_CONF_FILE", conf) if file else ("NCCL_TOPO_FILE", topology)
+    monkeypatch.setenv(name, str(path))
+    key = keyed_env({"tensor_parallel_size": 2})
+    config = deployment(tmp_path, max_num_seqs=8, capture_sizes=[1, 2, 4, 8]).config
+    args = ["--model", str(tmp_path), "-tp", "2"]
+    env = lacking.calibrate_inputs(args, config)["env"]
+
+    assert env == {name: str(path)} | ({"NCCL_ALGO": "Tree"} if file else {})
+    monkeypatch.delenv(name)
+    for variable, value in env.items():
+        monkeypatch.setenv(variable, value)
+    assert keyed_env({"tensor_parallel_size": 2}) == key
+    assert len(key["NCCL_TOPO_FILE"]) == 64
