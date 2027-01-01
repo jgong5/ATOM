@@ -220,8 +220,8 @@ Without the third argument the four layouts run in turn, each into
 `OUT/<layout>` and with its own table and `MVP_COMPARE_RC` line, and the script
 exits 0 only when all four do. The real servers take `mvp.sh`'s flags for the
 layout without the simulated worker, and the real vLLM pair moves its KV by
-MoRI-IO's RDMA read, or under `LAWS` by its xGMI backend: RDMA is not compared there. The real SGLang decode server also takes
-`--mem-fraction-static 0.75`: its default KV pool leaves an MI308X too little
+MoRI-IO's RDMA read, or under `LAWS` by its xGMI backend: RDMA is not compared there. SGLang's decode servers, simulated and real, take
+`--mem-fraction-static 0.75`: the default KV pool leaves an MI308X too little
 memory to start at TP2.
 
 `GPUS` names prefill's GPUs, then decode's: two for `tp1`, three for `dp1dp2`,
@@ -406,26 +406,27 @@ the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 a
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 
 **On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout; DP2's other is void.
-The simulated runs state `http_intake`. One draw decides DP2's row: the order of the first sends alone moved its
+The simulated runs state `http_intake` and take a burst in as sent, which a real server may not where a body is over
+about 131,000 bytes ([#7034](https://github.com/jgong5/ATOM/issues/7034)). In vLLM's image, without a card, the unequal
+streams' body of 301,478 bytes was in after the next one sent in 19 of 20 bursts, so the unequal figures below are
+likely of another order than the real one. DP2's move most with it: the order of the first sends alone moved its
 simulated TTFT p90 from 1.3 to 4.4 s, measured without that term.
 
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
 | TP2 | -0.8%, +1.9% | +0.8%, +3.7% | -1.4%, +1.2% |
-| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **-27.4%** | -2.6%, **+20.5%** | +0.6%, **-26.3%** |
+| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **+16.8%** | -2.6%, **-31.6%** | +0.6%, +9.2% |
 | prefill-decode ([#6962](https://github.com/jgong5/ATOM/issues/6962)) | +0.3%, +5.1% | +6.6%, **+15.6%** | -3.6%, **-11.4%** |
 
-## `sglang_laws.sh [record|fit|tokenizer|compare|stamped|split]...`
+## `sglang_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|stamped|split]...`
 
 ```
 GPUS=0 OUT=<directory> DURATION_S=130 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl> \
   scripts/compass/acceptance/sglang_laws.sh
 ```
 
-`vllm_laws.sh` for SGLang: the same card, container, inputs and exit code, with
-`SGLANG_LAWS_RC=<rc>` as its last line. It times no operator: `OUT` must hold `operators.json`,
-which `python -m compass.engines.sglang.operators` writes on that card, with the servers'
-`--context-length 262144` among its server arguments.
+`vllm_laws.sh` for SGLang: the same layouts, cards, container, inputs and exit code, with
+`SGLANG_LAWS_RC=<rc>` as its last line.
 
 - `record` serves the load `drive` in `sglang_laws.py` draws under SGLang's recorder, once for
   each seed of `SEEDS` (`6203 6204`): completions of 250 to 4,000 prompt tokens, alone and in
@@ -433,20 +434,24 @@ which `python -m compass.engines.sglang.operators` writes on that card, with the
   ones to past the largest graph, and prompt steps up to SGLang's limit, some beside a running
   decode. Their contexts are cached prompts cut at a few fixed lengths, so that the prefix tree
   stays shallow. Last come 240 lone prompts of 256 to 3,072 new tokens behind 25,000 to 120,000 cached,
-  every other one timed; the recordings below are from before these;
+  every other one timed; the recordings below are from before these. At `dp2` each DP rank gets a
+  load of its own;
+- `operators` is `vllm_laws.sh`'s;
 - `fit` fits both laws once on all the recordings into `OUT/laws`, prints their held-out errors,
   and the step law's on the prompt steps whose requests all have one new token;
 - `tokenizer` is `vllm_laws.sh`'s, on the tokenizer calls SGLang makes: an encode, one in pieces
   for a prompt over 10,000 tokens, and the decode of a batch's new tokens;
-- `compare` runs `mvp_compare.sh sglang tp1` under them into `OUT/compare`: the conversation, then
+- `compare` runs `mvp_compare.sh sglang` at the layout under them into `OUT/compare`: the conversation, then
   closed loops of 1, 8 and 32 streams of 1,000 new prompt tokens and 64 to 192 output tokens. It
   prints the card's and the host's state while they ran, from `OUT/card.json` and `OUT/host.jsonl`.
   `mvp.sh`'s unequal streams come last.
   On both sides a loop's first request leaves 10 ms before the rest: at an equal start, a race on
   the real host decides whether the first prompt batch takes one request or two, and where it
-  took two, at 8 streams, the simulated TTFT p90 was 152% and 158% over. `loops.log` states each
-  first batch's size. The conversation and the loops are this comparison's only loads: cc-traces
-  from end to end is yet to be compared;
+  took two, at 8 streams, the simulated TTFT p90 was 152% and 158% over. Each request comes on a
+  connection of its own, so the simulated server takes a burst in as sent, not smallest first. A
+  real one may have a body over about 131,000 bytes in after smaller ones sent later (#7034).
+  `loops.log` states each first batch's size. The conversation and the loops are this
+  comparison's only loads: cc-traces from end to end is yet to be compared;
 - `stamped` records the same serve with its loads, no step held. It is not a compared serve;
 - `split` divides each metric's gap between the simulated run and the stamped serve into the step
   law's part, the host law's, the wait in a launch, which no law prices, and the rest, by timing
@@ -482,6 +487,32 @@ are of card `0001:82:00.0`, PTL disabled. The largest errors of each three, simu
   while SGLang parses its tokenizer's configuration. No term holds it.
 - **Not read apart by these serves:** prompt steps of 512 new tokens or fewer, held out 19% off at p90 on
   seeds 6903 and 6904, and those whose requests all have one new token, 22%.
+
+**On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, each layout on laws of its own recordings,
+seeds 6180 and 7180, the pair's 6180 and 8180. Each serve is valid by the rule above, decided before its errors were
+read. Each cell holds the conversation, 1, 8 and 32 streams, and the unequal streams:
+
+| Serve | TTFT p90, % | TPOT p90, % | Requests/s, % |
+|---|---|---|---|
+| TP2 | +8.8, +3.7, +3.3, +4.4, +4.9 | -2.4, +0.7, -2.2, -1.2, +2.2 | +0.3, -1.1, +2.3, +0.7, -0.3 |
+| DP2, 1 | +4.3, +0.3, **+13.6**, +3.8, -3.8 | -1.6, -1.2, -2.4, -0.4, **+15.1** | -0.4, +0.7, -0.0, -0.1, -8.9 |
+| DP2, 2 | +4.4, +0.1, **+14.0**, +3.7, **+92.4** | -1.5, -1.0, -2.4, +2.7, **+22.2** | -0.5, +0.6, -0.1, -0.4, **-13.1** |
+| DP2, 3 | +4.3, +0.2, **+13.8**, +3.7, -4.2 | -1.6, -1.0, -2.4, +2.7, **+29.6** | -0.6, +0.5, -0.2, -0.4, **-12.8** |
+| prefill-decode | -0.5, +1.5, +2.4, -7.1, +9.3 | -0.8, +0.3, -2.5, **-19.2**, +1.0 | +0.8, -0.5, -0.0, +8.1, +2.2 |
+
+- **Most of DP2's miss is different batches** ([#7034](https://github.com/jgong5/ATOM/issues/7034)). Against a stamped serve the unequal streams' TTFT p90 is 1.39 s
+  high: 1.01 s from different batches and 0.38 s, 13% of the real p90, from the step law. At 8 streams it is all batches.
+  In nine other orders of the first sends the simulated unequal streams read 0.97 to 7.7 s on TTFT p90 and 63 to
+  128 ms on TPOT p90. The graded order is not the real one either: in all five real serves stream 6's body, 301,478
+  bytes, was in after stream 7's, so stream 6 ran on rank 1, which held 43,152 of its tokens. In the simulated run it
+  runs on rank 0, which holds none.
+- **Long prompts behind a long cached prefix** are priced up to 17% high at TP2 and 10% at DP2 ([#7038](https://github.com/jgong5/ATOM/issues/7038)).
+  The step law is 0.49 s high on TP2's conversation, more than its whole TTFT gap.
+- **The pair's miss at 32 streams:** a prompt's KV write ends only with the prompt step launched after it, which
+  no law prices ([#7025](https://github.com/jgong5/ATOM/issues/7025)).
+- **The pair's unequal streams** depend on the order too. The simulated servers take a burst in smallest first, since
+  the router keeps its connections open. The real ones took it in as sent but for the two largest bodies, in after up
+  to three sent later, in three void stamped serves. As sent, TTFT p90 reads -1% to +50%.
 
 ## `engine_tests.sh`
 

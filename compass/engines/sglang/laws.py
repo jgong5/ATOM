@@ -67,6 +67,7 @@ def key(server_args, resolved, envs, image: str) -> dict:
         "model": _file_digest(server_args.model_path, "config.json"),
         **{name: getattr(resolved, name) for name in STATED},
         "decode_graphs": resolved.cuda_graph_config.decode.bs,
+        **memory.sizing(server_args),
         **memory.off_default(server_args, IDLE | RECORDED | {*STATED}),
         "environment": {
             name: value

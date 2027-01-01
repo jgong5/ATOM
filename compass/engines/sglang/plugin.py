@@ -270,6 +270,14 @@ def _side(run: dict) -> str:
     return SIDES[get_disagg().disaggregation_mode]
 
 
+def pick_laws(run: dict) -> None:
+    """`serve_laws.pick_side` of this server's side."""
+    from compass.pricing.step import serve_laws
+
+    side = _side(run) or None
+    serve_laws.pick_side(run, "sglang_key", "disaggregation_mode", SIDES, side)
+
+
 def _resolve(orig, server_args) -> None:
     """SGLang's arguments, resolved as on the GPU a run models: for the device
     "cpu" it picks a CPU server's attention backend and graph sizes, and from
@@ -405,6 +413,7 @@ def check_server(run: dict, server_args) -> None:
                 "router's hops"
             )
         )
+    pick_laws(run)
     drafter = get_spec().speculative_algorithm
     tokenizers = get_serving().tokenizer_worker_num
     detokenizers = get_serving().detokenizer_worker_num
@@ -542,29 +551,17 @@ def _check_laws(run: dict, server_args) -> None:
     """Refuse the run file's step law and host law, if it states either, where they were
     not fitted on the engine `server_args` describe, on one node. The host
     CPU is the laws' own: they predict the host they timed, from any."""
-    from sglang.srt.runtime_context import get_disagg, get_parallel
-
     from compass.cost.artifacts import Kind, keyed_platform, machine_platform
     from compass.engines.sglang import laws
     from compass.pricing.step import serve_laws
 
-    host, p = run.get("host") or {}, get_parallel()
-    mode = get_disagg().disaggregation_mode
-    wide = mode in SIDES or p.tp_size > 1 or p.dp_size > 1
-    if wide and (serve_laws.STEP_LAW in run or host.get("laws")):
-        width = f"TP {p.tp_size}, DP {p.dp_size}"
-        where = f"a {mode} server" if mode in SIDES else width
-        raise ValueError(
-            "the run file prices its steps by fitted laws, which are of one card's "
-            f"serve, and this is {where}: the SGLang runner prices them by the step "
-            "roofline alone"
-        )
     if not serve_laws.priced_by_laws(run, "SGLang runner", "sglang_image"):
         return
     from sglang.srt.arg_groups.overrides import resolved_view
     from sglang.srt.environ import envs
 
-    step, platform = run["step_linear"], machine_platform(_machine())
+    step, host = run["step_linear"], run["host"]
+    platform = machine_platform(_machine())
     stated = server_args, resolved_view(server_args), envs, run["sglang_image"]
     for name, kind, key, theirs in (
         ("step_linear.sglang_key", Kind.STEP_LINEAR_LAW, laws.key, step),
@@ -660,8 +657,8 @@ def _price_from_startup(run: dict, manager, router) -> None:
 
 
 def _lp(run: dict, wiring, wired=lambda manager, rt: None):
-    """A manager's constructor that installs its LP's runtime before it opens
-    its sockets, and starts the run once they are open. `wiring(run,
+    """A manager's constructor that takes its server's laws and installs its LP's
+    runtime before it opens its sockets, and starts the run once they are open. `wiring(run,
     port_args)` is the LP and the channel kind of each address its sockets
     open, or None where the process holds no clock; `wired(manager, rt)` wraps
     the sockets whose channels no address names, and the tokenizer of
@@ -672,6 +669,7 @@ def _lp(run: dict, wiring, wired=lambda manager, rt: None):
         if named is None:
             return orig(self, server_args, port_args, *args, **kwargs)
         lp, endpoints = named
+        pick_laws(run)
         rt = compass.engines.runtime(lp, run)
         rt.endpoints |= endpoints
         orig(self, server_args, port_args, *args, **kwargs)

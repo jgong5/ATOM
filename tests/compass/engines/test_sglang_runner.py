@@ -928,10 +928,11 @@ def _initialize(
     qk=None,
     machine=MACHINE,
     side="null",
+    laws=(),
 ):
     """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
     on a model whose one layer is a `layer`, served on the attention `backends`
-    on the P/D `side`."""
+    on the P/D `side` under a run file that holds `laws`."""
     flags = NS(
         deterministic=NS(enable_deterministic_inference=deterministic),
         kernel=NS(
@@ -947,7 +948,7 @@ def _initialize(
     monkeypatch.setattr(runner, "get_exec", lambda: flags)
     monkeypatch.setattr(runner, "attention_backends", lambda: backends)
     monkeypatch.setattr(runner, "get_disagg", lambda: NS(disaggregation_mode=side))
-    spec = {"step_roofline": True, "machine": machine} if run else None
+    spec = {"step_roofline": True, "machine": machine} | dict(laws) if run else None
     monkeypatch.setattr(runfile, "spec", lambda: spec)
     monkeypatch.setattr(clock, "installed", lambda: object() if rt else None)
     monkeypatch.setattr(runner, "get_parallel", lambda: NS(tp_rank=tp_rank))
@@ -995,6 +996,19 @@ def test_the_runner_prices_the_attention_backends_the_server_runs(runner, monkey
     for on, backends in ((False, ("triton", "triton")), (True, ("unified", "triton"))):
         _initialize(runner, monkeypatch, layer=MLA, mla=True, deterministic=on)
         assert [m.backends for m in built.call_args.args[1].modules] == [backends]
+
+
+def test_the_runner_charges_the_host_law_of_its_side(runner, monkeypatch):
+    monkeypatch.setattr(runner, "build_backend", mock.Mock())
+    for side, mode in (("P", "prefill"), ("D", "decode")):
+        monkeypatch.setattr(plugin, "_side", lambda run, side=side: side)
+        keys = [{"disaggregation_mode": m} for m in ("prefill", "decode")]
+        laws = {
+            "step_linear": [{"sglang_key": key} for key in keys],
+            "host": [{"key": k, "laws": k["disaggregation_mode"]} for k in keys],
+        }
+        r = _initialize(runner, monkeypatch, layer=MLA, mla=True, side=mode, laws=laws)
+        assert r.host == mode
 
 
 def test_the_runner_reads_enable_lean_attention(runner, monkeypatch):

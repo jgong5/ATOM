@@ -77,6 +77,7 @@ from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
 from compass.engines.sglang import laws, project, walk
 from compass.engines.sglang.memory import free_bytes, rank_readings
+from compass.engines.sglang.plugin import pick_laws
 from compass.pricing.step import serve_laws
 
 logger = logging.getLogger("compass")
@@ -302,6 +303,7 @@ class Runner(model_runner.ModelRunner):
                 f"{__name__}.Runner simulates a run: set {runfile.ENV} and start "
                 "the server with compass's general plugin installed"
             )
+        pick_laws(self.run)
         if serve_laws.STEP_LAW in self.run:
             self.host = self.run["host"]["laws"]
         self.machine = MachineSpec.from_mapping(self.run["machine"])

@@ -33,7 +33,7 @@ mvp_width() {
 
 # mvp_lawful ENGINE CONFIG [LAYOUT]: exits 2 where no laws of a run's LAWS price CONFIG.
 mvp_lawful() {
-    [[ "$*" =~ ^(vllm\ (tp1|tp2|dp2|pd\ tp1)|sglang\ tp1)\ *$ ]] || { echo "$0: LAWS price no $*" >&2; exit 2; }
+    [[ "$*" =~ ^(vllm|sglang)\ (tp1|tp2|dp2|pd\ tp1)\ *$ ]] || { echo "$0: LAWS price no $*" >&2; exit 2; }
 }
 
 # The servers' context: traces outgrow Qwen3-8B's 40960 tokens.
@@ -113,6 +113,9 @@ mvp_side() {
         side=(--disaggregation-mode "$2" --disaggregation-bootstrap-port "$(compass_held_port)")
         # The router's prefill worker is its URL and its bootstrap port.
         [ "$2" = decode ] || workers+=("${side[-1]}")
+        # SGLang's default decode pool leaves an MI308X too little for the attention
+        # workspace it sizes by requests times context: at TP2 it runs out of memory.
+        [ "$2" = prefill ] || side+=(--mem-fraction-static 0.75)
     fi
 }
 
