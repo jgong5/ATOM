@@ -6,8 +6,9 @@ The run file's ``store`` is the artifact store's root. The key is the
 platform the machine spec states and `key_fields`, read off the resolved ATOM
 config: the served config.json's digest, the parallel layout, and as sorted
 JSON the engine config the readings move with, `step_grid.keyed`'s fields and the
-scheduler bounds, the resolved `index_cache_dtype`, any KV offload connector
-and RapidServe. `compass measure memory` publishes one member per rank,
+scheduler bounds, the resolved `index_cache_dtype`, any KV offload connector,
+RapidServe and whether aiter's groups of the same ranks share communicators.
+`compass measure memory` publishes one member per rank,
 ``readings.<rank>.json``, holding `ENTRY_FIELDS`; each rank reads its own. A configuration with no entry
 refuses, naming its key and the fields the nearest entry differs in, and so
 does an entry `ArtifactStore.load` refuses under `conditions`.
@@ -27,6 +28,7 @@ writes a store's entry into the law file LAW (`main`).
 
 import argparse
 import json
+import os
 
 from compass.cost.artifacts import (
     ArtifactRefusal,
@@ -105,6 +107,11 @@ def key_fields(config) -> dict:
     # A RapidServe prefill engine reads the card with its decode process on it.
     if getattr(config, "enable_rapidserve", False):
         engine["enable_rapidserve"] = True
+    # As aiter's `env_flag` reads it, in aiter/dist/utils.py.
+    reuse = "AITER_REUSE_IDENTICAL_COMM_GROUPS"
+    on = os.environ.get(reuse, "").strip().lower() in ("1", "true", "yes", "on")
+    if on and topology(config).rank_count > 1:
+        engine[reuse] = True
     return {
         "model": _file_digest(config.model, "config.json"),
         **layout(config),

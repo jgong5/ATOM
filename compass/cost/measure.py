@@ -81,6 +81,18 @@ CHOOSING = tuple(
 )
 
 
+def rccl_env(home: str | None) -> dict[str, str]:
+    """This process's environment and what RCCL's configuration files add to it,
+    the user's looked for in `home`."""
+    env = dict(os.environ)
+    # As `initEnvFunc` of RCCL's misc/param.cc: a line sets what nothing before it did.
+    user = env.get("NCCL_CONF_FILE") or ("" if home is None else f"{home}/.rccl.conf")
+    for file in filter(os.path.isfile, (user, "/etc/rccl.conf")):
+        lines = [os.fsdecode(x) for x in Path(file).read_bytes().splitlines()]
+        env = dict(x.split("=", 1) for x in reversed(lines) if "=" in x) | env
+    return env
+
+
 def sizing_env(
     ranks: int, home: str | None, also: tuple = (), **image: str
 ) -> dict[str, str]:
@@ -90,12 +102,7 @@ def sizing_env(
     of `also` that are set.
     RCCL looks for the user's configuration file in `home`, and its variables size
     nothing in an engine of one of `ranks`, which connects to none."""
-    env = dict(os.environ)
-    # As `initEnvFunc` of RCCL's misc/param.cc: a line sets what nothing before it did.
-    user = env.get("NCCL_CONF_FILE") or ("" if home is None else f"{home}/.rccl.conf")
-    for file in filter(os.path.isfile, (user, "/etc/rccl.conf")):
-        lines = [os.fsdecode(x) for x in Path(file).read_bytes().splitlines()]
-        env = dict(x.split("=", 1) for x in reversed(lines) if "=" in x) | env
+    env = rccl_env(home)
     now = {name: env.get(name) or unset for name, unset in SIZING.items()}
     stated = {n: v for n, v in now.items() if v != image.get(n, SIZING[n])}
     if ranks == 1:
@@ -104,13 +111,15 @@ def sizing_env(
     if loaded := [name for name in loads if env.get(name)]:
         raise ValueError(
             f"{', '.join(loaded)}: gives RCCL settings or algorithms of its own, "
-            "which the memory readings' key cannot state; start without it"
+            "which a key cannot state; start without it"
         )
     # RCCL's graph/search.cc skips its preset graphs with one of these set, if empty.
     stated |= {n: "" for n in ("NCCL_RINGS", "RCCL_TREES") if env.get(n) == ""}
     stated |= {n: env[n] for n in also if n in env}
     for name in sorted(stated.keys() & {"NCCL_TOPO_FILE", "NCCL_GRAPH_FILE"}):
-        stated[name] = hashlib.sha256(Path(stated[name]).read_bytes()).hexdigest()
+        if not (file := Path(stated[name])).is_file():
+            raise ValueError(f"{name}: no file at {file}; name another or unset it")
+        stated[name] = hashlib.sha256(file.read_bytes()).hexdigest()
     return stated
 
 

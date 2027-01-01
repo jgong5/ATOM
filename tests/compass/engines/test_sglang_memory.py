@@ -190,6 +190,9 @@ def test_readings_are_refused_once_a_file_rccl_reads_is_edited(
     file.write_text("<graphs/>")
     with pytest.raises(ArtifactRefusal, match=rf"in engine_config\.{name}\."):
         memory.rank_readings(run, args, dp_rank=0, tp_rank=0)
+    file.unlink()
+    with pytest.raises(ValueError, match=f"^{name}: no file at {file};"):
+        memory.key(args, machine_platform(SPEC))
 
 
 @pytest.mark.parametrize(
@@ -198,7 +201,7 @@ def test_readings_are_refused_once_a_file_rccl_reads_is_edited(
 def test_a_start_that_gives_rccl_its_own_algorithms_is_refused(monkeypatch, name):
     monkeypatch.setenv(name, "/its/own")
     assert memory.key(server_args(), machine_platform(SPEC))  # one rank
-    with pytest.raises(ValueError, match=f"^{name}: "):
+    with pytest.raises(ValueError, match=f"^{name}: .* which a key cannot state;"):
         memory.key(server_args(tp_size=2), machine_platform(SPEC))
 
 
