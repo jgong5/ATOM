@@ -543,7 +543,6 @@ def test_a_model_sglang_asks_the_card_about_is_refused_by_its_unpriced_layer(
     v3 = json.loads((Path(__file__).parents[1] / "deepseek_v3_config.json").read_text())
     config = v3 | {"num_hidden_layers": 3} | config
     (tmp_path / "config.json").write_text(json.dumps(config))
-    # On an MI308X SGLang itself fails at this Bailing's rotary embedding.
     with pytest.raises(subprocess.CalledProcessError):
         _under_a_run(tmp_path, STEP, tmp_path, machine="mi455-b0")
     assert layer in capfd.readouterr().err

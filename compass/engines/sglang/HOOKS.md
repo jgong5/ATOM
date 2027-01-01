@@ -3,9 +3,9 @@
 Every hook Compass holds in SGLang v1.0.0. The hooks reach SGLang through its
 plugin groups, a module global, SGLang's hook registry
 (`sglang.srt.plugins.hook_registry.HookRegistry`), which `plugin.general`
-registers with, or that registry's own `apply_hooks`, which it wraps. The last row is
-the one change on the fork `jgong5/sglang` branch `compass`: it is for a run on real
-devices, and no hook needs it.
+registers with, or that registry's own `apply_hooks`, which it wraps. The rows that
+say "on the fork" are the changes on the fork `jgong5/sglang` branch `compass`; no hook
+needs them.
 
 | Hook | SGLang site | What it carries |
 |---|---|---|
@@ -59,3 +59,4 @@ devices, and no hook needs it.
 | `TokenizerControlMixin.start_profile`, `stop_profile`, `OpenAIServingTranscription.create_transcription` (replace) | `srt/managers/tokenizer_control_mixin.py`, `srt/entrypoints/openai/serving_transcription.py`, called by the HTTP server's routes | `plugin._refuse`: HTTP 400 naming the route, and nothing sent to the schedulers |
 | `TokenizerManager.pause_generation` (around) | `srt/managers/tokenizer_manager.py`, called by the HTTP server's `/pause_generation` | `plugin._pause`: mode `abort` is served, and `in_place` and `retract` are refused with HTTP 400 before the server is marked paused, since a paused scheduler's loop never idles and the run's clock would stop |
 | `CommonKVManager.prefill_dp_rank`, on the fork | `srt/disaggregation/common/conn.py`, read as `CommonKVSender` starts a request and as it registers one's rank | only upstream's `c817c9937` (sgl-project/sglang#55237), which v1.0.1 has: each DP rank of a dense prefill server gives its own rank, not 0, so a real server at `--dp-size` 2 serves the requests its second rank takes. A simulated run does not read it |
+| `DsV3MLA.__init__`, on the fork | `srt/models/bailing_moe_linear.py`, the latent attention of Bailing MoE V2.5; its test is `test/registered/unit/models/test_bailing_linear_mla_rope.py` | `forward` of the rotary embedding is bound to `forward_cuda` only where that exists. aiter's has none, so without the change SGLang cannot build the model with a `rope_scaling` on an MI308X or MI355X, in a simulated run as on real devices |
