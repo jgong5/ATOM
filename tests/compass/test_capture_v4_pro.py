@@ -462,9 +462,8 @@ def test_the_attention_body_runs_as_a_real_step_then_the_batch_is_dummy_again(
         geometry = {"window_size": 64, "compress_ratio": ratio, "index_topk": top}
         ratio = {"compress_ratio": ratio}
         nm, asm = "aiter.mla:mla_decode_fwd_v4_nm", "aiter.mla_decode_v4_asm.default"
-        decodes = (nm, DECODE, asm, BF16_DECODE, PS_DECODE)
-        prefills = CORE["prefill"], BF16_PREFILL
-        ratios = dict.fromkeys((INDEXER, QKN, QKN_BF16, *prefills), ratio)
-        return {**dict.fromkeys(decodes, geometry), **ratios}
+        whole = (nm, DECODE, asm, BF16_DECODE, PS_DECODE, BF16_PREFILL)
+        ratios = dict.fromkeys((INDEXER, QKN, QKN_BF16, CORE["prefill"]), ratio)
+        return {**dict.fromkeys(whole, geometry), **ratios}
 
     assert seen == [(False, stated(4, 512)), (False, stated(128, None))]

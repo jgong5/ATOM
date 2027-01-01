@@ -18,8 +18,9 @@ from dataclasses import replace
 from math import comb
 
 import pytest
-from test_capture_ir import _ops
+from test_capture_ir import _decoder, _ops
 from test_capture_v4_pro import (
+    BF16_PREFILL,
     DPA_TP8,
     EP8,
     FP8_QUERY,
@@ -365,6 +366,7 @@ CAPTURES = {
     "triton ep_off": (TRITON_SHAPES + DPA_TP8, triton_env("0")),
     "triton ep8": (TRITON_SHAPES + DPA_TP8 + EP8, triton_env("0")),
     "triton ep8_a4w4": (TRITON_SHAPES + DPA_TP8 + EP8, triton_env("1")),
+    "bf16": ("--prefill 512 1 -- --kv_cache_dtype bf16 --enable-dp-attention", None),
 }
 #: DeepSeek-V4-Pro at TP8 under MTP2, a 64-token prefill.
 MTP2 = "--prefill 64 1 -- --kv_cache_dtype fp8 --method mtp --num-speculative-tokens 2"
@@ -413,6 +415,35 @@ def test_every_v4_pro_leaf_prices(ep, captures):
         graph, _ = graphs[shape]
         backend = OpGraphBackend(SPEC, lambda *s, g=graph: g["region"], kv="fp8")
         assert backend.price(view).seconds > 0
+
+
+def test_a_bf16_prefill_s_later_chunk_reads_its_cached_keys_too(captures):
+    # 512 new tokens that end at 8192, over 128 heads of width 512. Each reads
+    # its window of 128 and the compressed entries before it: at ratio 4 1920 or
+    # more, past the top 1024; at 128, 60 from 7681 to 7807, 61, 62 and 63 over
+    # the next 128 each, and 64 at 8192. The lists of this graph, traced with
+    # nothing cached, name a fraction of them.
+    graph, _ = captures["bf16"].result()["prefill T=512 B=1"]
+    view = replace(rows((512, 8192), decode=False), produces_output=True)
+    window = 512 * 128
+    keys = {4: window + 512 * 1024}
+    keys[128] = window + 127 * 60 + 128 * (61 + 62 + 63) + 64
+    read = {4: 128 + 1024, 128: 128 + 64}
+
+    seen = set()
+    for op in (op for layer in _decoder(graph) for op in layer):
+        if op["op"] != BF16_PREFILL:
+            continue
+        ratio = op["stated"]["compress_ratio"]
+        seen.add(ratio)
+        # Q read and O written, the sink, and the row's entries once, in bf16.
+        moved = 2 * 512 * 128 * 512 * 2 + 128 * 4 + read[ratio] * 512 * 2
+        want = Work({"bf16": 2 * 2 * 128 * 512 * keys[ratio]}, moved)
+        assert work(op, view, 1, "bf16") == want
+    assert seen == {4, 128}
+
+    backend = OpGraphBackend(SPEC, lambda *s: graph["region"], kv="bf16")
+    assert backend.price(view).seconds > 0
 
 
 def test_v4_pro_s_moe_leaves_take_the_run_s_ep_width(captures):

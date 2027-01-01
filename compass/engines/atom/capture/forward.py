@@ -142,12 +142,9 @@ V4_QKNS = (
     "aiter._fused_qk_norm_rope_group_quant_kernel.default",
     "aiter.ops.flydsl.kernels.qk_norm_rope_quant:flydsl_qk_norm_rope_quant",
 )
-#: DeepSeek-V4's prefill attention, the fp8 KV cache's and the bf16 one's,
-#: which take the prefix index list and indptr of their layer's compress ratio.
-V4_PREFILLS = (
-    "aiter.pa_sparse_prefill_fp8_opus.default",
-    "aiter.pa_sparse_prefill_opus.default",
-)
+#: DeepSeek-V4's prefill attention over the fp8 KV cache, which takes the prefix
+#: index list and indptr of its layer's compress ratio.
+V4_PREFILL = "aiter.pa_sparse_prefill_fp8_opus.default"
 #: DeepSeek-V4.1's guarded ops a capture runs the bodies of: attention,
 #: Engram and the step's staging hold kernels of their own.
 V41_OPENED = (
@@ -157,9 +154,10 @@ V41_OPENED = (
     "v41_end_forward",
     "v41_record_tbo_expert_output",
 )
-#: DeepSeek-V4.1's sparse attention, over its FP8 pool the second, gfx950's
-#: fused with its query's RoPE and quant and its output's cast the third, and
-#: its indexer's scorers, gfx1250's and gfx950's.
+#: DeepSeek-V4.1's sparse attention, which is also DeepSeek-V4's prefill one over
+#: the bf16 KV cache; over its FP8 pool the second, gfx950's fused with its
+#: query's RoPE and quant and its output's cast the third, and its indexer's
+#: scorers, gfx1250's and gfx950's.
 V41_ATTENTION = "aiter.pa_sparse_prefill_opus.default"
 V41_FP8_ATTENTION = "aiter.mla_sparse_prefill_v41.default"
 V41_FUSED_ATTENTION = "aiter._fused_norm_rope_attn_rope_cast_fwd.default"
@@ -1656,11 +1654,12 @@ def _v4_attention(v4, recorder):
     one leaf: its FP4 kernels launch through aiter's own launcher, which no
     patch here intercepts.
 
-    The decode leaves (`V4_DECODES`) state the layer's `window_size`,
-    `compress_ratio` and `index_topk` (None when it has no indexer), and the
-    indexer's, the fused QK-norms (`V4_QKNS`) and the prefill attention
-    (`V4_PREFILLS`) its `compress_ratio`, none of which they are passed: read
-    off the layer `layer_name` names.
+    The decode leaves (`V4_DECODES`) and the bf16 cache's prefill attention,
+    whose operator is V4.1's (`V41_ATTENTION`), state the layer's
+    `window_size`, `compress_ratio` and `index_topk` (None when it has no
+    indexer), and the indexer's, the fused QK-norms (`V4_QKNS`) and the fp8
+    cache's prefill attention its `compress_ratio`, none of which they are
+    passed: read off the layer `layer_name` names.
     """
     from atom.utils.forward_context import get_forward_context
 
@@ -1670,8 +1669,8 @@ def _v4_attention(v4, recorder):
         ratio = (("compress_ratio", layer.compress_ratio),)
         geometry = (("window_size", layer.window_size), *ratio, ("index_topk", top))
         stated = {
-            **dict.fromkeys(V4_DECODES, geometry),
-            **dict.fromkeys((V4_INDEXER, *V4_QKNS, *V4_PREFILLS), ratio),
+            **dict.fromkeys((V4_INDEXER, *V4_QKNS, V4_PREFILL), ratio),
+            **dict.fromkeys((*V4_DECODES, V41_ATTENTION), geometry),
         }
         with (
             patch.object(recorder, "stated", stated),
