@@ -570,6 +570,8 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
             apart = (m, OPENS) if m.kind == "embedding" else (OPENS,)
             mono = ((most, m.kind),)
             return replace(m, mono=mono, steps=steps, apart=apart, full=True)
+        if m.kind == "replay_launch":  # a prefill's alone
+            return m
         verify = hi and m.name in ("norm", "head")
         if m.draft < 0 or (draft is None if m.draft else m.layer < 0 and not verify):
             return m
