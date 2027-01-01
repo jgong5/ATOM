@@ -251,11 +251,11 @@ later passes' G at that G and the rows it ran there (`_drafter_at`), in
 place of its own shape's point, and each leaf of a decode step's shape
 stating G that the graphs at its width do not hold, those that hold G
 (`fit.ops.holds_g`) among them, at that shape,
-at the steps' lowest and highest row context (`_rows`), and a padded decode
-micro-batch's routed leaves between two rungs; then each rung's and decode
-micro-batch's routed leaf whose ids are every row its MoE runs, a drafter's
-aside, at each count of real rows its steps' MoE ran (`_real`) and at one
-row's tokens; then each leaf of a
+at the steps' lowest and highest row context (`_rows`); then each rung's
+and padded decode micro-batch's
+routed leaf whose ids are every row its MoE runs, a drafter's aside, at each
+count of real rows its steps' MoE ran (`_real`) and at one row's tokens; then
+each leaf of a
 kind those show depends on context (`_dependent`) over a ladder (`_ladder`)
 of the steps' row contexts, and, when some step's rows are ragged, at a
 shape of more than one row on ragged rows too (`_means`): the first at the
@@ -4784,12 +4784,12 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                     for at in [c, *((c, m) for m in means)]:
                         fam = _family(shape, at, op["op"], sig, dependent)[0]
                         want[shape, at].add(fam)
-    # each rung's and micro-batch's routed leaves at each count of real rows its steps'
-    # MoE ran (`_real`) and at one row's tokens, at the least context unless their kind
-    # depends on it: a leaf round 0 routed, or drew at the reach table, refused there or
-    # not, whose ids are all the rows its MoE runs, not a drafter's. A ladder's points
-    # read over `fit ops`' 5% off the line through their neighbours, the time bending
-    # under one kernel
+    # each rung's and micro-batch's routed leaves at each count of real rows its MoE ran
+    # (`_real`) and at one row's tokens, at the least context unless their kind
+    # depends on it: a leaf round 0 routed, or drew at the reach table, refused
+    # there or not, whose ids are all the rows its MoE runs, not a drafter's. A
+    # ladder's points read over `fit ops`' 5% off the line through their
+    # neighbours, the time bending under one kernel
     if routed := [
         (k, r) for k, r in done.items() if r.get("routing") or r.get("reach")
     ]:
