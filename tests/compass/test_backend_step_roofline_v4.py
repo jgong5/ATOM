@@ -61,8 +61,9 @@ EAGER = {"graph_rows": None, "target_bs": 4}
 LINK = 1.0e12 * 0.80
 
 
-def machine(bf16):
+def machine(bf16, latency=2e-6):
     document = copy.deepcopy(ROOFLINE)
+    document["interconnect"]["intra_node"]["link_latency_s"] = latency
     document["device"]["kernel_floor_s"] = 1e-15
     document["device"]["memory"]["bandwidth_curve"] = [[1, 1e9], [2**40, 1e9]]
     document["device"]["compute"].update(bf16_flops=bf16, fp8_flops=2 * bf16)
@@ -324,7 +325,11 @@ def test_the_fp4_indexer_scores_at_fp4_by_hand(spec):
     )
 
 
-@BOUND
+@pytest.mark.parametrize(
+    "spec",
+    [machine(1e18), machine(1e6), machine(1e18, 2e-5)],
+    ids=["memory-bound", "compute-bound", "exchange-bound"],
+)
 @pytest.mark.parametrize(
     "kind, logits, at",
     [("embedding", False, 0), ("norm", False, 2), ("norm", True, None)],
@@ -333,11 +338,11 @@ def test_the_fp4_indexer_scores_at_fp4_by_hand(spec):
 def test_a_split_step_lays_each_layers_micro_batches_on_two_streams(
     spec, kind, logits, at
 ):
-    layers = []
-    for i in range(2):
+    # Layers 0, 2 and 4 have no experts.
+    layers = [Module(f"layers.{i}.proj", "gemm", (32, 32), layer=i) for i in range(5)]
+    for i in 1, 3:
         layers += [
             Module(f"layers.{i}.attn", "attention", (4, 1, 8), layer=i),
-            Module(f"layers.{i}.proj", "gemm", (32, 32), layer=i),
             Module(f"layers.{i}.experts", "moe", EP_OFF, "fp4", ranks=2, layer=i),
         ]
     head = Module("head", "lm_head", (64, 32))
@@ -347,17 +352,19 @@ def test_a_split_step_lays_each_layers_micro_batches_on_two_streams(
     # peer splits 5 and 5, so the halves gather 8 and 9 rows.
     step = view((4, 4, False), (3, 10, False), tbo=((3, 5), (4, 5)))
     halves = [([3], [3], 8), ([1, 3], [4, 10], 9)]
-    segments = []
+    segments, dense = [], []
     for q, kv, rows in halves:
         hit = activated_experts(8, 2, rows)
         experts = Work({"bf16": 2 * 2 * rows * (32 + 16) * 32}, hit * 816 + rows * 144)
         compute = _module(attention(q, kv, 4, 8, 1), spec)
-        compute += _module(gemm(sum(q), 32, 32), spec)
+        dense.append(_module(gemm(sum(q), 32, 32), spec))
+        # A layer with experts has the one before it in its turn.
+        compute += 2 * dense[-1]
         gather = bounds(allgather(2, rows * 40 * 2), spec)["comm"]
         scatter = bounds(allgather(2, rows * 32 * 2), spec)["comm"]
         segments.append([compute, gather, _module(experts, spec), scatter])
     layer = [list(pair) for pair in zip(*segments)]
-    run = [copy.deepcopy(layer), layer, [[0, 0] for _ in range(4)]]
+    run = [copy.deepcopy(layer), layer, [dense, [0, 0], [0, 0], [0, 0]]]
     once = {"roofline.lm_head": _module(gemm(2, 64, 32), spec)}
     # It reads and writes a bf16 row once.
     if at is None:  # on both halves' joined rows
