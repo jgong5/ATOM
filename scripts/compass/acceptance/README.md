@@ -407,9 +407,8 @@ the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 a
 
 **On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout; DP2's other is void.
 The simulated runs state `http_intake` and take a burst in as a real server does: as sent, but for a body of three reads
-or more ([#7034](https://github.com/jgong5/ATOM/issues/7034)). That swaps one pair of the unequal streams. With the burst
-as sent, DP2's read +16.8%, -31.6% and +9.2%, so the order of two sends alone moves its p90s past 10%. TP2 and the pair
-read the same either way. No DP2 result counts as met.
+or more ([#7034](https://github.com/jgong5/ATOM/issues/7034)), which swaps two of the unequal streams. Without that swap
+DP2's read +16.8%, -31.6% and +9.2%, so it alone moves their p90s past 10%. No DP2 result counts as met.
 
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
@@ -502,9 +501,8 @@ read. Each cell holds the conversation, 1, 8 and 32 streams, and the unequal str
 
 - **Most of DP2's miss is different batches** ([#7061](https://github.com/jgong5/ATOM/issues/7061)). Against a stamped serve the unequal streams' TTFT p90 is 1.56 s
   high: 1.19 s from different batches and 0.38 s, 13% of the real p90, from the step law. At 8 streams it is all batches.
-  The first burst is now taken in and batched as in every real serve (#7034); the batches after it differ, between the
-  serves too, whose TTFT p90 reads 4.56, 2.28 and 4.58 s. In nine other orders of the first sends the simulated unequal
-  streams read 0.97 to 7.7 s on TTFT p90 and 63 to 128 ms on TPOT p90. So no DP2 result counts as met.
+  The first burst is batched as in every real serve (#7034), but those serves' own TTFT p90 reads 4.56, 2.28 and 4.58 s,
+  and in nine other orders of it, simulated, 0.97 to 7.7 s, with TPOT p90 at 63 to 128 ms. No DP2 result counts as met.
 - **Long prompts behind a long cached prefix** are priced up to 17% high at TP2 and 10% at DP2 ([#7038](https://github.com/jgong5/ATOM/issues/7038)).
   The step law is 0.49 s high on TP2's conversation, more than its whole TTFT gap.
 - **The pair's miss at 32 streams:** a prompt's KV write ends only with the prompt step launched after it, which

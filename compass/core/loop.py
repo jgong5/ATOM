@@ -2291,10 +2291,9 @@ UV_READ_BYTES = 256000
 #: a read past it is the connection's last in its poll phase: libuv's up to 32
 #: reads a readable stream gets per poll stop at the pause.
 H11_HIGH_WATER = 65536
-#: What a new connection takes in before its server first reads it: the serving
-#: host's TCP receive window, half of the default of Linux's ``tcp_rmem``
-#: (131,072 bytes), which no server here sets for itself. The kernel grows it
-#: once two windows have been read.
+#: What a new connection holds before its server first reads it: half of the
+#: default of Linux's ``tcp_rmem`` (131,072 bytes), which no server here sets
+#: for itself. The kernel grows it once two windows have been read.
 CONN_WINDOW_BYTES = 65536
 
 
