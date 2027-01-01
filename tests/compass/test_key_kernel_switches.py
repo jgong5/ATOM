@@ -3,14 +3,27 @@
 tuned-table variables (`TABLES`) change the kernels a step runs, so a law, host
 law or memory reading taken under them is keyed apart: each switch by its value
 where ATOM reads it off its default, each table by its file's content. A server
-that sets none, or sets a switch at its default, keys as before.
+that sets none, or sets a switch at its default, keys as before. On more than
+one rank RCCL's settings (`CHOOSING`, `SIZING`) are keyed too.
 
-No device: `keyed_env` reads only this process's environment.
+No device: `keyed_env` reads only this process's environment and RCCL's files.
 """
 
+import json
+import pwd
+from types import SimpleNamespace
+
 import pytest
+from test_drive_runfile import build
+from test_drive_runfile_measured import step_linear
+from test_run_step_grid import deployment
+from test_validate_bound import ENGINE, LINES, _main, record
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
+from compass.cost.measure import CHOOSING, SIZING
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import bundle, lacking
+from compass.engines.atom.run import prewarm
 from compass.engines.atom.run.step_grid import (
     KERNEL_SWITCHES,
     READ_OFF_DEFAULT,
@@ -73,8 +86,8 @@ MX8 = "AITER_CONFIG_GEMM_A8W8_BLOCKSCALE_MXSCALE_BPRESHUFFLE"
 
 
 @pytest.fixture(autouse=True)
-def clean(monkeypatch):
-    """No performance variable, switch or table from the test's own process."""
+def clean(monkeypatch, tmp_path):
+    """No performance variable, switch, table or RCCL setting of the test's own process."""
     import os
 
     for name in (*PERFORMANCE_KEYS, *READ_OFF_DEFAULT, *KERNEL_SWITCHES, *NOT_KEYED):
@@ -82,6 +95,14 @@ def clean(monkeypatch):
     for name in list(os.environ):
         if name.startswith(TABLES):
             monkeypatch.delenv(name)
+    for name in (*CHOOSING, *SIZING, "NCCL_CONF_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    # RCCL takes the user's file from the account's home, and not from HOME.
+    account = SimpleNamespace(pw_dir=str(tmp_path))
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: account)
+    (home := tmp_path / "home").mkdir()
+    (home / ".rccl.conf").write_text("NCCL_ALGO=HOME")
+    monkeypatch.setenv("HOME", str(home))
 
 
 def test_the_recipes_decode_switches_are_each_keyed_by_value(monkeypatch):
@@ -177,3 +198,88 @@ def test_an_empty_table_variable_is_not_keyed(monkeypatch):
     monkeypatch.setenv(BF16, "")
 
     assert keyed_env() == {}
+
+
+WIDTHS = ("tensor", "data", "pipeline", "prefill_context")
+
+
+@pytest.mark.parametrize("width", [f"{name}_parallel_size" for name in WIDTHS])
+def test_above_one_rank_rccls_settings_alone_are_keyed(monkeypatch, width):
+    assert keyed_env({width: 2}) == {}
+    off = {"NCCL_MAX_NCHANNELS": "4", "RCCL_CE_ALLREDUCE": "1"}
+    alone = {"PYTORCH_ALLOC_CONF": "backend:native", "NCCL_BUFFSIZE": "4194304"}
+    for name, value in (dict.fromkeys(CHOOSING, "") | off | alone).items():
+        monkeypatch.setenv(name, value)
+
+    assert keyed_env({width: 1}) == {}
+    assert keyed_env({width: 2}) == dict.fromkeys(CHOOSING, "") | off
+
+
+def test_an_account_without_a_home_has_no_file_of_rccls(monkeypatch):
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: {}[uid])
+
+    assert keyed_env({"tensor_parallel_size": 2}) == {}
+
+
+@pytest.mark.parametrize("file", [False, True])
+@pytest.mark.parametrize(
+    ("law", "start"),
+    [("Tree", None), ("Tree", "Ring"), (None, "Tree"), ("Ring", "Tree")],
+)
+def test_a_law_on_two_ranks_refuses_a_start_under_another_algorithm(
+    monkeypatch, tmp_path, law, start, file
+):
+    def choose(algo):
+        monkeypatch.delenv("NCCL_ALGO", raising=False)
+        (tmp_path / ".rccl.conf").write_text("")
+        if algo and file:
+            (tmp_path / ".rccl.conf").write_text(f"NCCL_ALGO={algo}")
+        elif algo:
+            monkeypatch.setenv("NCCL_ALGO", algo)
+
+    choose(law)
+    r = deployment(tmp_path, tensor_parallel_size=2)
+    run = build(tmp_path, "--step-linear", step_linear(tmp_path, r).key.token())
+    compass_run.refuse_unfitted_law(run, r.config)
+
+    choose(start)
+    with pytest.raises(ValueError) as refused:
+        compass_run.refuse_unfitted_law(run, r.config)
+    named = f"env NCCL_ALGO {law!r} in the law and {start!r} here"
+    assert str(refused.value).endswith(f"another engine config: {named}")
+
+
+def test_each_reader_of_an_engines_key_states_the_algorithm(monkeypatch, tmp_path):
+    engine = ENGINE | {"tensor_parallel_size": 2, "env": {"NCCL_ALGO": "Tree"}}
+    run = record(tmp_path / "run", LINES[:3])
+    (run / "steps" / "dp0.engine.json").write_text(json.dumps(engine))
+    assert prewarm._env_refusal([str(run)]).endswith("environment: ['NCCL_ALGO']")
+    with pytest.raises(ValueError, match="env NCCL_ALGO 'Tree' in its engine file"):
+        _main(monkeypatch, tmp_path, [run], tp=2)
+
+    monkeypatch.setenv("NCCL_ALGO", "Tree")
+    assert prewarm._env_refusal([str(run)]) is None
+    _main(monkeypatch, tmp_path, [run], tp=2)
+    assert bundle._recorded()["NCCL_ALGO"] == "Tree"
+    config = deployment(tmp_path, max_num_seqs=8, capture_sizes=[1, 2, 4, 8]).config
+    args = ["--model", str(tmp_path), "-tp", "2"]
+    assert lacking.calibrate_inputs(args, config)["env"] == engine["env"]
+    monkeypatch.setenv("NCCL_MAX_NCHANNELS", "4")
+    assert bundle._recorded()["NCCL_MAX_NCHANNELS"] == "4"
+
+
+def test_the_calibrate_command_sets_each_variable_as_it_is_set_here(
+    monkeypatch, tmp_path
+):
+    (path := tmp_path / "file").write_text("<system/>")
+    (conf := tmp_path / "conf").write_text(
+        f"NCCL_GRAPH_FILE={path}\nNCCL_ALGO=Tree\nNCCL_MAX_NCHANNELS=4"
+    )
+    env = {"NCCL_CONF_FILE": str(conf), "NCCL_TOPO_FILE": str(path), BF16: str(path)}
+    env["NCCL_MAX_NCHANNELS"] = ""  # no key states it, and it hides the file's
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    config = deployment(tmp_path, max_num_seqs=8, capture_sizes=[1, 2, 4, 8]).config
+    args = ["--model", str(tmp_path), "-tp", "2"]
+
+    assert lacking.calibrate_inputs(args, config)["env"] == env

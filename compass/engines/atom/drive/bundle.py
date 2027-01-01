@@ -109,7 +109,7 @@ from compass.cost.spec import SpecRefusal
 from compass.cost.spec.layers import _locate
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import lacking, runfile, serve
-from compass.engines.atom.run.step_grid import TABLES, keyed_env
+from compass.engines.atom.run.step_grid import RCCL, TABLES, keyed_env
 
 SCHEMA_VERSION = 1
 MANIFEST, STORE, INPUTS = "manifest.json", "store", "inputs"
@@ -119,7 +119,7 @@ TREE, IN_TREE = Path(__file__).resolve().parents[4], "{tree}/"
 MODEL = "{model}"
 #: The exporting process's variables the manifest holds beside ATOM's registry
 #: and those `keyed_env` reads: by prefix, and by name.
-PREFIXES, NAMES = ("ATOM_", "OFFLOAD_", "LMCACHE_"), ("VLLM_PP_LAYER_PARTITION",)
+PREFIXES, NAMES = ("ATOM_", "OFFLOAD_", "LMCACHE_"), ("VLLM_PP_LAYER_PARTITION", *RCCL)
 #: Those it leaves out: this machine's address, and the image's own name for
 #: its base, which nothing under atom/ reads.
 UNCARRIED = ("ATOM_HOST_IP", "ATOM_BASE_IMAGE")
