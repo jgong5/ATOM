@@ -612,6 +612,8 @@ class StepRooflineBackend(CostBackend):
         notes = stated.setdefault("tbo", [])
         for m in self.layered:
             shape = dataclasses.replace(m, name="", layer=-1, replay=0)
+            if not self._at(shape, view, 0):
+                continue
             segments = layers.setdefault(m.layer, [[0.0, 0.0] for _ in range(4)])
             for k, half in enumerate(views):
                 if (shape, k) not in units:
@@ -792,7 +794,8 @@ class StepRooflineBackend(CostBackend):
             gathers = m.kind == "moe" and m.dims[0] == m.dims[1]
             if gathers and m.replay and view.group_prefills:
                 view = _beside_tails(view, tokens, m.replay, m.dims[6])
-            runs = view.dp_dummy and m.runs[3:] or m.runs
+            # A split step replays no token graph.
+            runs = view.dp_dummy and m.runs[3 if view.decode else 2 :] or m.runs
             return (view, tokens) if runs[0] else None
         rows = () if view.dp_dummy else _finishing(view)
         if not m.replay:
