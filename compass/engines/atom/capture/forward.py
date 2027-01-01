@@ -124,16 +124,18 @@ UNDISPATCHED = ("profiler.", "prim.device")
 #: 4-wave MXFP8 GEMM does to write its output and scales in place: an alias,
 #: which runs nothing on a device.
 REBINDS = "aten.set_.source_Storage"
-#: DeepSeek-V4's decode attention leaves: the fp8 KV cache's, as aiter's routed
+#: DeepSeek-V4's attention leaves: decode over the fp8 KV cache, as aiter's routed
 #: operator from ROCm/aiter PR 9206 on, its asm kernel where that launches alone
-#: (a drafter's later pass), the bf16 one's and the persistent kernel; and its
-#: indexer's score and top-k.
-V4_DECODES = (
+#: (a drafter's later pass), the bf16 one's and the persistent kernel; the fp8
+#: cache's prefill and gfx1250's for it; and its indexer's score and top-k.
+V4_ATTENTIONS = (
     "aiter.mla:mla_decode_fwd_v4_nm",
     "aiter_routed.mla_decode_fwd_v4_nm.default",
     "aiter.mla_decode_v4_asm.default",
     "atom.model_ops.v4_kernels.paged_decode:_sparse_attn_v4_paged_decode_triton",
     "aiter.mla_decode_v4_ps_asm.default",
+    "aiter.pa_sparse_prefill_fp8_opus.default",
+    "aiter.mla_sparse_prefill_fp8_asm.default",
 )
 V4_INDEXER = "aiter.indexer_score_topk.default"
 #: DeepSeek-V4's fused QK-norm and RoPE, the fp8 KV cache's and the bf16 one's,
@@ -142,9 +144,6 @@ V4_QKNS = (
     "aiter._fused_qk_norm_rope_group_quant_kernel.default",
     "aiter.ops.flydsl.kernels.qk_norm_rope_quant:flydsl_qk_norm_rope_quant",
 )
-#: DeepSeek-V4's prefill attention over the fp8 KV cache, which takes the prefix
-#: index list and indptr of its layer's compress ratio.
-V4_PREFILL = "aiter.pa_sparse_prefill_fp8_opus.default"
 #: DeepSeek-V4.1's guarded ops a capture runs the bodies of: attention,
 #: Engram and the step's staging hold kernels of their own.
 V41_OPENED = (
@@ -1654,12 +1653,12 @@ def _v4_attention(v4, recorder):
     one leaf: its FP4 kernels launch through aiter's own launcher, which no
     patch here intercepts.
 
-    The decode leaves (`V4_DECODES`) and the bf16 cache's prefill attention,
+    The attention leaves (`V4_ATTENTIONS`) and the bf16 cache's prefill attention,
     whose operator is V4.1's (`V41_ATTENTION`), state the layer's
     `window_size`, `compress_ratio` and `index_topk` (None when it has no
-    indexer), and the indexer's, the fused QK-norms (`V4_QKNS`) and the fp8
-    cache's prefill attention its `compress_ratio`, none of which they are
-    passed: read off the layer `layer_name` names.
+    indexer), and the indexer's and the fused QK-norms (`V4_QKNS`) its
+    `compress_ratio`, none of which they are passed: read off the layer
+    `layer_name` names.
     """
     from atom.utils.forward_context import get_forward_context
 
@@ -1669,8 +1668,8 @@ def _v4_attention(v4, recorder):
         ratio = (("compress_ratio", layer.compress_ratio),)
         geometry = (("window_size", layer.window_size), *ratio, ("index_topk", top))
         stated = {
-            **dict.fromkeys((V4_INDEXER, *V4_QKNS, V4_PREFILL), ratio),
-            **dict.fromkeys((*V4_DECODES, V41_ATTENTION), geometry),
+            **dict.fromkeys((V4_INDEXER, *V4_QKNS), ratio),
+            **dict.fromkeys((*V4_ATTENTIONS, V41_ATTENTION), geometry),
         }
         with (
             patch.object(recorder, "stated", stated),

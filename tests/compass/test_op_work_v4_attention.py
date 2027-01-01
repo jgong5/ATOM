@@ -2,10 +2,9 @@
 """DeepSeek-V4-Pro's attention kernels, priced from each leaf's own arguments.
 
 Each extractor matches a hand count on one shape: what a leaf reaches by index
-(the KV pool, the rotary cache) stays out of its bytes, a prefill's products
-run over the entries its index lists name, and a decode, whose lists are sized
-for the longest row, and the indexer run over the entries the layer geometry
-their leaves state gives each row.
+(the rotary cache) stays out of its bytes, and the attention, whose lists are sized
+for a decode's longest row or a prefill with nothing cached, and the indexer run
+over the entries the layer geometry their leaves state gives each row.
 """
 
 import pytest
@@ -73,9 +72,16 @@ def test_a_fused_rms_quant_writes_its_values_and_scales_in_their_formats():
     assert work(op, ONE, 1, "fp8") == Work({}, moved)
 
 
-def test_a_prefill_attends_each_entry_its_index_lists_name():
-    op = leaf(
+@pytest.mark.parametrize(
+    "kind",
+    [
         "aiter.pa_sparse_prefill_fp8_opus.default",
+        "aiter.mla_sparse_prefill_fp8_asm.default",
+    ],
+)
+def test_a_prefill_attends_its_cached_entries_past_what_its_lists_name(kind):
+    op = leaf(
+        kind,
         [[3, 2, 16]],
         q_nope=t([3, 2, 16], FP8),
         q_rope=t([3, 2, 4]),
@@ -90,16 +96,22 @@ def test_a_prefill_attends_each_entry_its_index_lists_name():
         attn_sink=t([2], F32, role="weight"),
         softmax_scale=0.25,
     )
+    view = rows((3, 9), decode=False)
 
-    # 5 prefix and 6 in-chunk entries over 2 heads of width 16; the pool's rows
-    # are read by index and left out.
+    # Queries at 7, 8 and 9 over 2 heads of width 16: the last 4 tokens each,
+    # and one of their 1, 2 and 2 compressed entries. Q, its rotary part and the
+    # sink read, O written in bf16, and the row's 4 + 1 entries read once.
     q = 3 * 2 * 16 + 3 * 2 * 4 * 2
-    kv = 3 * 16 + 3 * 4 * 2
-    lists = (5 + 4 + 6 + 4) * 4
-    moved = q + kv + lists + 2 * 4 + 3 * 2 * 16 * 2
-    assert work(op, rows((3, 3), decode=False), 1, "fp8") == Work(
-        {"fp8": 4 * 2 * 16 * 11}, moved
+    moved = q + 2 * 4 + 3 * 2 * 16 * 2 + (4 + 1) * 16
+    stated = {"window_size": 4, "compress_ratio": 4, "index_topk": 1}
+    assert work(op | {"stated": stated}, view, 1, "fp8") == Work(
+        {"fp8": 4 * 2 * 16 * 3 * (4 + 1)}, moved
     )
+
+    # A graph traced before the leaf stated its window holds the ratio alone.
+    older = op | {"stated": {"compress_ratio": 4}}
+    with pytest.raises(CostRefused, match="no window_size, index_topk .* trace its"):
+        work(older, view, 1, "fp8")
 
 
 def decode(**stated):
@@ -247,11 +259,6 @@ GROUPED = {
     "x_scale": t([3, 2, 2], U8),
     "w_scale": t([2, 1, 2], U8, role="weight"),
 }
-SPARSE = {
-    "q_nope": t([3, 2, 16], FP8),
-    "kv_indices_prefix": t([5], I32, role="metadata"),
-    "kv_indices_extend": t([6], I32, role="metadata"),
-}
 COMPRESSOR = {s: t([3, 16]) for s in ("kv_in", "score_in", "ape", "rms_weight")}
 SCHEDULE = FLYDSL + "mqa_logits.pa_mqa_logits_fp4_prefill:compute_prefill_schedule"
 
@@ -263,11 +270,6 @@ SCHEDULE = FLYDSL + "mqa_logits.pa_mqa_logits_fp4_prefill:compute_prefill_schedu
             "aiter.batched_gemm_a8w8_mxscale_bpreshuffle.default",
             "aiter.batched_gemm_a8w8_mxscale.default",
             GROUPED,
-        ),
-        (
-            "aiter.mla_sparse_prefill_fp8_asm.default",
-            "aiter.pa_sparse_prefill_fp8_opus.default",
-            SPARSE,
         ),
         (
             FLYDSL + "fused_compress_attn_gfx1250:flydsl_fused_compress_attn_gfx1250",

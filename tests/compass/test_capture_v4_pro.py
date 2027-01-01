@@ -372,7 +372,11 @@ def test_the_prefill_attention_states_the_ratio_of_the_lists_it_is_passed(
     assert len(layers) == LAYERS
     for layer, ratio in zip(layers, config["compress_ratios"], strict=False):
         [core] = [op for op in layer if op["op"] == CORE["prefill"]]
-        assert core["stated"] == {"compress_ratio": ratio}
+        assert core["stated"] == {
+            "window_size": config["sliding_window"],
+            "compress_ratio": ratio,
+            "index_topk": config["index_topk"] if ratio == 4 else None,
+        }
 
 
 def test_tp8_without_dp_attention_reduces_in_each_layer_and_declares_nothing(
@@ -463,7 +467,8 @@ def test_the_attention_body_runs_as_a_real_step_then_the_batch_is_dummy_again(
         ratio = {"compress_ratio": ratio}
         nm, asm = "aiter.mla:mla_decode_fwd_v4_nm", "aiter.mla_decode_v4_asm.default"
         whole = (nm, DECODE, asm, BF16_DECODE, PS_DECODE, BF16_PREFILL)
-        ratios = dict.fromkeys((INDEXER, QKN, QKN_BF16, CORE["prefill"]), ratio)
+        whole += CORE["prefill"], "aiter.mla_sparse_prefill_fp8_asm.default"
+        ratios = dict.fromkeys((INDEXER, QKN, QKN_BF16), ratio)
         return {**dict.fromkeys(whole, geometry), **ratios}
 
     assert seen == [(False, stated(4, 512)), (False, stated(128, None))]
