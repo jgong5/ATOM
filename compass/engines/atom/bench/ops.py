@@ -498,7 +498,11 @@ _QKN = "aiter._fused_qk_norm_rope_group_quant_kernel.default"
 _QKN_BF16 = "aiter.ops.flydsl.kernels.qk_norm_rope_quant:flydsl_qk_norm_rope_quant"
 _BF16 = "atom.model_ops.v4_kernels.paged_decode:_sparse_attn_v4_paged_decode_triton"
 _FILL = "atom.model_ops.v4_kernels.paged_prefill_indices:write_v4_paged_prefill_indices"
-_PREFILL = "aiter.pa_sparse_prefill_fp8_opus.default"
+#: The fp8 KV cache's prefill attention and gfx1250's for it, passed the same slots.
+_PREFILL = (
+    "aiter.pa_sparse_prefill_fp8_opus.default",
+    "aiter.mla_sparse_prefill_fp8_asm.default",
+)
 _DESTS = {0: "dense", 4: "csa", 128: "hca"}
 V4_METADATA = {
     **{(nm, "kv_indptr"): "kv_indptr_{kind}" for nm in (_NM, _NM_ROUTED)},
@@ -533,10 +537,10 @@ V4_METADATA = {
         for kind in ("extend", "prefix_swa", "prefix_csa", "prefix_hca")
         for part in ("indptr", "indices")
     },
-    (_PREFILL, "kv_indptr_prefix"): "kv_indptr_prefix_{kind}",
-    (_PREFILL, "kv_indices_prefix"): "kv_indices_prefix_{kind}",
-    (_PREFILL, "kv_indptr_extend"): "kv_indptr_extend",
-    (_PREFILL, "kv_indices_extend"): "kv_indices_extend",
+    **{(op, "kv_indptr_prefix"): "kv_indptr_prefix_{kind}" for op in _PREFILL},
+    **{(op, "kv_indices_prefix"): "kv_indices_prefix_{kind}" for op in _PREFILL},
+    **{(op, "kv_indptr_extend"): "kv_indptr_extend" for op in _PREFILL},
+    **{(op, "kv_indices_extend"): "kv_indices_extend" for op in _PREFILL},
 }
 V4_KINDS = {0: "swa", 4: "csa", 128: "hca"}
 #: DeepSeek-V4's arguments, keyed as `V4_METADATA`'s, of an operator
@@ -546,7 +550,7 @@ V4_KINDS = {0: "swa", 4: "csa", 128: "hca"}
 V4_SHARED = {
     ("aiter.pa_sparse_prefill_opus.default", slot): name
     for (op, slot), name in V4_METADATA.items()
-    if op == _PREFILL
+    if op in _PREFILL
 }
 #: DeepSeek-V4's arguments, keyed as `V4_METADATA`'s, that ATOM passes from
 #: other buffers on a prefill's step than on a decode's: its CSA top-k
