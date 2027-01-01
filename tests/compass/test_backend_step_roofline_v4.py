@@ -36,6 +36,7 @@ from compass.cost.work import (
     allreduce,
     attention,
     bounds,
+    elementwise,
     gemm,
     max_rank_load,
 )
@@ -304,7 +305,14 @@ def test_the_fp4_indexer_scores_at_fp4_by_hand(spec):
 
 
 @BOUND
-def test_a_split_step_lays_each_layers_micro_batches_on_two_streams(spec):
+@pytest.mark.parametrize(
+    "kind, logits, at",
+    [("embedding", False, 0), ("norm", False, 2), ("norm", True, None)],
+    ids=["embedding", "norm", "norm-in-compute-logits"],
+)
+def test_a_split_step_lays_each_layers_micro_batches_on_two_streams(
+    spec, kind, logits, at
+):
     layers = []
     for i in range(2):
         layers += [
@@ -313,6 +321,7 @@ def test_a_split_step_lays_each_layers_micro_batches_on_two_streams(spec):
             Module(f"layers.{i}.experts", "moe", EP_OFF, "fp4", ranks=2, layer=i),
         ]
     head = Module("head", "lm_head", (64, 32))
+    outer = Module(kind, kind, (32,), logits=logits)
     # This rank's 7 tokens split 3 then 4, the shorter half first, cutting the
     # first request: its last token attends the first three as history. The
     # peer splits 5 and 5, so the halves gather 8 and 9 rows.
@@ -328,11 +337,19 @@ def test_a_split_step_lays_each_layers_micro_batches_on_two_streams(spec):
         scatter = bounds(allgather(2, rows * 32 * 2), spec)["comm"]
         segments.append([compute, gather, _module(experts, spec), scatter])
     layer = [list(pair) for pair in zip(*segments)]
-    by_name = _price(layers + [head], step, spec)
+    run = [copy.deepcopy(layer), layer, [[0, 0] for _ in range(4)]]
+    once = {"roofline.lm_head": _module(gemm(2, 64, 32), spec)}
+    # It reads and writes a bf16 row once.
+    if at is None:  # on both halves' joined rows
+        once["roofline.norm"] = _module(elementwise(32 * 7), spec)
+    else:
+        for k, rows in enumerate((3, 4)):
+            run[at][0][k] += _module(elementwise(32 * rows), spec)
 
-    assert by_name["roofline.tbo"] == pytest.approx(overlap([layer, layer]))
-    assert by_name["roofline.lm_head"] == _module(gemm(2, 64, 32), spec)
-    assert set(by_name) == {"roofline.tbo", "roofline.lm_head"}
+    assert _price([*layers, head, outer], step, spec) == {
+        "roofline.tbo": pytest.approx(overlap(run), rel=1e-12),
+        **once,
+    }
 
 
 @pytest.mark.parametrize(
