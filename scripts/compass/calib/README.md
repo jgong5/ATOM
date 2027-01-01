@@ -31,6 +31,7 @@ These artifacts depend on the deployment, each through its key
     width), and `LEVEL`, the compilation level, off its default;
   - above one pipeline stage, the stage count and each stage's layer span (`PP_LAYERS`);
   - `MORI`, where mori does not import;
+  - above one rank, `disable_custom_all_reduce` where set;
   - indexer-only context parallelism; the decode context-parallel width above one, with its
     sub-config's knobs (`DCP_CONFIG`); the prefill context-parallel width above one;
   - `hf_overrides`; where DeepSeek-V4.1's mono decode serves, what its plans read (`MONO`,
@@ -43,9 +44,10 @@ These artifacts depend on the deployment, each through its key
     `OMP_NUM_THREADS`; each of `READ_OFF_DEFAULT` that ATOM reads off its default, the PCP
     MoE merge (`ATOM_PCP_MOE_MERGE`) and the prefill token-graph buckets
     (`ATOM_TOKEN_GRAPH_SIZES`) among them; each of `KERNEL_SWITCHES` set off its default;
+    each of torch's allocator variables off its unset value (`PYTORCH_*` of `SIZING`);
     each aiter tuned table (`TABLES`, an `AITER_CONFIG_*` variable) by its file's content; and,
     above one rank, each of RCCL's `CHOOSING` that is set and of its `SIZING` that is off its
-    unset value (`compass/cost/measure.py`).
+    unset value (`compass/cost/measure.py`), and each of aiter's `COLLECTIVES` that is set.
 - **The host laws** (`Kind.HOST_LAWS`) are keyed by the host CPU, the ATOM source, the model
   and the same engine config (`compass/engines/atom/run/__init__.py` `host_key_of`).
 - **The memory readings** (`Kind.MEMORY_READINGS`) are keyed by the model, the layout
