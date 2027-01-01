@@ -1135,7 +1135,52 @@ so the law stays:
 | max cached beside `longest_excess` | +1.4% | 13.6% |
 | The 17 counted 7 times, as a longer recording would | +5.5% | 13.9% |
 
-ATOM's prefill law has the one coefficient of Σ N_Q·cached too, so it would misprice such prompts alike.
+**Why it is dear, and why the law still stays.** *Added (2027-01-01, #7038).* On #6180's recordings the error
+grows with the prefix, up to 17% at TP2. `query_cached` holds the seconds: 3.81 ns at TP2, where the card's time at 16,384
+new tokens rises by 3.05 ns for each more N_Q·cached.
+
+| Lone prompts of 16,384 new tokens | TP1 | TP2 | DP2 | Pair, prefill |
+|---|---|---|---|---|
+| `query_cached` in the law, ns | 6.39 | 3.81 | 6.94 | 6.18 |
+| The card's, ns | 6.11 | 3.05 | 6.20 | 6.14 |
+| The difference at the longest prefix, ms | 307 | 1,024 | 1,000 | 68 |
+| Priced too long there, ms | 302 | 981 | 755 to 1,089 | 84 |
+
+- *The cause.* The attention runs in passes over the longest cached context, each about 1.9 µs a cached token at any
+  layout, and a step pays whole ones. So beside its N_Q·cached a prompt pays about 2 µs for each token of that context,
+  at 256 new tokens and at 3,072 alike. `longest_excess` is 0 from `at_once` on (512 or 1,024), and `query_cached`
+  takes what is left. Prompts of 512 to 3,072 new tokens hold 69% of the weight that sets it at TP2. A long prompt then
+  pays it for each of its own tokens. The pair's fit picked 16,384 for `at_once`, so it has little of this error.
+- *How far that was tested.* On the steps of up to 3,072 new tokens alone, max cached in place of `longest_excess` was to bring
+  `query_cached` within 5% of the card's. It went 17% to 23% under, but for the pair: the part that ends with the
+  first pass is real too. With both columns it is 1% to 3% off, and 10% under on #6203's, which hold 7 such prompts.
+- *ATOM's four columns* beside the products have this error: +19% past 75,000 cached at TP2, and up to +25% on the pair. They
+  have nothing for the pass, so their one N_Q·cached carries it. At TP1 and DP2 they stay within 4% here, with
+  over 180% at p90 on all prompt steps.
+
+Each form was fitted on one recording and graded on the other, against a
+[rule posted first](https://github.com/jgong5/ATOM/issues/7038#issuecomment-8282699758). Over the steps of 16,384 new
+tokens the error may move by 2 points from 9,000 cached tokens to the longest. No kind of step may read over a point
+worse at p90. Each cell holds that move, then the p90 of one prompt of 256 to 3,072 new tokens behind 25,000 or more cached:
+
+| Columns | TP1, #6203's | TP1, #6903's | TP2 | DP2 | Pair, prefill |
+|---|---|---|---|---|---|
+| **As they are** | +2.3, 7.1% | +3.8, 14.9% | +15.7, 16.4% | +7.5, 11.6% | +2.3, 14.7% |
+| ATOM's four | +4.9, 26.1% | +1.3, 29.6% | +18.3, 35.3% | +3.0, 25.9% | +17.8, 31.7% |
+| max cached for `history` and `longest_excess` | -1.1, 22.1% | -12.1, 27.6% | -14.5, 26.8% | -13.0, 27.2% | -2.1, 11.2% |
+| max cached for `longest_excess` | -2.3, 10.5% | -6.7, 20.5% | -8.5, 24.5% | -7.4, 18.3% | +2.3, 14.7% |
+| max cached for `history` | -0.8, 20.8% | +2.8, 19.7% | +3.8, 26.4% | +0.6, 9.8% | -2.1, 11.2% |
+| max cached beside `longest_excess` | -0.3, 7.2% | +0.8, 10.8% | +1.5, **20.1%** | +0.2, 10.6% | +2.3, 14.7% |
+
+None passes everywhere, so the columns stay and the error with them. The two forms without `history` also read 8 to 22
+points worse on all prompt steps. The last one, at the `at_once` its fit picks, passes at TP1 and DP2 and leaves the pair as
+it is. At TP2 it takes the long prompts from 7.0% long at the median to 0.4%, 11.3 s in sum to 0.8, and fails on the
+short ones. Part of that is 21 steps of 321 to 384 new tokens: they take 5.2 µs a cached token, where their neighbours
+take 2.8 and 3.3, and every form prices them about 35% short ([#7059](https://github.com/jgong5/ATOM/issues/7059)).
+With those out of the solve and the grade, the short prompts read 10.9% as the columns are and 11.4% with this one,
+but its error on the long ones then moves by 4.7 points. Compass prices no placement, so those steps get no column.
+That form would also take the step law's part of TP2's conversation TTFT p90 from 492 ms to 30, and DP2's from
+1,026 to 142, on the same stamped serves.
 
 **Decodes that replay no graph.** *Added (2026-12-31, #6888).* One vector priced graph decodes of over
 34 rows 1.5 ms, 2 to 4%, long on #6428's two graded serves. The 63 eager decodes of its recording, of
@@ -1718,8 +1763,10 @@ launches.
 
 S3's check has V1's bounds. A batch that cannot be held is refused, not priced on trust.
 S5 does V5's work at TP1. [#6180](https://github.com/jgong5/ATOM/issues/6180) does it at TP2, at
-DP2 x TP1 and for each side of a TP1 prefill-decode pair, each on its own recordings. Only TP2
-meets the bar: the pair misses it at 32 streams (#7025), DP2 at 8 and on unequal ones (#7034).
+DP2 x TP1 and for each side of a TP1 prefill-decode pair, each on its own recordings. The pair misses
+the bar at 32 streams (#7025), DP2 at 8 and on unequal ones (#7034). TP2 meets it, but its
+conversation's TTFT p90 reads +8.8%, and 422 ms high on the stamped serve. The step law is 492 ms high
+there, on long prompts behind long cached text (#7038, above), and other parts hide 70 ms of it.
 `scripts/compass/acceptance/README.md` states each one's errors.
 
 **S5's bar.** TTFT p90, TPOT p90 and throughput of the simulated run, each within 10% of a

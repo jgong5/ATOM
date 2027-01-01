@@ -371,6 +371,8 @@ says why for decodes and prompts.
 A prompt step too short to fill the card costs one pass over its longest cached context. `longest_excess`
 is what that context exceeds the step's new times cached tokens over `at_once` by, at least 0. `fit` picks
 `at_once` by the held-out errors of two recordings or more; with one it is 0, and so is the column.
+Its price of a pass ends at `at_once`, so a prompt of thousands of new tokens behind a long cached prefix is priced
+too high: up to 17% at TP2, 10% at DP2 and 4% at TP1 on Qwen3-8B.
 A law fitted before these columns or vectors is refused: fit it again. One with no `graph` vector is
 refused as a server that replays graphs starts; one from a recording without the time between steps loads and
 leaves it out. A step priced outside the recorded range logs

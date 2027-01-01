@@ -507,7 +507,10 @@ read. Each cell holds the conversation, 1, 8 and 32 streams, and the unequal str
   bytes, was in after stream 7's, so stream 6 ran on rank 1, which held 43,152 of its tokens. In the simulated run it
   runs on rank 0, which holds none.
 - **Long prompts behind a long cached prefix** are priced up to 17% high at TP2 and 10% at DP2 ([#7038](https://github.com/jgong5/ATOM/issues/7038)).
-  The step law is 0.49 s high on TP2's conversation, more than its whole TTFT gap.
+  The law's price of a new token times a cached one also carries part of the attention's pass over the longest context,
+  which a prompt pays at any length. The step law is 0.49 s high on TP2's conversation, more than its whole TTFT gap. No set of
+  columns tried cures it at every layout without cost to shorter prompts, so the law stays
+  (`atom/compass/design/20_engine_neutral_refactor.md`, "Why it is dear").
 - **The pair's miss at 32 streams:** a prompt's KV write ends only with the prompt step launched after it, which
   no law prices ([#7025](https://github.com/jgong5/ATOM/issues/7025)).
 - **The pair's unequal streams** depend on the order too. The simulated servers take a burst in smallest first, since
