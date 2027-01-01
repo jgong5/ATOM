@@ -1810,6 +1810,7 @@ def test_under_rl_on_policy_target_a_deepseek_quantizes_what_no_aiter_norm_does(
     # aiter norms the latents whatever the option, and norms and quantizes in one kernel
     # for blocks under `weight_scale`.
     layer = _layer()
+    layer._gfx95_quant_format = ""
     layer.self_attn = attn = _up_projected(12, 128, "fp8_e4m3")
     attn.rotary_emb = _with(Rotary, rotary_dim=64, head_size=64)
     attn.q_a_layernorm, attn.kv_a_layernorm = _with(RMSNorm, 1536), _with(RMSNorm, 512)
@@ -1831,6 +1832,60 @@ def test_under_rl_on_policy_target_a_deepseek_quantizes_what_no_aiter_norm_does(
         assert launches == [own, own, 1]
         want = [8 if own else 1, 11 if native else 1, 1]
         assert [found[n].kernels for n in norms] == want
+
+
+def _latents(names, scale, native, **held):
+    """The input norms' kernels in a layer that holds `held` and DeepSeek's attentions at
+    `names`, and, in each attention, the launches that quantize for these linears."""
+    linears = "fused_qkv_a_proj_with_mqa", "q_b_proj", "o_proj"
+    attns, norms = nn.ModuleList(), nn.ModuleList()
+    for _ in names:
+        attn = _up_projected(12, 128, "fp8_e4m3")
+        attn.rotary_emb = _with(
+            Rotary, rotary_dim=64, head_size=64, _force_native=native
+        )
+        for name in linears:
+            linear = _with(LinearBase, 512, 512, quant_method=_method([128, 128]))
+            setattr(linear.to(torch.float8_e4m3fn), scale, torch.empty(4, 4))
+            setattr(attn, name, linear)
+        attns.append(attn)
+        norms.append(_with(RMSNorm, HIDDEN))
+    layer = _with(nn.Module, **held)
+    several = len(names) > 1
+    setattr(layer, names[0].partition(".")[0], attns if several else attns[0])
+    layer.input_layernorm = norms if several else norms[0]
+    tree = nn.ModuleDict({"layers": nn.ModuleList([layer])})
+    flags = torch.float8_e4m3fn, True, ("unified", "triton"), True
+    found = {m.name.removeprefix("layers.0."): m for m in walk.walk(tree, *flags)}
+    view = project.batch_view(_decode(1))
+    return [m.kernels for n, m in found.items() if "input_layernorm" in n], [
+        [_work(found[f"{n}.{linear}"], view, 1, 0).launches for linear in linears]
+        for n in names
+    ]
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize(
+    "names", [["attention"], ["self_attn"], ["self_attn.0", "self_attn.1"]]
+)
+def test_a_layer_that_asks_for_no_format_norms_and_quantizes_apart(names, native):
+    norms, launches = _latents(names, "weight_scale", native)
+    # Its attention still norms and quantizes what `q_b_proj` reads in one kernel.
+    assert launches == [[1, 0, 1]] * len(names)
+    assert norms == [8 if native else 1] * len(names)
+
+
+@pytest.mark.parametrize(
+    ("asked", "norm", "launches"),
+    [("fp8", 1, [0, 1, 1]), ("fp8_pending", 8, [1, 1, 1])],
+)
+def test_under_rl_on_policy_target_a_layer_that_asks_for_fp8_gets_one_kernel(
+    asked, norm, launches
+):
+    # GLM-4 MoE Lite's asks for it by the weight's type, DeepSeek's by `weight_scale`.
+    held = {"_gfx95_quant_format": asked}
+    found = _latents(["self_attn"], "weight_scale_inv", True, **held)
+    assert found == ([norm], [launches])
 
 
 @pytest.mark.parametrize(
