@@ -269,7 +269,14 @@ def _quantized(
         return inf, fresh, inf if m.launches[2] or dense and block else 0
     # DeepSeek's norms do for its attention but `o_proj`, in one aiter kernel. They
     # miss `weight_scale_inv`, which SGLang could mend, but for a norm in its own PyTorch.
-    normed = block and mha and not (native and hasattr(up, "weight_scale_inv"))
+    missed = native and hasattr(up, "weight_scale_inv")
+    layer = tree.get_submodule(path.rpartition(".")[0])
+    if name == "fused_qkv_a_proj_with_mqa":
+        # Its norm is the layer's, which has to ask for the kernel. GLM-4 MoE Lite's asks
+        # for "fp8" whatever the scale's name, DeepSeek's for `weight_scale` alone.
+        asked = getattr(layer, "_gfx95_quant_format", None)
+        missed = asked is None or missed and asked != "fp8"
+    normed = block and mha and not missed
     if normed and name not in ("o_proj", "gate_up_proj", "down_proj"):
         return inf, inf, inf
     # Any other's input is quantized by a kernel ahead of it, on a decode, or by its own
@@ -282,7 +289,6 @@ def _quantized(
     if not (gfx95 and engines._is(method, FP8) and blocks in fused):
         return 0, 0, 0
     names = {"down_proj": DECODERS, "o_proj": ()}.get(name, DECODERS[:1])
-    layer = tree.get_submodule(path.rpartition(".")[0])
     ahead = backends[0] != "unified" and engines._is(layer, *names)
     bare = getattr(up, "bias" if block else "input_scale", None) is None
     if block:
