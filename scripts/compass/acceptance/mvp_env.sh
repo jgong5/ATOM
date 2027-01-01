@@ -11,9 +11,10 @@
 # ships changes version. MVP_RUN_ARGS, a word list, is added to `docker run`.
 #
 # Where jgong5/<engine> has a branch `compass`, the Python files it changes
-# since the engine's release tag are copied over the installed engine package;
-# any other change (a file that is not Python, outside the package, or
-# deleted) stops the script, naming the file.
+# since the engine's release tag are copied over the installed engine package,
+# and a change to the repository's own tests is skipped. Any other change (a file
+# that is not Python, outside the package, or deleted) stops the script, naming
+# the file.
 #
 # Runs on the docker host, which needs git and access to github.com. Ends with
 # `import compass, compass_harness` in the container and prints
@@ -28,11 +29,11 @@ trap 'rc=$?; rm -rf "$work"; echo "MVP_ENV_RC=$rc CONTAINER=$name"; exit $rc' EX
 case $engine in
 vllm)
     image=vllm/vllm-openai-rocm:v0.35.0@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7
-    upstream=https://github.com/vllm-project/vllm tag=v0.35.0 src=vllm/
+    upstream=https://github.com/vllm-project/vllm tag=v0.35.0 src=vllm/ tests=tests/
     ;;
 sglang)
     image=lmsysorg/sglang:v1.0.0-rocm724-mi30x@sha256:b1284dbf87da3bbdc38937d84d19e4dbe8d2da1247496ccc9ee3d7401b17ed9b
-    upstream=https://github.com/sgl-project/sglang tag=v1.0.0 src=python/sglang/
+    upstream=https://github.com/sgl-project/sglang tag=v1.0.0 src=python/sglang/ tests=test/
     # At each start the image tries for 10 s to install the Rust prefix cache's toolchain; a
     # start that finds it half installed can fail. Python's needs none.
     MVP_RUN_ARGS="-e SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND=python ${MVP_RUN_ARGS:-}"
@@ -61,6 +62,7 @@ if [ -n "$heads" ]; then
     mkdir "$work/overlay"
     git -C "$work/repo" diff --no-renames --name-status "$tag" FETCH_HEAD >"$work/changed"
     while read -r status path; do
+        [[ $path != "$tests"* ]] || continue
         rel=${path#"$src"}
         [[ $status == [AM] && $path == "$src"* && $path == *.py ]] ||
             fail "$fork compass changes $path ($status), which is not a Python file of the $engine package"

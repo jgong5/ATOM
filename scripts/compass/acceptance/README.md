@@ -28,7 +28,8 @@ container.
 
 When `jgong5/<engine>` has a branch `compass`, the Python files that branch
 changes since the engine's release tag are copied over the installed engine
-package, so a framework change reaches the MVP runs. Any other change on the
+package, so a framework change reaches the MVP runs. A change under the fork's
+root `test/` (SGLang) or `tests/` (vLLM) is skipped. Any other change on the
 branch (a file that is not Python, outside the package, or deleted) stops the
 script before a container starts, naming the file. Without the branch the
 engine is the image's own.
