@@ -56,7 +56,6 @@ from compass.pricing.step import serve_record
 from compass.pricing.step.serve_record import (
     KINDS,
     _blocked_s,
-    _clocks,
     _event,
     _evicted_s,
 )
@@ -288,6 +287,12 @@ class Intake(serve_record.Intake):
 
     def __init__(self):
         self.taken = contextvars.ContextVar("compass_taken", default=None)
+        self.encoded = 0  # the ns of CPU the loop has spent on encodes
+
+    def _clocks(self) -> tuple[int, int]:
+        """The CPU clock less the encodes, which the ``tokenizer`` term prices."""
+        now, cpu = super()._clocks()
+        return now, cpu - self.encoded
 
     def hooks(self) -> dict:
         """What wraps each function of the API server's, by its path."""
@@ -297,7 +302,7 @@ class Intake(serve_record.Intake):
             OPENAI + "serving_base.OpenAIServingBase.handle_request": self.handle,
             **dict.fromkeys(sorted(REQUEST_JOBS), self.job),
             manager + "_send_one_request": self.send,
-            manager + "_tokenize_texts": self.other,
+            manager + "_tokenize_texts": self.encode,
             manager + "_handle_batch_output": self.other,
         }
 
@@ -306,7 +311,7 @@ class Intake(serve_record.Intake):
 
     async def handle(self, orig, serving, request, raw_request):
         """The request is read and parsed, and its pool job comes next."""
-        now, scope = _clocks(), getattr(raw_request, "scope", {})
+        now, scope = self._clocks(), getattr(raw_request, "scope", {})
         if "compass_intake" not in scope:  # as the gRPC bridge's stand-in for a request
             return await orig(serving, request, raw_request)
         self.body(scope, now)
@@ -315,35 +320,40 @@ class Intake(serve_record.Intake):
             return await orig(serving, request, raw_request)
         finally:
             if not taken.sent:
-                ended = _clocks()
+                ended = self._clocks()
                 self._aside(now, ended)
                 self._stamp("send", ended, ended)
                 taken.sent = True  # a stream may send yet
 
     def job(self, orig, *args, **kwargs):
-        since = _clocks()
+        since = self._clocks()
         try:
             return orig(*args, **kwargs)
         finally:
-            self._stamp("prep", since, _clocks())
+            self._stamp("prep", since, self._clocks())
 
     async def send(self, orig, *args, **kwargs):
-        since = _clocks()
+        since = self._clocks()
         await orig(*args, **kwargs)
         if (taken := self.taken.get()) is None:
             return
         if taken.sent:
-            self._aside(since, _clocks())
+            self._aside(since, self._clocks())
         else:
-            self._stamp("send", since, _clocks())
+            self._stamp("send", since, self._clocks())
         taken.sent = True
 
-    async def other(self, orig, *args, **kwargs):
-        """The loop's work on an output, or on a prompt's encode, which the
-        ``tokenizer`` term prices."""
-        since = _clocks()
+    async def encode(self, orig, *args, **kwargs):
+        _, since = self._clocks()
         out = await orig(*args, **kwargs)
-        self._aside(since, _clocks())
+        self.encoded += self._clocks()[1] - since
+        return out
+
+    async def other(self, orig, *args, **kwargs):
+        """The loop's work on an output."""
+        since = self._clocks()
+        out = await orig(*args, **kwargs)
+        self._aside(since, self._clocks())
         return out
 
     def _aside(self, since: tuple, until: tuple) -> None:

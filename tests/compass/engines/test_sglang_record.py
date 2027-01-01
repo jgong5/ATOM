@@ -441,16 +441,16 @@ LONE = [[(size,)] for size in (100, 200, 400, 800) for _ in range(5)]
 
 
 def test_the_api_servers_stamps_give_the_seconds_of_each_requests_intake(api_server):
-    # Neither an encode, which the tokenizer term prices, nor another route's
-    # request is in them, nor an output between two requests or amid one.
+    # Text prompts are in them, less their encodes, which the tokenizer term prices. No
+    # other route's request is, nor an output between two requests or amid one.
     other = [[(300, True)], [(300, False, "/generate")], [(300, True)] * 3]
     other.append([(300, False, "/v1/completions", True)])
     stamps = api_server(*LONE, *other, *LONE, [(300,)] * 8, [(300,)] * 32)
     term, report = step_linear_fit.fit_intake([stamps], busy=[None])
     want = {"fixed_s": 8e-4, "per_byte_s": 1e-6, "idle_s": 7e-4}
     assert {k: term[k] for k in want} == pytest.approx(want)
-    assert term["bytes"] == [100, 800] and report["samples"] == 40
-    assert (report["busy"]["periods"], report["busy"]["requests"]) == (2, 40)
+    assert term["bytes"] == [100, 800] and report["samples"] == 41
+    assert (report["busy"]["periods"], report["busy"]["requests"]) == (3, 43)
 
 
 SILENT, THRICE, LATE = [

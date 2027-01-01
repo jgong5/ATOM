@@ -400,10 +400,10 @@ term where `DIR` holds enough of two kinds, else prints why not:
 
 The term is the CPU time of the server's event loop. It leaves out a chat template's render, which
 SGLang runs in a pool job, the wait for that job, and every encode, which `tokenizer` prices. A
-request whose text prompt the loop encodes, that sends nothing (`/tokenize`'s, or one refused) or
-sends more than once is not fitted on, nor is a request or burst it ran beside. A body outside `bytes`
-is charged by the same line, with a warning. `/generate` requests are not stamped, and are charged as
-the others. Requests over gRPC are not stamped either, and a run refuses their server.
+request that sends nothing (`/tokenize`'s, or one refused) or sends more than once is not fitted
+on, nor is a request or burst it ran beside. A body outside `bytes` is charged by the same line,
+with a warning. `/generate` requests are not stamped, and are charged as the others. Requests over
+gRPC are not stamped either, and a run refuses their server.
 
 Nothing charges the render. It grows with the messages, more than with the tokens. One thread of a
 Xeon Platinum 8480C renders Qwen3-8B's template in these ms, each the median of 50:

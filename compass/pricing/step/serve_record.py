@@ -54,17 +54,16 @@ PRODUCT_PASSES, DECODE_PASSES = 9, 5
 TAKES = 1000
 
 
-def _clocks() -> tuple[int, int]:
-    """The host's clock and this thread's CPU clock, in ns."""
-    return time.monotonic_ns(), time.thread_time_ns()
-
-
 class Intake:
     """An API server's work on each request it takes in, stamped into the
     `INTAKE_RECORD` of the directory `out` gives, as `step_linear_fit.fit_intake` reads
     it: `app` wraps its ASGI app, and its hook of a request's handler calls `body`."""
 
     file = None  # until its first request, and nothing is stamped
+
+    def _clocks(self) -> tuple[int, int]:
+        """The host's clock and this thread's CPU clock, in ns."""
+        return time.monotonic_ns(), time.thread_time_ns()
 
     def _stamp(self, kind: str, since: tuple, until: tuple, size: int = 0) -> None:
         if self.file is None:
@@ -75,11 +74,11 @@ class Intake:
         os.write(self.file, line.encode())  # whole, from any thread
 
     def app(self, orig, app, scope, receive, send):
-        called, read, sizes = _clocks(), [], []
+        called, read, sizes = self._clocks(), [], []
 
         async def received():
             if not read:
-                read.append(_clocks())
+                read.append(self._clocks())
             message = await receive()
             sizes.append(len(message.get("body", b"")))
             return message
