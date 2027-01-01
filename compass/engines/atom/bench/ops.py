@@ -490,14 +490,24 @@ _NM = "aiter.mla:mla_decode_fwd_v4_nm"
 #: The same decode as aiter's routed operator, which `mla_decode_fwd_v4_nm` calls
 #: from ROCm/aiter PR 9206 on, and which a capture then records.
 _NM_ROUTED = "aiter_routed.mla_decode_fwd_v4_nm.default"
+_NM_ASM = "aiter.mla_decode_v4_asm.default"
 _INDICES = "atom.model_ops.v4_kernels.paged_decode_indices"
 _WRITE = f"{_INDICES}:write_v4_paged_decode_indices"
 _CSA = "aiter.ops.flydsl.kernels.fused_compress_attn:flydsl_fused_compress_attn"
 _HCA = "aiter.ops.flydsl.kernels.fused_compress_attn_hca:flydsl_hca_compress_attn"
+_CSA_GFX1250 = (
+    "aiter.ops.flydsl.kernels.fused_compress_attn_gfx1250:"
+    "flydsl_fused_compress_attn_gfx1250"
+)
+_HCA_GFX1250 = (
+    "aiter.ops.flydsl.kernels.fused_compress_attn_hca_gfx1250:"
+    "flydsl_hca_compress_attn_gfx1250"
+)
 _STATE = "atom.model_ops.v4_kernels.state_writes:update_compressor_states"
 _QKN = "aiter._fused_qk_norm_rope_group_quant_kernel.default"
 _QKN_BF16 = "aiter.ops.flydsl.kernels.qk_norm_rope_quant:flydsl_qk_norm_rope_quant"
 _BF16 = "atom.model_ops.v4_kernels.paged_decode:_sparse_attn_v4_paged_decode_triton"
+_BF16_GFX1250 = "aiter.ops.triton.attention.pa_decode_sparse:pa_decode_sparse"
 _FILL = "atom.model_ops.v4_kernels.paged_prefill_indices:write_v4_paged_prefill_indices"
 #: The fp8 KV cache's prefill attention and gfx1250's for it, passed the same slots.
 _PREFILL = (
@@ -508,6 +518,8 @@ _DESTS = {0: "dense", 4: "csa", 128: "hca"}
 V4_METADATA = {
     **{(nm, "kv_indptr"): "kv_indptr_{kind}" for nm in (_NM, _NM_ROUTED)},
     **{(nm, "split_indptr"): "split_plan_{kind}.1" for nm in (_NM, _NM_ROUTED)},
+    (_NM_ASM, "kv_indptr"): "kv_indptr_{kind}",
+    (_NM_ASM, "split_indptr"): "split_plan_{kind}.1",
     (_WRITE, "state_slot_per_seq"): "v4_meta_state_slot_out",
     **{
         (_WRITE, f"dest_rows.{ratio}"): f"v4_swa_dest_{dest}"
@@ -520,10 +532,15 @@ V4_METADATA = {
     },
     (HCA_DECODE, "kv_indptr"): "kv_indptr_{kind}",
     (_BF16, "kv_indptr"): "kv_indptr_{kind}",
+    (_BF16_GFX1250, "kv_indptr"): "kv_indptr_{kind}",
     (_CSA, "state_slot_mapping"): "state_slot_in",
     (_CSA, "plan_gpu"): "v4_compress_plan_{ratio}",
     (_HCA, "state_slot_mapping"): "state_slot_in",
     (_HCA, "plan_gpu"): "v4_compress_plan_{ratio}",
+    (_CSA_GFX1250, "state_slot_mapping"): "state_slot_in",
+    (_CSA_GFX1250, "plan_gpu"): "v4_compress_plan_{ratio}",
+    (_HCA_GFX1250, "state_slot_mapping"): "state_slot_in",
+    (_HCA_GFX1250, "plan_gpu"): "v4_compress_plan_{ratio}",
     (_STATE, "state_slot_mapping"): "state_slot_out",
     (_STATE, "write_plan"): "v4_write_plan_{ratio}",
     (_QKN, "batch_id_per_token"): "batch_id_per_q_token",
@@ -546,10 +563,16 @@ V4_METADATA = {
 V4_KINDS = {0: "swa", 4: "csa", 128: "hca"}
 #: DeepSeek-V4's arguments, keyed as `V4_METADATA`'s, of an operator
 #: DeepSeek-V4.1 runs too on buffers of its own (`V41_NAMES`): its prefill
-#: attention under the bf16 KV cache, passed the fp8 one's buffers. They bind
-#: as `V4_METADATA`'s on a step whose metadata holds V4's prefill lists.
+#: attention under the bf16 KV cache and the Triton ones that replace it,
+#: passed the fp8 one's buffers. They bind as `V4_METADATA`'s on a step whose
+#: metadata holds V4's prefill lists.
 V4_SHARED = {
-    ("aiter.pa_sparse_prefill_opus.default", slot): name
+    (shared, slot): name
+    for shared in (
+        "aiter.pa_sparse_prefill_opus.default",
+        "aiter.ops.triton.attention.pa_prefill_sparse:pa_prefill_sparse",
+        "atom.model_ops.v4_kernels.paged_2src:_sparse_attn_v4_paged_2src_triton",
+    )
     for (op, slot), name in V4_METADATA.items()
     if op in _PREFILL
 }
@@ -565,6 +588,14 @@ V4_PREFILL = {
     (_PACK, "kv_indptr_csa"): "kv_indptr_prefix_csa",
     (_PACK, "kv_indices_csa"): "kv_indices_prefix_csa",
     (_PACK, "skip_prefix_len_per_token"): "skip_prefix_len_csa",
+}
+#: What ATOM passes gfx1250's prefill attention where it decodes with it: the
+#: decode's lists as the prefix and an empty list as the extend source.
+V4_DECODE = {
+    (_PREFILL[1], "kv_indptr_prefix"): "kv_indptr_{kind}",
+    (_PREFILL[1], "kv_indices_prefix"): "kv_indices_{kind}",
+    (_PREFILL[1], "kv_indptr_extend"): "empty_kv_indptr",
+    (_PREFILL[1], "kv_indices_extend"): "kv_indices_{kind}",
 }
 #: DeepSeek-V4's prefill index lists, which ATOM allocates each step at the
 #: entries its rows read (`_build_paged_prefill_meta`). A capture's prefill
@@ -1745,6 +1776,8 @@ class Stub:
                     wanted = self.names.get(key)
                     if "kv_indptr_extend" in named:  # a V4 prefill's step
                         wanted = wanted or V4_SHARED.get(key) or V4_PREFILL.get(key)
+                    else:
+                        wanted = V4_DECODE.get(key, wanted)
                     if wanted:
                         what = wanted.format(
                             ratio=ratio,

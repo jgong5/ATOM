@@ -1064,7 +1064,7 @@ Owner's [ruling on #1489](https://github.com/jgong5/ATOM/issues/1489#issuecommen
   includes it. Owner's [ruling on #1689](https://github.com/jgong5/ATOM/issues/1689#issuecomment-6292555659):
   only DeepSeek-V4's decode attention leaves (in `capture.forward.V4_ATTENTIONS`: the
   fp8 KV cache's, its asm kernel where that launches alone, as in a drafter's later
-  pass, the bf16 one's and the persistent kernel) state their layer's `window_size`,
+  pass, the bf16 ones and the persistent kernel) state their layer's `window_size`,
   `compress_ratio` and `index_topk` (null for a layer with no indexer), and its
   indexer's score and top-k states its `compress_ratio`, read in the opened
   attention's body from the layer `layer_name` names. Their index lists are sized for
@@ -1080,13 +1080,14 @@ Owner's [ruling on #1489](https://github.com/jgong5/ATOM/issues/1489#issuecommen
   DeepSeek-V4's prefill attention (the fp8 KV cache's
   `aiter.pa_sparse_prefill_fp8_opus.default`, gfx1250's
   `aiter.mla_sparse_prefill_fp8_asm.default` and the bf16 one's
-  `aiter.pa_sparse_prefill_opus.default`) states the same three: it is
+  `aiter.pa_sparse_prefill_opus.default` or Triton kernel) states the same three: it is
   passed the prefix index list and indptr of that ratio's class, which
   `bench.ops.V4_METADATA` binds for the first two to `kv_{indices,indptr}_prefix_{swa,csa,hca}`
   ([ruling on #3023](https://github.com/jgong5/ATOM/pull/3040#issuecomment-6730173331),
   extended to the bf16 leaf by [#3038](https://github.com/jgong5/ATOM/issues/3038)). The
-  bf16 leaf is V4.1's sparse attention's operator, so `bench.ops.V4_SHARED` binds it so
-  only on a step holding V4's prefill lists. A prefill is traced with nothing cached,
+  bf16 leaves are V4.1's sparse attention's operators, so `bench.ops.V4_SHARED`
+  binds them so only on a step holding V4's prefill lists, and `V4_DECODE` binds a decode that
+  gfx1250's asm prefill runs to the decode's lists. A prefill is traced with nothing cached,
   so its lists name none of a later chunk's cached keys.
   DeepSeek-V4.1's sparse attention (`capture.forward.V41_ATTENTION`, over its FP8 pool
   `V41_FP8_ATTENTION`, and on gfx950 `V41_FUSED_ATTENTION`, which also rotates and
@@ -1297,8 +1298,8 @@ a real step's, not a dummy run's, so its projections, compressors and sparse att
 leaves under the lift rule, with no special case: the compressors as FlyDSL's
 `flydsl_fused_compress_attn` and `flydsl_hca_compress_attn`, the fp8 KV cache's decode
 as `aiter.mla:mla_decode_fwd_v4_nm`, the bf16 one's as
-`_sparse_attn_v4_paged_decode_triton`, with its KV quantization a FlyDSL leaf of its
-own, `flydsl_qk_norm_rope_quant`. The indexer's score and top-k stays one leaf: its FP4 kernels
+`_sparse_attn_v4_paged_decode_triton` (gfx1250: `pa_decode_sparse`), with its KV
+quantization a FlyDSL leaf of its own, `flydsl_qk_norm_rope_quant`. The indexer's score and top-k stays one leaf: its FP4 kernels
 launch through aiter's own launcher.
 
 DeepSeek-V4.1's guarded ops (`capture.forward.V41_OPENED`: its attention, Engram, the
