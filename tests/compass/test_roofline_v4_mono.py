@@ -169,11 +169,14 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(
     own = {term: s for term, s in served.items() if ".mono_" in term}
     assert own == pytest.approx(dict(price))
     assert sum(served.values()) < sum(off.values())
-    # Its metadata's launch, in place of the two that write the lists.
-    lists = [m for m in walks["served"] if m.name.endswith(".index_lists")]
+    # Its metadata's launch, in place of the two that write the lists. Its draft stays
+    # ATOM's, and writes a list before each of its two later passes.
+    written = ".index_lists", ".block_tables"
+    lists = [m for m in walks["served"] if m.name.endswith(written)]
     floor = _machine().value("device.kernel_floor_s")
-    assert _seconds(lists, step) == {"roofline.launch": floor}
-    assert _seconds(_native(lists), step) == {"roofline.launch": 2 * floor}
+    draft = {"draft roofline.launch": 2 * floor} if name == "mtp3" else {}
+    assert _seconds(lists, step) == {"roofline.launch": floor} | draft
+    assert _seconds(_native(lists), step) == {"roofline.launch": 2 * floor} | draft
 
 
 @pytest.mark.parametrize("rows", [1, 4])
