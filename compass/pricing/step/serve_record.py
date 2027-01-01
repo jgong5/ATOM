@@ -341,6 +341,8 @@ def _step(
             step["E"] = launched - engine["now"]
         launch = worker["launch_end"] - launched
         step["W_launch"] = launch - worker["read_s"] - worker["blocked_s"]
+        if engine["now"] < free_at:  # queued: what the worker takes to turn to it
+            step["W_launch"] += launched - worker.get("left_before", launched)
         step["W_post"] = engine["handed"] - engine["arrived"]
         # One that starts behind a running step is not charged it.
         if worker["exposed"] and "graph_s" in worker:

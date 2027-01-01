@@ -6,6 +6,7 @@ of the engine's own `fit` module, which describes it and gives the law's form, t
 name of its key's field, its kinds of step and how it charges one."""
 
 import argparse
+import dataclasses
 import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from itertools import chain
@@ -20,7 +21,14 @@ from compass.cost.records import INTAKE_RECORD
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView
 from compass.pricing.step import step_linear_fit as fitting
-from compass.pricing.step.serve_laws import GRAPH, LOOP, SEGMENTS, launch
+from compass.pricing.step.serve_laws import (
+    GRAPH,
+    LOOP,
+    PATHED,
+    SEGMENTS,
+    launch,
+    seconds,
+)
 from compass.pricing.step.serve_record import read
 from compass.pricing.step.step_labels import Sample
 from compass.pricing.step.step_linear import (
@@ -33,6 +41,9 @@ from compass.pricing.step.step_linear import (
 FILES = ("node.json", "engine-dp0.jsonl", "worker-dp0-0.jsonl")
 #: Why a free step that met a burst is in no host law.
 MET = "met a burst of the host's CPUs"
+COLD = "host W_launch, a kernel's first use"
+#: What a host law's coefficients are on; the last, of a law by the launch's path alone.
+FEATURES = (*fitting.HOST_FEATURES, "path")
 HELD_OUT = (
     f"each of {fitting.RUN_BLOCKS} contiguous spans of a serve's steps is priced by "
     "the laws fitted on the rest; a recording serve steps through its concurrencies "
@@ -171,8 +182,9 @@ def _solved(rows: list[tuple]) -> tuple[list | None, dict]:
     from scipy.spatial import QhullError
 
     try:
-        x, y = [r[1] for r in rows], [r[2] for r in rows]
-        return fitting._host_law(x, y, fitting.HOST_FEATURES)
+        x, y = [r[1][:3] for r in rows], [r[2] for r in rows]
+        by = [("path", [r[1][3] for r in rows])] if rows and rows[0][1][3:] else ()
+        return fitting._host_law(x, y, fitting.HOST_FEATURES, columns=by)
     except (ValueError, QhullError) as e:
         return None, {"unfitted": str(e).splitlines()[0]}
 
@@ -181,12 +193,35 @@ def _x(sample: Sample) -> tuple[int, int, int]:
     return fitting._host_x(sample) if sample.view else (1, 0, 0)
 
 
+def _host_s(host: dict, sample: Sample, kind_of: Callable, path) -> dict[str, float]:
+    """The seconds the host laws `host` give the step, by segment."""
+    _, tokens, rows = _x(sample)
+    taken = path(tokens) if path else 0
+    return seconds(host, kind_of(sample.view), tokens, rows, taken)
+
+
+def _cold(samples: list[Sample], kind_of: Callable) -> list[Sample]:
+    """The free steps `samples`, an eager one `cut` whose launch took over `WARM_FACTOR`
+    times its kind's median: it compiled or loaded a kernel for its first use."""
+    eager = [s for s in samples if s.cut is None and s.view and not s.view.graph_rows]
+    launches = {}
+    for s in eager:
+        launches.setdefault(kind_of(s.view), []).append(s.host["W_launch"])
+    most = {k: fitting.WARM_FACTOR * np.median(v) for k, v in launches.items()}
+    cold = {id(s) for s in eager if s.host["W_launch"] > most[kind_of(s.view)]}
+    return [dataclasses.replace(s, cut=COLD) if id(s) in cold else s for s in samples]
+
+
 def fit_host(
-    samples: list[Sample], kinds: Sequence[str], kind_of: Callable
+    samples: list[Sample],
+    kinds: Sequence[str],
+    kind_of: Callable,
+    path: Callable | None = None,
 ) -> tuple[dict, dict, dict]:
     """The host laws of the free steps `samples`, by kind, `kind_of` of a step's
     view, and segment, each one's report, and its relative errors on each span under
-    the law of the others. A pass that launched nothing has no view, and `E` alone."""
+    the law of the others. A pass that launched nothing has no view, and `E` alone. An
+    engine's `path` of a step's tokens takes their and the rows' place in `PATHED`."""
     fitted, report, errors = {k: {} for k in kinds}, {k: {} for k in kinds}, {}
     timed = [k for k in (LOOP, GRAPH) if any(k in s.host for s in samples)]
     for kind in kinds:
@@ -198,6 +233,8 @@ def fit_host(
                 for s in mine
                 if segment in s.host
             ]
+            if path and (kind, segment) == PATHED:
+                rows = [(run, (1, 0, 0, path(x[1])), y) for run, x, y in rows]
             coef, report[kind][segment] = _solved(rows)
             if coef is None:
                 continue
@@ -205,14 +242,20 @@ def fit_host(
             missed = errors[f"host {kind} {segment}"] = []
             for run in dict.fromkeys(r[0] for r in rows):
                 coef = _solved([r for r in rows if r[0] != run])[0]
-                for _, x, seconds in (r for r in rows if r[0] == run):
+                for _, x, took in (r for r in rows if r[0] == run):
                     price = np.nan if coef is None else np.dot(coef, x)
-                    missed.append(float(price / seconds - 1))
+                    missed.append(float(price / took - 1))
     return fitted, report, errors
 
 
 def elapsed(
-    ranks, law: dict, host: dict, kind_of: Callable, charge: Callable, alone=False
+    ranks,
+    law: dict,
+    host: dict,
+    kind_of: Callable,
+    charge: Callable,
+    alone=False,
+    path: Callable | None = None,
 ) -> dict:
     """Per kind, the (recorded, recurrence's) elapsed seconds of the first free step two
     or three behind each held one, whose recorded launch end and arrival the recurrence
@@ -220,16 +263,14 @@ def elapsed(
     queue KFD stopped. Where each step runs `alone`, the next one behind any step."""
     backend, out = StepLinearBackend(StepLinearLaw(law)), {k: [] for k in host}
 
-    def seconds(s):
-        fitted = host[kind_of(s.view)]
-        if not fitted.keys() >= set(SEGMENTS):
+    def price(s):
+        if not host[kind_of(s.view)].keys() >= set(SEGMENTS):
             return None
         try:
             device = backend.price(s.view).seconds
         except CostRefused:
             return None
-        x = fitting._host_x(s)
-        return {k: float(np.dot(c, x)) for k, c in fitted.items()} | {"D": device}
+        return _host_s(host, s, kind_of, path) | {"D": device}
 
     for passes in ranks:
         rank = [(step, s) for step, s in passes if s.view]
@@ -243,7 +284,7 @@ def elapsed(
             behind = rank[at + 1 : stop]
             free, sample = behind[-1]
             launch_end, end = held["launch_end"], held["arrived"]
-            priced = [seconds(s) for _, s in behind]
+            priced = [price(s) for _, s in behind]
             if None in priced or any(s["evicted_s"] for s, _ in behind):
                 out[kind_of(sample.view)].append(None)
                 continue
@@ -296,11 +337,13 @@ def main(
     kind_of: Callable,
     charge: Callable,
     apart: str = "",
+    path: Callable | None = None,
 ) -> None:
     """The command `doc` describes, on `argv`: fit laws of the form `form`, the step
     law's key in its field `key`, host laws of `kinds`, each view's `kind_of`, and check
     both by `charge`. Records may differ in `apart`, the host law key's field that says
-    each step runs alone; the host law is then of those that agree with the first."""
+    each step runs alone; the host law is then of those that agree with the first. `path`
+    is of the engine whose launch of a decode goes by its tokens (`fit_host`)."""
     p = argparse.ArgumentParser(
         description=doc, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -327,7 +370,7 @@ def main(
     alone = modes[str(args.records[0])]
     own = [name for name, mode in modes.items() if mode == alone]
     timing = list(chain(*map(of.get, own)))
-    hosted = [s for rank in timing for _, s in rank if s.host]
+    hosted = _cold([s for rank in timing for _, s in rank if s.host], kind_of)
     free = [s for s in hosted if s.cut is None]
     graphs = [s for s in samples if s.view and s.view.graph_rows]
     if alone and graphs and not any(s.device_s for s in graphs):
@@ -347,10 +390,9 @@ def main(
     fitting.mark_held_out(law, report, held, form, figures=False)
     left = left_out(held, law, form)
     law["provenance"] = f"the held steps of {', '.join(records)}; held out: {HELD_OUT}"
-    host, law["host_fit"], errors = fit_host(free, kinds, kind_of)
+    host, law["host_fit"], errors = fit_host(free, kinds, kind_of, path)
     for s in (s for s in hosted if s.cut not in (None, MET)):
-        coef = host[kind_of(s.view)].get("W_launch", [np.nan] * 3)
-        price = np.dot(coef, fitting._host_x(s))
+        price = _host_s(host, s, kind_of, path).get("W_launch", np.nan)
         left.append(f"{s.cut} | {_told(s, s.host['W_launch'], price)}")
     for step, s in (r for rank in ranks for r in rank):
         if step["evicted_s"] and s.view and not s.cut:
@@ -367,7 +409,7 @@ def main(
     intake, told_intake = fit_intake([Path(name) for name in own])
     if intake:
         entry["http_intake"] = intake
-    checked = elapsed(timing, law, host, kind_of, charge, alone)
+    checked = elapsed(timing, law, host, kind_of, charge, alone, path)
     args.out.mkdir(parents=True)
     json_file.write_json(law, args.out / "step_linear.json")
     json_file.write_json(entry, args.out / "host.json")
@@ -392,7 +434,7 @@ def main(
         print(f"  {furthest(held, law, name, form)}")
     for kind in kinds:
         for segment, told in law["host_fit"][kind].items():
-            fitted = dict(zip(fitting.HOST_FEATURES, host[kind].get(segment, ())))
+            fitted = dict(zip(FEATURES, host[kind].get(segment, ())))
             told = {k: v for k, v in told.items() if k != "hull"}  # `host_fit` has it
             print(f"host {kind} {segment}: {json.dumps(fitted)} {json.dumps(told)}")
     print(f"http_intake{'' if intake else ' not stated'}: {told_intake}")

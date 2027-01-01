@@ -134,7 +134,7 @@ def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_pa
         launch(seconds * len(x))
 
     def step_product(x, weight):
-        step_weights.add(weight)
+        step_weights.add(weight.untyped_storage()._cdata)
         product(x, weight)
 
     class Event:

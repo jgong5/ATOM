@@ -427,6 +427,8 @@ def test_each_side_is_charged_by_its_own_laws_and_refuses_the_others(
         ("host.laws.decode", {"E": [1, 0, 0], "W_launch": [1, 0, 0]}, "decode is"),
         ("host.laws.decode.E", [1.0, 2.0], "host.laws.decode is"),
         ("host.laws.decode.E", [1.0, 0.0, -1.0], "host.laws.decode is"),
+        ("host.laws.decode.E", [1.0, 0, 0, 1.0], "decode W_launch may have a fourth"),
+        ("host.laws.prefill.W_launch", [1.0, 0, 0, 1.0], "W_launch may have a fourth"),
     ],
 )
 def test_the_worker_refuses_laws_of_another_start(load, where, value, message):
@@ -477,6 +479,40 @@ def test_a_host_law_prices_the_kinds_its_engine_names_alone():
     serve_laws.refuse_unfitted(NODE, host, ("narrow", "wide"))
     with pytest.raises(ValueError, match="wide is .*: state decode and prefill, each"):
         serve_laws.refuse_unfitted(NODE, host, laws.KINDS)
+
+
+def test_a_decodes_launch_is_priced_by_the_product_its_tokens_take(load):
+    launch = [0.6, 0.0, 0.0, 0.25]
+    host = {"decode": SEGMENTS["decode"] | {"W_launch": launch}}
+    load(lambda run: run["host"]["laws"].update(host))
+    told = [laws.seconds(host, "decode", n, n)["W_launch"] for n in (1, 5, 6, 32)]
+    assert told == [0.6, 0.6, 0.85, 0.85]
+    # A law of three coefficients is on the rows still.
+    told = [laws.seconds(SEGMENTS, "decode", n, n)["W_launch"] for n in (5, 6)]
+    assert told == pytest.approx([1.1, 1.2])
+
+
+def test_vllm_gives_a_products_sixth_token_to_torchs_own(monkeypatch):
+    pytest.importorskip("vllm")
+    import torch
+    from vllm.model_executor.layers import utils
+
+    def takes(name):
+        return lambda *a, **_: taken.append(name) or torch.empty(tokens, 4096)
+
+    gfx942 = NS(on_gfx1x=bool, on_gfx9=lambda: True, on_gfx11=bool, on_gfx950=bool)
+    gfx942.on_rdna4 = gfx942.on_gfx1250 = bool
+    monkeypatch.setitem(sys.modules, "vllm.platforms.rocm", gfx942)
+    monkeypatch.setattr(utils, "num_compute_units", lambda: 80)
+    monkeypatch.setattr(utils.ops, "wvSplitK", takes("wvSplitK"))
+    monkeypatch.setattr(torch.nn.functional, "linear", takes("linear"))
+    weight, taken = torch.empty(4096, 1024, dtype=torch.bfloat16), []
+    for tokens in range(1, 9):
+        x = torch.empty(tokens, 1024, dtype=torch.bfloat16)
+        utils.rocm_unquantized_gemm_impl(x, weight)
+    assert taken == ["wvSplitK"] * 5 + ["linear"] * 3
+    told = ["linear" if laws.path(n) else "wvSplitK" for n in range(1, 9)]
+    assert taken == told
 
 
 def test_a_bound_start_refuses_a_host_law_recorded_unbound(load, started):
