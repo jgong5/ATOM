@@ -1763,11 +1763,12 @@ launches.
 
 S3's check has V1's bounds. A batch that cannot be held is refused, not priced on trust.
 S5 does V5's work at TP1. [#6180](https://github.com/jgong5/ATOM/issues/6180) does it at TP2, at
-DP2 x TP1 and for each side of a TP1 prefill-decode pair, each on its own recordings. The pair misses
-the bar at 32 streams (#7025), DP2 at 8 and on unequal ones (#7034). TP2 meets it, but its
-conversation's TTFT p90 reads +8.8%, and 422 ms high on the stamped serve. The step law is 492 ms high
-there, on long prompts behind long cached text (#7038, above), and other parts hide 70 ms of it.
+DP2 x TP1 and for each side of a TP1 prefill-decode pair, each on its own recordings. Only TP2
+meets the bar: the pair misses it at 32 streams (#7025), DP2 at 8 and on unequal ones (#7034).
 `scripts/compass/acceptance/README.md` states each one's errors.
+TP2 meets it with an error of the step law left in: its conversation's TTFT p90 reads +8.8%, and
+422 ms high on the stamped serve. The step law is 492 ms high there, on long prompts behind long
+cached text (#7038, above), and other parts hide 70 ms of it.
 
 **S5's bar.** TTFT p90, TPOT p90 and throughput of the simulated run, each within 10% of a
 real serve's on the recording card ([Ruling](https://github.com/jgong5/ATOM/issues/5102#issuecomment-7880565917), D45),
