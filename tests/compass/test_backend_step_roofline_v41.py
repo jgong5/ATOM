@@ -59,6 +59,7 @@ from compass.pricing.roofline.step_roofline import (
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = TREE / "tests" / "models" / "deepseek_v41" / "fixtures" / "config.json"
+MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-node1.json"
 MI455 = TREE / "tests" / "compass" / "machines" / "mi455-b0.json"
 
 
@@ -643,7 +644,7 @@ normed = {pool: [m.write[0] for m in walked if m.kind == "norm" and any(m.write)
           for pool, walked in pools.items()}
 fp8_steps = StepRooflineBackend(spec, walk(tree, draft))
 fp8_priced = {name: fp8_steps.price(step).seconds for name, step in steps.items()}
-rotary, rotations, backs, lists, padded = {}, {}, {}, {}, {}
+rotary, rotations, backs, lists, padded, zeros = {}, {}, {}, {}, {}, {}
 for case, pool, fused, draft_kv in [
     ("bf16", "bf16", 0, "bf16"), ("bf16-fused", "bf16", 1, "bf16"),
     ("fp4", "fp4", 0, "bf16"), ("fp4-draft", "fp4", 0, "fp8"),
@@ -662,6 +663,8 @@ for case, pool, fused, draft_kv in [
     rotations[case] = [[m.draft, m.replay, m.dims, m.write, m.launches]
                        for m in mods if m.kind == "rotary"]
     backs[case] = [[m.draft, m.replay, m.dims] for m in mods if m.kind == "hc_mix"]
+    zeros[case] = [[m.name, m.kind, m.dims, m.layer, m.runs, m.replay, m.kernels]
+                   for m in mods if m.kind == "replay_launch"]
     padded[case] = [m.name for m in mods
                     if m.replay and m.runs[2] and not m.draft]
     lists[case] = [[m.layer, m.replay, m.kernels, *m.dims] for m in mods
@@ -683,7 +686,7 @@ print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": fp8,
                   "fp8_priced": fp8_priced, "other": other, "logits": logits, "last": last,
                   "writes": writes, "normed": normed, "rotary": rotary,
                   "rotations": rotations, "backs": backs, "lists": lists, "tails": tails,
-                  "padded": padded}))
+                  "padded": padded, "zeros": zeros}))
 """
 
 
@@ -1058,6 +1061,27 @@ def test_a_v41_prefill_that_finishes_a_prompt_gathers_the_rows_it_replays(built)
         assert terms.get(f"roofline.{KIND}", 0) == pytest.approx(replays.get(step, 0))
 
 
+@pytest.mark.parametrize("case", ["bf16", "fp8-fused"])
+def test_an_idle_rank_zeroes_its_outputs_in_each_half_of_a_split_prefill(built, case):
+    # In each half: one row of 5120 bf16 values for each of 40 attentions, and the
+    # forward's output again, past the last layer. No gather, and no launch of a graph.
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    modules = [
+        Module(name, kind, tuple(dims), layer=n, runs=tuple(runs), replay=r, kernels=k)
+        for name, kind, dims, n, runs, r, k in built[1]["zeros"][case]
+    ]
+    assert sorted(m.layer for m in modules if m.layer >= 0) == list(range(41))
+    split = ((4096, 1), (4096, 1))
+    busy = dataclasses.replace(
+        prefill((8192, 8192)), dp_rank=0, micro_batch_tokens=split
+    )
+    own = prefill((1, 1)).requests
+    idle = dataclasses.replace(busy, requests=own, dp_dummy=True, dp_rank=1)
+    half = 40 * _module(Work({}, 5120 * 2), spec) + _module(Work({}, 0), spec)
+    assert _cost(modules, idle, spec) == {"roofline.tbo": pytest.approx(2 * half)}
+    assert _cost(modules, busy, spec) == {"roofline.tbo": 0}
+
+
 def test_a_v41_build_whose_first_mix_quantizes_nothing_gathers_no_fp8_rows(built):
     # Its bf16 values and its 4 residual copies; else the fp8 rows and scales too.
     fp8 = 5120 // 2 + 5120 // 64
@@ -1084,7 +1108,6 @@ def test_a_step_that_replays_no_decoder_launches_none_of_its_gathers():
         assert priced.get(f"roofline.{KIND}", 0) == pytest.approx(seconds)
 
 
-MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-node1.json"
 #: V4.1-Flash as its recipe serves it at DP4 on MI355X (`--enable-dp-attention
 #: -tp 4 --enable-expert-parallel`: four ranks, each at TP 1, EP4), built on
 #: gfx950's meta device, its walk's LM heads as JSON, under ATOM's default

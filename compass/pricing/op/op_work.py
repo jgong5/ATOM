@@ -533,23 +533,6 @@ def _draft_src(op, view, tp, kv) -> Work:
     return Work({}, _bytes(args["positions"]) + rows * each)
 
 
-def _v4_prefill(op, view, tp, kv) -> Work:
-    """V4's prefill attention over the KV entries its index lists name, the
-    cached prefix's and the chunk's own: each query against each of its
-    entries, two products of the head width each, at Q's format. Q, the
-    chunk's KV, the index lists and O cross once; the prefix entries are
-    read from the pool and left out of the bytes."""
-    args = op["args"]
-    pairs = args["kv_indices_prefix"]["shape"][0]
-    pairs += args["kv_indices_extend"]["shape"][0]
-    _, heads, _ = args["q_nope"]["shape"]
-    flops = 4 * heads * op["out"][0][-1] * pairs
-    rest = [v for s, v in args.items() if not s.startswith("unified_kv")]
-    moved = sum(map(_bytes, _tensors(rest)))
-    moved += math.prod(op["out"][0]) * _size("torch.bfloat16")
-    return Work({_fmt(args["q_nope"]["dtype"]): flops}, moved)
-
-
 def _stated(op, *names) -> list:
     """What `op` states beside its arguments under `names`."""
     stated = op.get("stated", {})
@@ -562,7 +545,7 @@ def _stated(op, *names) -> list:
 
 
 def _v4_decode(q, *slots, out=None, queries=_pass, products=None):
-    """V4's decode attention: `_only`'s `q`, `slots` and outputs, and the KV
+    """V4's attention: `_only`'s `q`, `slots` and outputs, and the KV
     entries each row reads at the window, compression ratio and top-k its
     leaf states, as the step roofline counts them: two products of `q`'s head
     width per head and entry, at the wider of the `products` format (Q's
@@ -581,6 +564,13 @@ def _v4_decode(q, *slots, out=None, queries=_pass, products=None):
         return boundary(op, view, tp, kv) + work
 
     return extract
+
+
+# V4's prefill attention over the fp8 KV cache. The chunk's own keys count among
+# the entries read.
+_v4_prefill = _v4_decode(
+    "q_nope", "q_rope", "attn_sink", out="torch.bfloat16", queries=_last
+)
 
 
 def _indexer(op, view, tp, kv) -> Work:
@@ -1230,7 +1220,9 @@ EXTRACTORS |= {
     ),
     f"{V41}index_write:write_index_rows": _only("keys", "plan"),
     f"{V4}indexer_weights:scale_indexer_weights": _only("weights", "q_scale"),
-    # V4.1's sparse attention: bf16's, and gfx1250's FP8 with an FP8 Q.
+    # V4.1's sparse attention, bf16's (V4's bf16 prefill attention too) and
+    # gfx1250's FP8 with an FP8 Q. The index lists are left out: a traced
+    # prefill caches nothing, so its lists miss a later chunk's cached keys.
     **dict.fromkeys(
         (
             "aiter.pa_sparse_prefill_opus.default",

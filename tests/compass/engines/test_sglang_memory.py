@@ -154,6 +154,7 @@ def test_the_key_states_a_setting_off_its_default_unless_it_is_idle():
         (1, "PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True"),
         (2, "NCCL_BUFFSIZE", "8388608"),
         (2, "NCCL_P2P_DISABLE", "1"),
+        (2, "NCCL_WIN_ENABLE", "0"),
         (2, "NCCL_RINGS", ""),
         (2, "RCCL_TREES", ""),
     ],

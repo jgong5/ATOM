@@ -124,16 +124,18 @@ UNDISPATCHED = ("profiler.", "prim.device")
 #: 4-wave MXFP8 GEMM does to write its output and scales in place: an alias,
 #: which runs nothing on a device.
 REBINDS = "aten.set_.source_Storage"
-#: DeepSeek-V4's decode attention leaves: the fp8 KV cache's, as aiter's routed
+#: DeepSeek-V4's attention leaves: decode over the fp8 KV cache, as aiter's routed
 #: operator from ROCm/aiter PR 9206 on, its asm kernel where that launches alone
-#: (a drafter's later pass), the bf16 one's and the persistent kernel; and its
-#: indexer's score and top-k.
-V4_DECODES = (
+#: (a drafter's later pass), the bf16 one's and the persistent kernel; the fp8
+#: cache's prefill and gfx1250's for it; and its indexer's score and top-k.
+V4_ATTENTIONS = (
     "aiter.mla:mla_decode_fwd_v4_nm",
     "aiter_routed.mla_decode_fwd_v4_nm.default",
     "aiter.mla_decode_v4_asm.default",
     "atom.model_ops.v4_kernels.paged_decode:_sparse_attn_v4_paged_decode_triton",
     "aiter.mla_decode_v4_ps_asm.default",
+    "aiter.pa_sparse_prefill_fp8_opus.default",
+    "aiter.mla_sparse_prefill_fp8_asm.default",
 )
 V4_INDEXER = "aiter.indexer_score_topk.default"
 #: DeepSeek-V4's fused QK-norm and RoPE, the fp8 KV cache's and the bf16 one's,
@@ -141,12 +143,6 @@ V4_INDEXER = "aiter.indexer_score_topk.default"
 V4_QKNS = (
     "aiter._fused_qk_norm_rope_group_quant_kernel.default",
     "aiter.ops.flydsl.kernels.qk_norm_rope_quant:flydsl_qk_norm_rope_quant",
-)
-#: DeepSeek-V4's prefill attention, the fp8 KV cache's and the bf16 one's,
-#: which take the prefix index list and indptr of their layer's compress ratio.
-V4_PREFILLS = (
-    "aiter.pa_sparse_prefill_fp8_opus.default",
-    "aiter.pa_sparse_prefill_opus.default",
 )
 #: DeepSeek-V4.1's guarded ops a capture runs the bodies of: attention,
 #: Engram and the step's staging hold kernels of their own.
@@ -157,9 +153,10 @@ V41_OPENED = (
     "v41_end_forward",
     "v41_record_tbo_expert_output",
 )
-#: DeepSeek-V4.1's sparse attention, over its FP8 pool the second, gfx950's
-#: fused with its query's RoPE and quant and its output's cast the third, and
-#: its indexer's scorers, gfx1250's and gfx950's.
+#: DeepSeek-V4.1's sparse attention, which is also DeepSeek-V4's prefill one over
+#: the bf16 KV cache; over its FP8 pool the second, gfx950's fused with its
+#: query's RoPE and quant and its output's cast the third, and its indexer's
+#: scorers, gfx1250's and gfx950's.
 V41_ATTENTION = "aiter.pa_sparse_prefill_opus.default"
 V41_FP8_ATTENTION = "aiter.mla_sparse_prefill_v41.default"
 V41_FUSED_ATTENTION = "aiter._fused_norm_rope_attn_rope_cast_fwd.default"
@@ -1656,11 +1653,12 @@ def _v4_attention(v4, recorder):
     one leaf: its FP4 kernels launch through aiter's own launcher, which no
     patch here intercepts.
 
-    The decode leaves (`V4_DECODES`) state the layer's `window_size`,
-    `compress_ratio` and `index_topk` (None when it has no indexer), and the
-    indexer's, the fused QK-norms (`V4_QKNS`) and the prefill attention
-    (`V4_PREFILLS`) its `compress_ratio`, none of which they are passed: read
-    off the layer `layer_name` names.
+    The attention leaves (`V4_ATTENTIONS`) and the bf16 cache's prefill attention,
+    whose operator is V4.1's (`V41_ATTENTION`), state the layer's
+    `window_size`, `compress_ratio` and `index_topk` (None when it has no
+    indexer), and the indexer's and the fused QK-norms (`V4_QKNS`) its
+    `compress_ratio`, none of which they are passed: read off the layer
+    `layer_name` names.
     """
     from atom.utils.forward_context import get_forward_context
 
@@ -1670,8 +1668,8 @@ def _v4_attention(v4, recorder):
         ratio = (("compress_ratio", layer.compress_ratio),)
         geometry = (("window_size", layer.window_size), *ratio, ("index_topk", top))
         stated = {
-            **dict.fromkeys(V4_DECODES, geometry),
-            **dict.fromkeys((V4_INDEXER, *V4_QKNS, *V4_PREFILLS), ratio),
+            **dict.fromkeys((V4_INDEXER, *V4_QKNS), ratio),
+            **dict.fromkeys((*V4_ATTENTIONS, V41_ATTENTION), geometry),
         }
         with (
             patch.object(recorder, "stated", stated),
@@ -2131,15 +2129,13 @@ def capture(
     The steps of the record directories `population` are shapes too
     (`population_shapes`), under two-batch overlap a split one's two
     micro-batches, each keyed as one (`structure`), and under a drafter its
-    whole step, where its drafter runs; each of their prefills
-    runs as one forward, as it ran, this rank answering that it cannot split
-    it; with `whole`, each prefill of
-    `shapes` too. Under a P/D producer's drafter each decode of `shapes`
-    verifies none, as its decode does. With `symbolic`, each prefill's (T, B) of a DP group with no
-    drafter, at its width, is then traced with G a symbol, as a run's lookup
-    traces it (`Tracer.symbolic`); one whose two ends differ is named on
-    stderr. Without DP, or under a drafter, `symbolic` is refused before any
-    trace.
+    whole step, where its drafter runs; each of them runs as one forward, as it
+    ran; with `whole`, each prefill of `shapes` too. Under a P/D producer's
+    drafter each decode of `shapes` verifies none, as its decode does. With
+    `symbolic`, each prefill's (T, B) of a DP group with no drafter, at its
+    width, is then traced with G a symbol, as a run's lookup traces it
+    (`Tracer.symbolic`); one whose two ends differ is named on stderr. Without
+    DP, or under a drafter, `symbolic` is refused before any trace.
     """
     from atom.kv_transfer.disaggregation.types import kv_config_has_producer
     from compass.pricing.op.capture import population_shapes
@@ -2162,7 +2158,8 @@ def capture(
     if not shapes:
         raise ValueError(f"{', '.join(population)} hold no step to trace")
     with contextlib.closing(tracer):
-        yield from tracer.trace(shapes, [*ran, *shapes] if whole else ran)
+        asked = [s for s in shapes if whole and s.phase == "prefill"]
+        yield from tracer.trace(shapes, {*ran, *asked})
         held = (s for s in shapes if symbolic and s.phase == "prefill")
         for shape in dict.fromkeys(s._replace(gathered=None) for s in held):
             try:
@@ -2354,10 +2351,11 @@ class Tracer:
         drafter's (`_drafter`), and a decode step verifies the drafter's tokens
         in each row, or the `verifies` its shape states, which only a P/D
         producer's decode does, so only a producer traces such a shape. A
-        prefill of `unsplit` runs as one forward, this rank
-        answering that it cannot split it. The KV pool is the one a capture of
-        `shapes` alone allocates: the blocks the widest of them takes,
-        `KV_BLOCKS` at the fewest.
+        shape of `unsplit` runs as one forward: this rank answers that it
+        cannot split a prefill, and a decode, which asks no rank, runs with
+        decode overlap off. The KV pool is the one a capture of `shapes` alone
+        allocates: the blocks the widest of them takes, `KV_BLOCKS` at the
+        fewest.
 
         `symbolic` traces each shape, a DP prefill, with the rows its MoE
         gathers G, a symbol at that shape's (`_Recorder.symbol`): its graph is
@@ -2412,8 +2410,6 @@ class Tracer:
         recorder.roles = {k: v for k, v in recorder.roles.items() if not k.expired()}
         recorder.replayed.clear()
         FakeTensorMode.cache_clear()
-        # A prefill of `unsplit` ran as one forward: this rank cannot split it.
-        unsplit = {s for s in unsplit if s.phase == "prefill"}
         # A prefill is traced as a middle chunk, which samples nothing, then as
         # a final one; a decode step always samples, as does a prefill whose
         # LM head pads, except a DP middle chunk's drafter at its later passes.
@@ -2432,13 +2428,16 @@ class Tracer:
             # `decide` pads the step to the one width the ladder holds.
             ladder = [shape.width or shape.seqs]
             runner.capture_sizes_np = numpy.array(ladder, dtype=numpy.int32)
-            runner._local_tbo_eligibility = unsplittable if shape in unsplit else own
+            whole = shape in unsplit
+            runner._local_tbo_eligibility = unsplittable if whole else own
+            tbo = config.enable_tbo_decode and not whole
+            decode_tbo = patch.object(config, "enable_tbo_decode", tbo)
             traces, symbol = [], None
             for context in CONTEXTS if shape.phase == "decode" else CONTEXTS[:1]:
                 recorder.creating = ir.Role.METADATA
                 batch = (shape, block_size, context, output, drafts, stateful, v41)
                 try:
-                    with fake_mode, recorder:
+                    with fake_mode, recorder, decode_tbo:
                         # A runner's first step takes its own path (a decode
                         # fills no deferred ids), so the traced step follows two
                         # of its own shape, which find its launching functions:

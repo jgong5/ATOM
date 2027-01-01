@@ -403,17 +403,23 @@ def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
     assert taken([entry], config(tmp_path / "model", tp=2))
 
 
+@pytest.mark.parametrize("name", ["NCCL_P2P_DISABLE", "RCCL_CE_ALLREDUCE"])
 def test_rccls_variables_refuse_readings_where_the_engine_connects_ranks(
-    measuring, monkeypatch, tmp_path
+    measuring, monkeypatch, tmp_path, name
 ):
     one, two = (measured(measuring, tmp_path, tp=tp) for tp in (1, 2))
     experts = {"parallel_config.world_size_across_dp": 2}  # of data-parallel ranks
-    monkeypatch.setenv("NCCL_P2P_DISABLE", "1")
+    monkeypatch.setenv(name, "1")
     assert taken([one], config(tmp_path / "model"))
-    named = r"in engine_config\.NCCL_P2P_DISABLE\."
+    named = rf"in engine_config\.{name}\."
     for entry, start in ((two, {"tp": 2}), (one, {"changed": experts})):
         with pytest.raises(ArtifactRefusal, match=named):
             taken([entry], config(tmp_path / "model", **start))
+    two = measured(measuring, tmp_path, tp=2)
+    assert taken([two], config(tmp_path / "model", tp=2))
+    monkeypatch.delenv(name)
+    with pytest.raises(ArtifactRefusal, match=named):
+        taken([two], config(tmp_path / "model", tp=2))
 
 
 def simulated(runner, vllm_config, entry):  # noqa: F811

@@ -470,7 +470,8 @@ def test_a_minicpm_casts_q_and_k_to_rotate_them_unless_sglang_compiles_the_rotat
     native = walk.walk(layer, torch.bfloat16)
     assert _launched(native, "launch") == []
     assert (_launched(native, "rotary"), _kernels(native, "rotary")) == (own, [2])
-    # A LongRoPE has no hand-written kernel: its products promote Q and K.
+    # A LongRoPE has no hand-written kernel. Its operators could do the casts with its
+    # table held in fp32: its products then promote Q and K, and its add can write bf16.
     rope = _with(LongRoPE, rotary_dim=HEAD_DIM, head_size=HEAD_DIM)
     layer.self_attn.rotary_emb = rope
     native = walk.walk(layer, torch.bfloat16)
@@ -2057,6 +2058,9 @@ def test_a_deepseeks_rotary_embedding_is_a_launch_an_operator_but_in_its_write(
     assert _kernels(eager, "rotary") == [2 if native else 1]
     # A kernel that writes the keys rotates them in a compiled decode too.
     assert _kernels(fused, "rotary") == [2 if native else launches[-1]]
+    # aiter's rotates Q and K in one kernel, which a compiled decode keeps.
+    for walked in rotary(_cls("aiter.rotary_embedding.RotaryEmbedding")):
+        assert _kernels(walked, "rotary") == [1]
 
 
 @pytest.mark.parametrize("cached", [0, 6144])
