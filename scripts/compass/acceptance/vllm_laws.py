@@ -118,7 +118,7 @@ def mixes(rng: random.Random) -> list[list[tuple[int, int]]]:
 
 
 def drive(url: str, model: str, seed: str, log: str, layout: str, rank="") -> None:
-    from sglang_laws import worded
+    from sglang_laws import _spread, worded
 
     headers = {"Content-Type": "application/json"}
     if rank:
@@ -147,9 +147,6 @@ def drive(url: str, model: str, seed: str, log: str, layout: str, rank="") -> No
 
     def text(rng: random.Random, tokens: int) -> list[int]:
         return [rng.randrange(1000, 60000) for _ in range(tokens)]
-
-    def drawn(rng: random.Random, low: int, high: int) -> int:
-        return round(low * (high / low) ** rng.random())
 
     def session(told: tuple) -> None:
         first, added = told
@@ -185,14 +182,14 @@ def drive(url: str, model: str, seed: str, log: str, layout: str, rank="") -> No
 
         def long() -> list[list[int]]:
             count, cached = rng.randint(2, 6), rng.random() < 0.5
-            new = [drawn(rng, 600, 16000 // count) for _ in range(count - 1)]
-            new.append(drawn(rng, 600, 16000 - sum(new)))
+            new = [_spread(rng, 600, 16000 // count) for _ in range(count - 1)]
+            new.append(_spread(rng, 600, 16000 - sum(new)))
             rng.shuffle(new)
             prompts = []
             for tokens in new:
                 stream = rng.choice(streams[:4] * 3 + streams[4:])
                 told = cached and tokens == max(new)
-                start = stream[: drawn(rng, 1000, len(stream))] if told else []
+                start = stream[: _spread(rng, 1000, len(stream))] if told else []
                 prompts.append(start + text(rng, tokens))
             return prompts
 
@@ -200,7 +197,7 @@ def drive(url: str, model: str, seed: str, log: str, layout: str, rank="") -> No
         beside += [(1 + i % 12, [long]) for i in range(LONG)]
         with ThreadPoolExecutor(1) as pool:
             for count, draws in beside:
-                sizes = [drawn(rng, *BESIDE_CONTEXT) for _ in range(count)]
+                sizes = [_spread(rng, *BESIDE_CONTEXT) for _ in range(count)]
                 rows = [
                     rng.choice([s for s in streams if len(s) >= tokens])[:tokens]
                     for tokens in sizes

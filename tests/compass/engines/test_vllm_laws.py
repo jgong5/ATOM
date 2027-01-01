@@ -6,7 +6,6 @@ core adds a step's device and host seconds up, on steps worked by hand, and what
 the worker refuses and logs."""
 
 import copy
-import importlib.util
 import io
 import json
 import logging
@@ -586,9 +585,10 @@ def test_a_refused_step_leaves_no_earlier_steps_output(load):
 def test_a_recordings_long_prompts_have_cached_text_before_the_longest_alone(
     monkeypatch, tmp_path, seed
 ):
-    path = Path(__file__).parents[3] / "scripts/compass/acceptance/vllm_laws.py"
-    spec = importlib.util.spec_from_file_location("vllm_laws", path)
-    spec.loader.exec_module(module := importlib.util.module_from_spec(spec))
+    scripts = Path(__file__).parents[3] / "scripts/compass/acceptance"
+    monkeypatch.syspath_prepend(scripts)
+    import vllm_laws as module
+
     calls, now = [], MagicMock()
     pool = now.return_value.__enter__.return_value
     pool.submit.side_effect = lambda send, *told: send(*told) and MagicMock(
