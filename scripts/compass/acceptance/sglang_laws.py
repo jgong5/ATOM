@@ -180,8 +180,8 @@ def loops(address: str, model: str, seed: str, out: str, engine: str, pd="") -> 
         body, headers = _body(model, text(prompt), tokens), {}
         told = {"inputs": len(prompt), "outputs": tokens, "from": now()}
         if run:
-            # Each comes on a connection of its own, so a simulated server takes a burst
-            # in as sent. A real one may have a body past its first receive window in later.
+            # Each comes on a connection of its own: a simulated server takes a burst in as
+            # sent, as a real one does, but for a body of three reads or more.
             stamp = clock.stamp_send(asked.name)
             headers["tracestate"] = tracestate_with(None, *stamp, new_conn=True)
         connection = _post(address, "/v1/completions", body, headers)
