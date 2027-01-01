@@ -1450,9 +1450,9 @@ def _replay_launches(tree, drafted=None) -> list[Module]:
     (`write_context_kv`), and those of a prefill. On a rank with no request: each
     attention's output zeroed, or where a token graph replays a fused attention its fp8
     planes (`_zero_mxfp8`); and the forward's output zeroed again, its bytes counted
-    once (`v41_end_forward`). Each half of a split step runs these, the last past its
-    last layer's exchange. Of one that replays its decoder: its output zeroed, on every
-    row; and where it finishes a prompt (`DecoderGraph.run`, `QueryRows`,
+    once (`v41_end_forward`). Each half of a split step runs these, the reduction and the
+    last past its last layer's exchange. Of one that replays its decoder: its output
+    zeroed, on every row; and where it finishes a prompt (`DecoderGraph.run`, `QueryRows`,
     `_replayed`) the gather of the window's rows, the normed ones, in fp8 and its scales
     too where the first mix quantizes them, and the residual copies; at the last row,
     those of the last layer's Q in fp8 and of its residual, then of its position and its
@@ -1467,9 +1467,8 @@ def _replay_launches(tree, drafted=None) -> list[Module]:
     zeros, graph, pads = (False, False, True), (False, True, False), (False, True, True)
     taps = drafted.config.dspark_target_layer_ids if _is(drafted, DSPARK) else ()
     reduced = (copies + width, width)
-    found = [
-        Module("end_forward.zeros", kind, (0, 0), layer=len(tree.layers), runs=pads)
-    ]
+    end = len(tree.layers)
+    found = [Module("end_forward.zeros", kind, (0, 0), layer=end, runs=pads)]
     alone = (True, False, False, False)
     for n, layer in enumerate(tree.layers):
         attn, at = layer.attn, f"layers.{n}"
@@ -1481,7 +1480,7 @@ def _replay_launches(tree, drafted=None) -> list[Module]:
         if n in taps:
             own += [Module(f"{at}.tap", "hc_mix", reduced, layer=n, runs=alone)]
         if layer is tree.layers[-1]:
-            own += [Module(f"{at}.streams", "hc_mix", reduced, layer=n)]
+            own += [Module(f"{at}.streams", "hc_mix", reduced, layer=end)]
         found += [dataclasses.replace(m, replay=_replayed(replay, n, m)) for m in own]
     if not replay:
         return found

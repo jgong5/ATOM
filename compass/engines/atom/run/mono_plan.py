@@ -559,7 +559,8 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
     seams = set()  # layers whose first `mhc`, the attention's, is placed
 
     def placed(m):
-        layer, built, rows, d = m.layer, plan, 1, m.dims
+        # The last layer's kernel collapses the streams, numbered one past it.
+        layer, built, rows, d = min(m.layer, len(tree.layers) - 1), plan, 1, m.dims
         if context and m.draft == CONTEXT:
             mono = ((len(kernels[0, "k1"]), "mono_context"),)
             own = (d[0] // plan.tp, d[1]) if m.name.endswith("main_proj") else ()
