@@ -161,7 +161,9 @@ def test_decode_s_intake_and_turn_order_count_a_reference_s_ids_inline(
     """Two hand-offs relayed at one instant, 60,000 ids by reference and
     1,000 inline: counted inline, the first body is the longer, so it takes
     the second turn, and each intake is charged for its bytes inline. Each
-    body is decoded once: the app takes the decoding its stamp was read from."""
+    body is decoded once: the app takes the decoding its stamp was read from.
+    Both come on connections the router kept open, which are read at once."""
+    monkeypatch.setattr(compass_loop.RouterPool, "take", lambda *_: (False, 0))
     intake = (1e-4, 1e-8, 1e-4)
     monkeypatch.delenv(compass_run.ENV, raising=False)
     monkeypatch.setattr(compass_run, "http_intake", lambda: intake)
