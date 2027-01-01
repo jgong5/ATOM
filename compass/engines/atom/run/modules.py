@@ -714,13 +714,9 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         layer = LAYER.search(name)
         layer = int(layer.group(1)) if layer else -1
         for p in priced:
-            ranks = reduced.get(id(module), p.ranks)
+            at, ranks = max(layer, p.layer), reduced.get(id(module), p.ranks)
             p = dataclasses.replace(
-                p,
-                layer=max(layer, p.layer),
-                draft=p.draft or draft,
-                passes=passes,
-                ranks=ranks,
+                p, layer=at, draft=p.draft or draft, passes=passes, ranks=ranks
             )
             p = dataclasses.replace(p, residual=p.residual + (id(module) in apart))
             if p.mailbox and (p.draft or passes):
