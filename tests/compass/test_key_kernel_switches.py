@@ -10,14 +10,17 @@ allocator variables are keyed too, and on more than one rank RCCL's settings
 No device: `keyed_env` reads only this process's environment and RCCL's files.
 """
 
+import contextlib
 import json
+import os
 import pwd
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 from test_drive_runfile import build
 from test_drive_runfile_measured import step_linear
-from test_memory_readings import DOCUMENT
+from test_memory_readings import DOCUMENT, publish_readings
 from test_run_step_grid import deployment
 from test_validate_bound import ENGINE, LINES, _main, record
 
@@ -87,6 +90,7 @@ NOT_KEYED = {
     "HSA_ENABLE_IPC_MODE_LEGACY": "1",
     "ATOM_M3_SOMETHING_ELSE": "1",
 }
+REUSE = "AITER_REUSE_IDENTICAL_COMM_GROUPS"
 BF16 = "AITER_CONFIG_GEMM_BF16"
 MX8 = "AITER_CONFIG_GEMM_A8W8_BLOCKSCALE_MXSCALE_BPRESHUFFLE"
 
@@ -94,14 +98,12 @@ MX8 = "AITER_CONFIG_GEMM_A8W8_BLOCKSCALE_MXSCALE_BPRESHUFFLE"
 @pytest.fixture(autouse=True)
 def clean(monkeypatch, tmp_path):
     """No performance variable, switch, table or RCCL setting of the test's own process."""
-    import os
-
     for name in (*PERFORMANCE_KEYS, *READ_OFF_DEFAULT, *KERNEL_SWITCHES, *NOT_KEYED):
         monkeypatch.delenv(name, raising=False)
     for name in list(os.environ):
         if name.startswith((TABLES, *COLLECTIVES)):
             monkeypatch.delenv(name)
-    for name in (*CHOOSING, *SIZING, "NCCL_CONF_FILE"):
+    for name in (*CHOOSING, *SIZING, "NCCL_CONF_FILE", REUSE):
         monkeypatch.delenv(name, raising=False)
     # RCCL takes the user's file from the account's home, and not from HOME.
     account = SimpleNamespace(pw_dir=str(tmp_path))
@@ -296,6 +298,35 @@ def test_a_law_and_readings_refuse_a_start_apart_in_one_setting(
         memory.load(store, r.config, machine, 0)
 
 
+@pytest.mark.parametrize(
+    ("tp", "value", "apart"),
+    [
+        (1, "1", False),
+        (2, "", False),
+        (2, "0", False),
+        (2, "1", True),
+        (2, " True", True),
+    ],
+)
+def test_readings_alone_refuse_a_start_apart_in_sharing_communicators(
+    monkeypatch, tmp_path, tp, value, apart
+):
+    config = deployment(tmp_path, tensor_parallel_size=tp).config
+    law, readings = keyed(config), memory.key_fields(config)
+    machine = MachineSpec.from_mapping(DOCUMENT)
+    monkeypatch.setenv(REUSE, value)
+    publish_readings(tmp_path / "set", config)
+
+    assert keyed(config) == law
+    assert (memory.key_fields(config) != readings) == apart
+    for store, start in (("store", value), ("set", None)):
+        if start is None:
+            monkeypatch.delenv(REUSE)
+        refused = pytest.raises(ArtifactRefusal, match=rf"\.{REUSE}\b")
+        with refused if apart else contextlib.nullcontext():
+            memory.load(str(tmp_path / store), config, machine, 0)
+
+
 @pytest.mark.parametrize("width", WIDTHS)
 def test_above_one_rank_alone_a_disabled_all_reduce_is_keyed(tmp_path, width):
     config = deployment(tmp_path, disable_custom_all_reduce=True).config
@@ -318,7 +349,8 @@ def test_each_reader_of_an_engines_key_states_the_algorithm(monkeypatch, tmp_pat
     assert prewarm._env_refusal([str(run)]) is None
     _main(monkeypatch, tmp_path, [run], tp=2)
     assert bundle._recorded()["NCCL_ALGO"] == "Tree"
-    config = deployment(tmp_path, max_num_seqs=8, capture_sizes=[1, 2, 4, 8]).config
+    sizes = {"max_num_seqs": 8, "capture_sizes": [1, 2, 4, 8]}
+    config = deployment(tmp_path, tensor_parallel_size=2, **sizes).config
     args = ["--model", str(tmp_path), "-tp", "2"]
     assert lacking.calibrate_inputs(args, config)["env"] == engine["env"]
     for name in ("NCCL_MAX_NCHANNELS", "AITER_CUSTOM_AR_MIN_SIZE", "AITER_AR_1STAGE"):
@@ -339,7 +371,54 @@ def test_the_calibrate_command_sets_each_variable_as_it_is_set_here(
     env["PYTORCH_NO_CUDA_MEMORY_CACHING"] = "1"
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    config = deployment(tmp_path, max_num_seqs=8, capture_sizes=[1, 2, 4, 8]).config
+    sizes = {"max_num_seqs": 8, "capture_sizes": [1, 2, 4, 8]}
+    config = deployment(tmp_path, tensor_parallel_size=2, **sizes).config
     args = ["--model", str(tmp_path), "-tp", "2"]
 
     assert lacking.calibrate_inputs(args, config)["env"] == env
+
+
+@pytest.mark.parametrize(
+    ("file", "env", "carried"),
+    [
+        ("NCCL_ALGO=Tree", {}, {"NCCL_ALGO": "Tree"}),
+        ("NCCL_ALGO=Tree", {"NCCL_ALGO": "Ring"}, {"NCCL_ALGO": "Ring"}),
+        (
+            "PYTORCH_NO_CUDA_MEMORY_CACHING=1",
+            {},
+            {"PYTORCH_NO_CUDA_MEMORY_CACHING": "1"},
+        ),
+        ("NCCL_GRAPH_FILE={}", {}, {"NCCL_GRAPH_FILE": "inputs/a.xml"}),
+        ("", {"NCCL_TOPO_FILE": "{}"}, {"NCCL_TOPO_FILE": "inputs/a.xml"}),
+        ("", {REUSE: "1"}, {REUSE: "1"}),
+    ],
+)
+def test_a_replay_has_the_exporters_keys_and_drops_its_own_settings(
+    monkeypatch, tmp_path, file, env, carried
+):
+    b, named = tmp_path / "bundle", tmp_path / "a.xml"
+    named.write_text("<system/>")
+    (conf := tmp_path / ".rccl.conf").write_text(file.format(named))
+    etc, isfile = "/etc/rccl.conf", os.path.isfile  # this host's, hidden
+    monkeypatch.setattr(os.path, "isfile", lambda path: path != etc and isfile(path))
+    for name, value in env.items():
+        monkeypatch.setenv(name, value.format(named))
+    sizes = {"max_num_seqs": 8, "capture_sizes": [1, 2, 4, 8]}
+    config = deployment(tmp_path, tensor_parallel_size=2, **sizes).config
+    exported = memory.key_fields(config)
+    with monkeypatch.context() as one_rank:
+        one_rank.setenv("NCCL_ENV_PLUGIN", "a")  # refused on two ranks alone
+        process = bundle._process_env(bundle._Inputs(b / "inputs"))
+    assert {
+        k: v for k, v in process.items() if k in (*SIZING, *CHOOSING, REUSE)
+    } == carried
+
+    named.unlink()
+    conf.write_text("NCCL_ALGO=Mine\nNCCL_PROTO=LL")
+    with mock.patch.dict(os.environ, {REUSE: "0" if REUSE in env else "1"}):
+        manifest = {"command": "compass run", "env": {"process": process}}
+        bundle._environment(b, manifest)
+        assert memory.key_fields(config) == exported
+        args = ["--model", str(tmp_path), "-tp", "2"]
+        command = lacking.calibration("cal", args, config)
+        assert str(b) not in command.replace(f"{b}/inputs/a.xml", "")

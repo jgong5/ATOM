@@ -1702,7 +1702,8 @@ def _v41(recorder, hf):
     judge.
 
     Its sparse attention (`V41_ATTENTION`, `V41_FP8_ATTENTION`,
-    `V41_FUSED_ATTENTION`) states the layer's `window_size`,
+    `V41_FUSED_ATTENTION`, or one of `V4_ATTENTIONS` ATOM runs in their
+    place) states the layer's `window_size`,
     `compress_ratio` and `index_topk` (None where it compresses nothing), and
     its indexer's scorers (`V41_SCORERS`) the `compress_ratio` and
     `index_candidates`, the most entries it scores where an earlier layer
@@ -1730,7 +1731,7 @@ def _v41(recorder, hf):
         scored = ("compress_ratio", ratio), ("index_candidates", candidates)
         stated = {
             **dict.fromkeys(
-                (V41_ATTENTION, V41_FP8_ATTENTION, V41_FUSED_ATTENTION),
+                (V41_ATTENTION, V41_FP8_ATTENTION, V41_FUSED_ATTENTION) + V4_ATTENTIONS,
                 (*geometry, ("index_topk", top)),
             ),
             **dict.fromkeys(V41_SCORERS, scored),
@@ -1746,7 +1747,8 @@ def _v41(recorder, hf):
 
     window = ("window_size", hf.sliding_window), ("compress_ratio", 0)
     drafted = dict.fromkeys(
-        (V41_ATTENTION, V41_FP8_ATTENTION), (*window, ("index_topk", None))
+        (V41_ATTENTION, V41_FP8_ATTENTION, *V4_ATTENTIONS),
+        (*window, ("index_topk", None)),
     )
 
     def draft(attend):

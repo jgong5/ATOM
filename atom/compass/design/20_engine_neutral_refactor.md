@@ -1118,7 +1118,35 @@ steps, held out by span and by load:
   these with #6203's two (14.8%, against 15.1%). It is a property of the card and the model, and no
   code names it. With under two loads of 100 steps it is 0, and the column with it.
 - The slowest tenth reads worse, 8.3% against 3.0%, by the prompts of over 3,072 new tokens behind
-  20,000 cached or more (*#6888*, next). The serves below stay within 3%.
+  20,000 cached or more (*#6888*, below). The serves below stay within 3%.
+
+**A prompt whose attention waits for a compute unit.** *Added (2027-01-02, #7059).* At TP2 one prompt of 321
+to 384 new tokens takes twice its neighbours' time in attention. With 16 heads to a card AITER cuts such a
+prompt into 96 work groups for the MI308X's 80 compute units, and each group needs nearly all of a unit's
+local memory. So 16 groups start only when a first one ends. Timed alone on a card, against a
+[plan posted first](https://github.com/jgong5/ATOM/issues/7059#issuecomment-8287598040), in µs per cached
+token of 36 layers, behind 32,000 cached tokens, each range at its two ends:
+
+| New tokens | The step past its products, TP2 | The kernel, 16 heads | Its work groups | The kernel, 32 heads |
+|---|---|---|---|---|
+| 257 to 320 | 2.68 to 2.94 | 2.74, 2.49 | 80 of 64 query tokens | 4.10, 4.11 |
+| **321 to 384** | **5.16 to 5.46** | **4.92, 4.92** | 96 of 64 | 4.11, 4.00 |
+| 385 to 448 | 3.20 to 3.52 | 3.12, 3.12 | 64 of 128 | 4.10, 4.11 |
+
+- *How it was read.* Each group wrote its begin, end and unit. In every launch 80 groups began at once, each on a
+  unit of its own, and 16 about 1 µs after another ended on theirs. It is the same behind 64,000 cached and behind
+  a step's other kernels. Made to use groups of 128 query tokens, the kernel takes 3.10 and 2.67.
+- *Where else.* Each head cuts each prompt into groups of its own. AITER takes 64 query tokens a group where all
+  the groups of 128 would number under 64, counting every prompt as long as the longest. Such a launch waits where
+  over 80 of its groups have work, counting each prompt at its own length: 16 empty groups beside 80 cost next to
+  nothing, 2.23 ms against 2.21. Timed: three prompts of 128 new tokens at 16 heads and, at 8 heads, as TP4 has,
+  one alone of 641 and of 896. By AITER's rule others wait too, for example one of any length between those, three
+  of 65 to 128 each at 16 heads, or two of 321 to 384 each at 8, which make 48 groups of 128 or 96 of 64.
+  At 32 heads, as TP1, DP2 and the pair have, no launch can.
+- *What it leaves.* No column or ratio prices it, since it is AITER's to avoid (principle 9,
+  [#7090](https://github.com/jgong5/ATOM/issues/7090)). The law prices TP2's steps of this kind behind
+  25,000 or more cached 31% to 38% short, by 50 to 222 ms. They are 21 of the 244 lone prompts of 256 to 3,072
+  new tokens behind such text, and take that kind's held-out p90 from 13.4% to 16.4%.
 
 **A long prompt behind long cached text stays dear.** *Added (2026-12-31, #6888).* On #6903's two
 recordings such a step is priced 8.4% long at the median where the prompt is alone, 17 steps of 114 s,
