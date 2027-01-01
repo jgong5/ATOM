@@ -280,6 +280,26 @@ def test_sparse_attention_over_an_fp8_q_reads_its_lists_by_hand(
     )
 
 
+@pytest.mark.parametrize("spec", [machine(1e18), MachineSpec.from_mapping(ROOFLINE)])
+def test_the_targets_index_lists_are_written_once_a_step_by_hand(spec):
+    # Window 4 in two lists, one also with every third token's compressed entry.
+    dims = (3, None, 4, 8, 8, 4)
+    lists = Module("lists", "launch", dims, launches=(1, 0, 0), layer=0)
+    later, first, verify = (3, 10, False), (2, 2, False), (2, 9, True)
+    # A prefill shares its new rows' 6 + 3 keys between the lists, and repeats the 6
+    # cached ones. A decode repeats every key, after a launch for its rows' offsets.
+    prefill = _module(Work({}, 4 * (6 + 3 + 2 * 6 + 2 + 3 + 3)), spec)
+    decode = _module(Work({}, 4 * (2 * 8 + 2 + 3), launches=1), spec)
+    half = _module(Work({}, 4 * 3), spec)
+    split = view(first, first, tbo=((2, 2), (2, 2)))
+
+    assert _price([lists], view(later, first), spec) == {"roofline.launch": prefill}
+    dealt = _price([dataclasses.replace(lists, pcp=2)], view(later, first), spec)
+    assert dealt["roofline.launch"] == _module(Work({}, 4 * 29 / 2), spec)
+    assert _price([lists], view(verify), spec) == {"roofline.launch": decode}
+    assert _price([lists], split, spec) == {"roofline.tbo": 2 * half}
+
+
 @BOUND
 def test_the_fp4_indexer_scores_at_fp4_by_hand(spec):
     # Window 4, every 3 tokens compressed, the indexer keeping the top 2; Q and
@@ -654,6 +674,9 @@ def test_the_v4_pro_dpa_tp8_build_classifies_every_module(ep, tmp_path):
     # So does wo_a, which gfx950 runs as an fp8 batched GEMM.
     assert found[("gemm", (16384, 4096), "fp8", "fp8")] == 61
     assert found[("act", (3072,), "bf16", "bf16")] == 61
+    # Two ratios' lists, once a step, without the picks the ratio of 4 writes itself.
+    lists = [[dims, layer] for *_, dims, _, _, layer in walked if len(dims) == 6]
+    assert lists == [[[128, None, 128, 8, 8, 4], 0]]
     assert found[("norm", (7168,), "bf16", "bf16")] == 1
     # The target's head input: its four residual copies reduced, then normed.
     assert [w for w in walked if w[0] == "hc_head"] == [

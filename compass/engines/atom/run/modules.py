@@ -134,7 +134,9 @@ DeepSeek-V4's modules, each priced and then gone into:
   by the model's own mixing weights before the final norm and the LM head
   (`DeepseekV4ForCausalLM.compute_logits`, a method of the LM head, not a
   module). It and the final norm run in `compute_logits` alone, on a step
-  whose LM head samples (`Module.logits`).
+  whose LM head samples (`Module.logits`). And the launch that writes the KV
+  indices its layers read, once a step, or once a half of a split one, after a
+  decode's launch of each row's offset in them.
 - `Block`: two hyper-connection mixes, one per sub-layer, each folding the
   previous sub-layer's output into the widened residual and reducing it to the
   next input; the block's two norms run inside them.
@@ -714,7 +716,11 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         for p in priced:
             ranks = reduced.get(id(module), p.ranks)
             p = dataclasses.replace(
-                p, layer=layer, draft=p.draft or draft, passes=passes, ranks=ranks
+                p,
+                layer=max(layer, p.layer),
+                draft=p.draft or draft,
+                passes=passes,
+                ranks=ranks,
             )
             p = dataclasses.replace(p, residual=p.residual + (id(module) in apart))
             if p.mailbox and (p.draft or passes):
@@ -1766,7 +1772,14 @@ def _classify(module, name, parent):
     if _is(module, V4 + "DeepseekV4Model"):
         # `compute_logits` reduces its residual copies, in no module.
         dims = (module.hc_mult, module.norm.weight.shape[0])
-        return Module(f"{name}.hc_head", "hc_head", dims, logits=True), DESCEND
+        head = Module(f"{name}.hc_head", "hc_head", dims, logits=True)
+        # A window list for each compression ratio, and the entries no indexer picks.
+        attns = [block.attn for block in module.layers]
+        ratio = max((a.compress_ratio for a in attns if not a.indexer), default=0)
+        size = 4 * len({a.compress_ratio for a in attns})
+        dims = (ratio, None, attns[0].window_size, size, size, 4)
+        lists = Module(f"{name}.index_lists", "launch", dims, launches=(1, 0, 0))
+        return head, dataclasses.replace(lists, layer=0), DESCEND
     if _is(module, V41_BLOCK):
         width = module.attn_norm.weight.shape[0]
         mix = Module(name, "mhc", (module.hc_attn_fn.shape[1] // width, width))

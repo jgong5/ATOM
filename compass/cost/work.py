@@ -340,8 +340,9 @@ class Module:
     not its tokens), `kv_write` (as `attention`),
     `window_write` (bytes a row, copied as stored, and the last rows a request
     writes at most), `launch` (as `hc_mix`, but a third the elements it moves whatever its
-    tokens, or none: its floor alone, or V4.1's index lists: compression ratio, top k,
-    window, bytes an entry on a prefill and on a decode), `copy` (as `launch`, of a slice
+    tokens, or none: its floor alone, or index lists: compression ratio, top k, window,
+    bytes an entry on a prefill and on a decode, for V4 a compressed one's too), `copy`
+    (as `launch`, of a slice
     of each token's row: one token's is contiguous, a view), `replay_launch` (as
     `launch`, on a prefill), `accept` (a verify's drafts, from the ids its head
     picked), `ratio_stats` and `ratio_draw` (vocabulary, on a verify that draws; a top-k
@@ -618,7 +619,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         return Work({}, rows * (d[0] * act + 4))
     if m.kind == "replay_launch" and (view.decode or split):
         return None  # steps ATOM replays no decoder on
-    if m.kind == "launch" and len(d) == 5:
+    if m.kind == "launch" and len(d) > 4:
         return _index_lists(m, view)
     if m.kind == "copy" and (fused or tokens == 1):
         return None
@@ -1366,19 +1367,22 @@ def _index_lists(m: Module, view: BatchView) -> Work | None:
     those entries and its windows' cached rows at the group's bytes an entry, and the
     windows' new rows at four. A decode writes one list of both at eight bytes, or two
     at four, the windows' once a step, in the launches that build the step's pointers.
+    V4's, once a step, hold no selected entry: each compressed one is written once.
     A dummy, which attends nothing, builds none."""
     if view.dp_dummy:
         return None
-    ratio, top, window, size, step = m.dims
+    ratio, top, window, size, step, *once = m.dims
+    each = once[0] if once else 4 + (size if view.prefill else step)
     rows = _windowed(m, view.requests)
     picked = _sparse_reads(view.requests, 0, ratio, top)[0]
     near = _sparse_reads(rows, window, 0)[0]
     if view.prefill:
         own = _sparse_reads(_alone(rows), window, 0)[0]
-        return Work({}, 4 * picked + size * (picked + near - own) + 4 * own)
+        lists = each * picked + size * (near - own) + 4 * own
+        return Work({}, lists // m.pcp)
     if step == 4 and m.kernels == 1:
         near = 0
-    return Work({}, 4 * picked + step * (picked + near))
+    return Work({}, each * picked + step * near)
 
 
 def _sparse_products(rows, heads, dim, q, kv, window, ratio, top=None) -> Work:
