@@ -90,7 +90,8 @@ the token ids ATOM prepared (`TOKEN_IDS`), or of the field of DeepSeek-V4's
 HCA decode workspace an `HCA_DECODE` slot names, or of the buffer
 `V4_METADATA` names for a DeepSeek-V4 slot, and on a V4 prefill's step
 `V4_SHARED` for one of an operator V4.1 runs too and `V4_PREFILL` for one
-ATOM passes another buffer there than at a decode, or beside a DeepSeek-V4
+ATOM passes another buffer there than at a decode, and on any other step
+`V4_DECODE` for one of gfx1250's prefill attention, or beside a DeepSeek-V4
 CSA layer `V4_CSA_SHARED` for one of an operator other models run too, or
 ATOM's batch-id build's repeats (`BATCH_IDS`), refused when it is not live,
 a prefill's index list whole (`V4_LISTS`), or,
@@ -508,6 +509,7 @@ _QKN = "aiter._fused_qk_norm_rope_group_quant_kernel.default"
 _QKN_BF16 = "aiter.ops.flydsl.kernels.qk_norm_rope_quant:flydsl_qk_norm_rope_quant"
 _BF16 = "atom.model_ops.v4_kernels.paged_decode:_sparse_attn_v4_paged_decode_triton"
 _BF16_GFX1250 = "aiter.ops.triton.attention.pa_decode_sparse:pa_decode_sparse"
+_BF16_DECODE = _BF16, _BF16_GFX1250
 _FILL = "atom.model_ops.v4_kernels.paged_prefill_indices:write_v4_paged_prefill_indices"
 #: The fp8 KV cache's prefill attention and gfx1250's for it, passed the same slots.
 _PREFILL = (
@@ -533,6 +535,7 @@ V4_METADATA = {
     (HCA_DECODE, "kv_indptr"): "kv_indptr_{kind}",
     (_BF16, "kv_indptr"): "kv_indptr_{kind}",
     (_BF16_GFX1250, "kv_indptr"): "kv_indptr_{kind}",
+    **{(op, "kv_indices"): "kv_indices_{kind}" for op in _BF16_DECODE},
     (_CSA, "state_slot_mapping"): "state_slot_in",
     (_CSA, "plan_gpu"): "v4_compress_plan_{ratio}",
     (_HCA, "state_slot_mapping"): "state_slot_in",
@@ -663,6 +666,8 @@ _FP8_ATTENTIONS = (
     "aiter.mla_sparse_prefill_v41.default",
     "aiter._fused_norm_rope_attn_rope_cast_fwd.default",
 )
+_ATTENTIONS = *dict.fromkeys(f for f, _ in V4_SHARED), *_FP8_ATTENTIONS
+_DEFERRED = "atom.model_ops.decode_input_ids:fill_deferred_decode_ids"
 # an FP8 prefill's window staging, as `planes.prefill_window` splits it
 # (`_staging`): the launch that stages each request's ring into it, and the
 # launches that write the step's own rows past the rings: its KV row's RoPE,
@@ -716,10 +721,11 @@ V41_NAMES = {
         (_FUSED, slot): f"{_ROWS}.{{ratio}}.{i}"
         for i, slot in enumerate(("kv_cache", "cache_scale"))
     },
-    ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_prefix"): f"{_CACHE}.0",
-    ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_extend"): f"{_CACHE}.1",
-    **{(f, "kv_indptr_prefix"): f"{_CACHE}.0" for f in _FP8_ATTENTIONS},
-    **{(f, "kv_indptr_extend"): f"{_CACHE}.1" for f in _FP8_ATTENTIONS},
+    # every model's overlapped decode, a V4.1 step's own first
+    (_DEFERRED, "cu"): ("step.cu_seqlens_q", "cu_seqlens_q"),
+    **{(f, "kv_indptr"): f"{_CACHE}.0" for f in _BF16_DECODE},
+    **{(f, "kv_indptr_prefix"): f"{_CACHE}.0" for f in _ATTENTIONS},
+    **{(f, "kv_indptr_extend"): f"{_CACHE}.1" for f in _ATTENTIONS},
     (_SCAN, "pptrs"): f"{_CACHE}.0",
     (_SCAN, "eptrs"): f"{_CACHE}.1",
     **{(f, "out_logits"): "workspace._logits" for f in _SCORERS},
@@ -904,8 +910,8 @@ _WRITTEN = {
         for f in ("candidate_block_table", "lift_candidate_selection")
     },
 }
-#: DeepSeek-V4.1's sparse attention over its BF16 pool, and over its FP8 one,
-#: unfused or fused, by slot: the item of
+#: DeepSeek-V4.1's sparse attention over its BF16 pool, aiter's or Triton's, and
+#: over its FP8 one, unfused or fused, by slot: the item of
 #: what its forward's index build returns (`PagedAttentionCache.
 #: attention_indices`, `(prefix, pptr, second, sptr)`) an activation slot
 #: takes, a list or, at a bounded replay's queries, a pointer table.
@@ -916,7 +922,7 @@ LISTS = {
     (_ATTEND, "kv_indices_extend"): 2,
     (_ATTEND, "kv_indptr_extend"): 3,
 }
-LISTS |= {(f, s): i for f in _FP8_ATTENTIONS for (_, s), i in LISTS.items()}
+LISTS |= {(f, s): i for f in _ATTENTIONS for (_, s), i in LISTS.items()}
 #: DeepSeek-V4.1's FP8 attention's KV slots, which ATOM passes its planes whole
 #: (`PagedAttentionCache.main_view`, `ring_view`): aiter widens the kernel's
 #: offsets where a plane's rows times their stride pass 4 GiB
@@ -1764,7 +1770,9 @@ class Stub:
                 block = self.specs and drafted and BLOCK.get((op["op"], path))
                 replayed = act and not block and REPLAYED.get((op["op"], path))
                 stages = act and (op["op"], path) == STAGE_LAYERS
+                turns = act and op["op"] in _BF16_DECODE and path == "kv_indices"
                 built = listed is not None or window or block or replayed or stages
+                built = built or turns
                 if spec["role"] == "metadata" or index or built:
                     token = (op["op"], path) in TOKEN_IDS
                     pool = {"input_ids": input_ids} if token else live
@@ -1823,10 +1831,13 @@ class Stub:
                         if stages:  # as `window_target` gives them its pass
                             step = passes.get(at, passes[None])[0]
                             pool = self._stage_layers(md.cache, step)
+                        if turns:  # as `packed_decode` numbers the rows it gathers
+                            rows = torch.arange(spec["shape"][0], device=device)
+                            pool = {"local_indices": rows.int()}
                         if not pool:
                             raise ValueError(f"ATOM passes {path} {what}: not live")
                         skip = 0 if path == plane else first
-                        name, view = _meta(spec, path, pool, what, skip)
+                        name, view = _meta(spec, path, pool, what, skip, op["op"])
                         if what in V4_LISTS or listed is not None:
                             view = pool[name]  # whole, as ATOM passes it
                         # leaves share a view's clone: DeepSeek-V4's decode
@@ -3440,11 +3451,13 @@ def _spread(spans, ratio, k) -> int:
     return named
 
 
-def _meta(spec, slot, live, what="metadata", skip=0) -> tuple[str, torch.Tensor]:
+def _meta(spec, slot, live, what="metadata", skip=0, op=None) -> tuple:
     """The live metadata tensor a metadata argument is a view of, and its name:
     one of its dtype with room for its span: one whose name the slot holds or
     that holds the slot's first, then one of its shape and stride, then the
-    tightest; viewed `skip` rows past its start, a band's (`_band_op`)."""
+    tightest; viewed `skip` rows past its start, a band's (`_band_op`). A slot
+    of `op` that starts several names and is none of them is refused: each may be
+    another ratio's."""
     at = skip and skip * spec["stride"][0]
     need = at + _span(spec["shape"], spec["stride"])
     fits = [
@@ -3455,6 +3468,9 @@ def _meta(spec, slot, live, what="metadata", skip=0) -> tuple[str, torch.Tensor]
     if not fits:
         raise ValueError(f"ATOM's live {what} has no room for {slot} {_text(spec)}")
     slot = slot.split(".")[0]
+    near = [name for name, _ in fits if name.startswith(f"{slot}_")]
+    if op and len(near) > 1 and slot not in dict(fits):
+        raise ValueError(f"no table names the one of {near} that {op} takes as {slot}")
     name, t = min(
         fits,
         key=lambda f: (

@@ -261,10 +261,11 @@ def test_a_bf16_cache_s_decode_reads_the_same_entries_at_its_width(kind):
         softmax_scale=0.25,
     ) | {"stated": {"window_size": 4, "compress_ratio": 8, "index_topk": None}}
 
-    # Q and the sink read; each of 4 + 1 + 4 + 37 entries' 16 bf16 values and its
+    # Q read, an output as wide written, which a leaf that returns it does not
+    # hold, and the sink read; each of 4 + 1 + 4 + 37 entries' 16 bf16 values and its
     # 4-byte index read once, two products of width 16 per head and entry.
     entries = 4 + 1 + 4 + 37
-    moved = 2 * 4 * 16 * 2 + 4 * 4 + entries * (16 * 2 + 4)
+    moved = 2 * 2 * 4 * 16 * 2 + 4 * 4 + entries * (16 * 2 + 4)
     assert work(op, rows((1, 9), (1, 300)), 1, "bf16") == Work(
         {"bf16": 4 * 4 * 16 * entries}, moved
     )
@@ -277,17 +278,17 @@ def test_a_bf16_cache_s_decode_reads_the_same_entries_at_its_width(kind):
         V4 + "paged_2src:_sparse_attn_v4_paged_2src_triton",
     ],
 )
-def test_a_bf16_cache_s_triton_prefill_prices_as_the_one_it_replaces(kind):
-    args = {
-        "q": t([3, 2, 16]),
-        "attn_sink": t([2], F32, role="weight"),
-        "out": t([3, 2, 16]),
-    }
+@pytest.mark.parametrize("out", [{"out": t([3, 2, 16])}, {}], ids=["out", "returned"])
+def test_a_bf16_cache_s_triton_prefill_prices_as_the_one_it_replaces(kind, out):
+    args = {"q": t([3, 2, 16]), "attn_sink": t([2], F32, role="weight")}
     stated = {"stated": {"window_size": 4, "compress_ratio": 4, "index_topk": 1}}
     view = rows((3, 9), decode=False)
     triton, opus = (
-        work(leaf(k, [], **args) | stated, view, 1, "bf16")
-        for k in (kind, "aiter.pa_sparse_prefill_opus.default")
+        work(leaf(k, [], **args, **o) | stated, view, 1, "bf16")
+        for k, o in (
+            (kind, out),
+            ("aiter.pa_sparse_prefill_opus.default", {"out": t([3, 2, 16])}),
+        )
     )
 
     assert triton == opus

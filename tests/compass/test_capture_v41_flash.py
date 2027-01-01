@@ -3,7 +3,8 @@
 with and without whole-expert EP4, decode and prefill at gfx1250; and decode
 at gfx950, where its indexer's FP8 scorer launches a compiled Triton kernel
 directly, and where with expert parallelism off V4.1's mono decode binds and
-builds its width as its deployment does.
+builds its width as its deployment does; and decode at both where its attention
+runs one of DeepSeek-V4's Triton operators.
 
 V4.1's attention, Engram and the step's staging run their bodies on a real
 step's batch, so their kernels are leaves; its sparse attention states its
@@ -88,6 +89,23 @@ SCRATCH = (
     "built.scratch_bytes = lambda launcher: 64\n"
 )
 
+#: Each setup whose decode attends through an operator of DeepSeek-V4's, and
+#: that operator: a bf16 cache with V4.1's own kernel switched off, and an fp4
+#: one; then the first beside a DSpark drafter.
+ENV = "import os\nos.environ.update(ATOM_MONO_ENABLE='0', {}='{}')\n"
+FORCED = ENV.format("ATOM_FORCE_ATTN_TRITON", 1)
+OFF = ENV.format("ATOM_DSV41_A8W4_ATTN", "off")
+FP4 = "--width 16 -- --kv_cache_dtype fp4 --index-cache-dtype fp8"
+PA, V4 = "aiter.ops.triton.attention", "atom.model_ops.v4_kernels"
+TRITONS = {
+    f"{PA}.pa_prefill_sparse:pa_prefill_sparse": (MONO, "gfx1250", FORCED),
+    f"{V4}.paged_2src:_sparse_attn_v4_paged_2src_triton": (MONO, "gfx950", FORCED),
+    f"{PA}.pa_decode_sparse:pa_decode_sparse": (FP4, "gfx1250", ""),
+    f"{V4}.paged_decode:_sparse_attn_v4_paged_decode_triton": (FP4, "gfx950", OFF),
+}
+DSPARK = " --method dspark --num-speculative-tokens 5 --spec-decode-acceptance-length 3"
+DRAFTED = MONO + DSPARK, "gfx1250", FORCED
+
 _CAPTURES: dict = {}
 _TRACED: dict = {}
 
@@ -134,6 +152,8 @@ TRACES = [
     ("--width 16" + ARGS + EP4, "gfx950", ""),
     *((MONO, "gfx950", p) for p in ("", BIND_FAILURE, BUILD_FAILURE, KERNELS)),
     *((MONOS, "gfx950", p) for p in (BIND_REFUSAL, SCRATCH)),
+    *TRITONS.values(),
+    DRAFTED,
 ]
 
 
@@ -186,15 +206,18 @@ def scored(layer):
     return {"compress_ratio": RATIOS[layer], "index_candidates": cap if past else None}
 
 
-@pytest.mark.parametrize("ep", [False, True], ids=["ep_off", "ep4"])
+@pytest.mark.parametrize(
+    "attend, setup",
+    [(V41_ATTENTION, (SHAPES + ARGS + ep, "gfx1250", "")) for ep in ("", EP4)]
+    + list(TRITONS.items()),
+    ids=["ep_off", "ep4", "bf16_gfx1250", "bf16_gfx950", "fp4_gfx1250", "fp4_gfx950"],
+)
 def test_each_decode_layer_attends_through_its_own_leaves_stating_its_geometry(
-    ep, tmp_path_factory
+    attend, setup, tmp_path_factory
 ):
-    graph, _ = capture(tmp_path_factory, SHAPES + ARGS + (EP4 if ep else ""))[
-        "decode B=16"
-    ]
+    graph, _ = capture(tmp_path_factory, *setup)["decode B=16"]
 
-    widths = f"tp={TP}" + (f" ep={TP}" if ep else "")
+    widths = f"tp={TP}" + (f" ep={TP}" if EP4 in setup[0] else "")
     assert graph["structure"].endswith(f" {widths} decode eager")
     names = {op["op"] for op in _ops(graph["region"])}
     # The guarded ops ran their bodies: none is a leaf of its own.
@@ -202,13 +225,23 @@ def test_each_decode_layer_attends_through_its_own_leaves_stating_its_geometry(
     layers = _decoder(graph)
     assert len(layers) == LAYERS
     for index, layer in enumerate(layers):
-        attention = [op for op in layer if op["op"] == V41_ATTENTION]
+        attention = [op for op in layer if op["op"] == attend]
         assert [op["stated"] for op in attention] == [geometry(index)]
         scorers = [op for op in layer if op["op"] in V41_SCORERS]
         if index in TEXT["index_source_layer_ids"]:
             assert [op["stated"] for op in scorers] == [scored(index)]
         else:
             assert not scorers
+
+
+def test_a_dspark_draft_s_triton_attention_states_its_window_alone(tmp_path_factory):
+    graph, _ = capture(tmp_path_factory, *DRAFTED)["decode B=16"]
+
+    attend = next(iter(TRITONS))
+    attention = [op for op in _ops(graph["region"]) if op["op"] == attend]
+    assert graph["structure"].endswith(" draft") and attention
+    for op in attention:
+        assert op["stated"] == geometry(0) | {"compress_ratio": 0, "index_topk": None}
 
 
 @pytest.mark.parametrize("ep", [False, True], ids=["ep_off", "ep4"])
