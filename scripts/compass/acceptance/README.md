@@ -410,13 +410,16 @@ The simulated runs state `http_intake` and take a burst in as sent, which a real
 about 131,000 bytes ([#7034](https://github.com/jgong5/ATOM/issues/7034)). In vLLM's image, without a card, the unequal
 streams' body of 301,478 bytes was in after the next one sent in 19 of 20 bursts, so the unequal figures below are
 likely of another order than the real one. DP2's move most with it: the order of the first sends alone moved its
-simulated TTFT p90 from 1.3 to 4.4 s, measured without that term.
+simulated TTFT p90 from 1.3 to 4.4 s, measured without that term. The laws are fitted again on the same recordings with
+each layer of a decode step's products timed on weights of its own ([#6962](https://github.com/jgong5/ATOM/issues/6962)).
+Before, the pair's unequal streams read +15.6% on TPOT p90 and -11.4% on requests/s, and the rest of this table the
+same. TP1's, above, read +3.2%, +2.6% and +3.4% in serve 1.
 
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
 | TP2 | -0.8%, +1.9% | +0.8%, +3.7% | -1.4%, +1.2% |
 | DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **+16.8%** | -2.6%, **-31.6%** | +0.6%, +9.2% |
-| prefill-decode ([#6962](https://github.com/jgong5/ATOM/issues/6962)) | +0.3%, +5.1% | +6.6%, **+15.6%** | -3.6%, **-11.4%** |
+| prefill-decode ([#6941](https://github.com/jgong5/ATOM/issues/6941), [#6961](https://github.com/jgong5/ATOM/issues/6961)) | +0.3%, +5.1% | +6.6%, **+16.3%** | -3.6%, **-11.8%** |
 
 ## `sglang_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|stamped|split]...`
 
