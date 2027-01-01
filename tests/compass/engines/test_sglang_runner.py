@@ -550,6 +550,7 @@ def test_a_model_sglang_asks_the_card_about_is_refused_by_its_unpriced_layer(
 
 
 def test_a_machine_without_a_capability_prices_a_model_that_asks_for_none(tmp_path):
+    pytest.importorskip("sglang")
     device = {k: v for k, v in MI308X["device"].items() if k != "capability"}
     (tmp_path / "no.json").write_text(json.dumps(MI308X | {"device": device}))
     qwen = os.environ["COMPASS_TEST_QWEN3_8B"]
