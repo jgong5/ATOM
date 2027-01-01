@@ -27,6 +27,7 @@ from compass.engines.atom.capture import forward
 from compass.engines.atom.drive.run import op_coverage
 from compass.pricing.op import ir
 from compass.pricing.op.capture import population_shapes
+from compass.pricing.op.exchange import exchange
 from compass.pricing.op.fit.ops import PriceList, fit, held_out
 from compass.pricing.op.op_graph import OpGraphBackend
 
@@ -36,6 +37,7 @@ from compass.pricing.op.op_graph import OpGraphBackend
 RANKS = ([[9000, 9000, False]], 1000), ([[100, 100, False]], 3000)
 HALVES = {"prefill T=4500 B=1 G=4550", "prefill T=50 B=1 G=4550"}
 WHOLE = {"prefill T=9000 B=1 G=9100", "prefill T=100 B=1 G=9100"}
+REDUCE = "aiter.all_reduce_.default"
 
 
 @pytest.fixture
@@ -265,8 +267,9 @@ def _us(leaf, real):
 def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # noqa
     """The plan's records over decode `steps` of `query` tokens a row, the rows
     each rank holds to the `pads` all pad to and cut at half of, and what
-    `OpGraphBackend` asks its price list of them: a MoE, a GEMM and an attention,
-    an argument of which changes with its rows. A rank that holds 0 is idle: its
+    `OpGraphBackend` asks its price list of them: a MoE, a GEMM, an all-reduce
+    and an attention,
+    an argument of which changes at each second row. A rank that holds 0 is idle: its
     line holds its dummy forward's row, which the group's tokens leave out. A step
     to None pads and cuts none, and its ranks past the first prefill the tokens
     they hold."""
@@ -289,7 +292,7 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
     def graph(store, config, shape, arch=None, output=True, draft=False):
         each = 1 + (drafts if shape.verifies is None else shape.verifies)
         rows = shape.gathered or dp * shape.tokens * each
-        splits = ("splits", 16 // shape.tokens)
+        splits = ("splits", 48 // (1 + shape.tokens // 2))
         attn = _leaf("aiter.attn", ("layer", ir.ContextRef(KEY)), splits, key=KEY)
         moe = _leaf(
             FUSED,
@@ -298,14 +301,17 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
             ("w1", _t([8, 8, 8], "weight")),
         )
         gemm = _leaf("aiter.gemm", ("x", _t([shape.tokens, 8], "activation")))
-        return _graph(attn, gemm, moe, layers=2)
+        sent = _t([3 * shape.tokens, 8], "activation")
+        return _graph(attn, gemm, _leaf(REDUCE, ("tensor", sent)), moe, layers=2)
 
     def measured(fn, config, todo, llc):
         got = _switching(fn, config, todo, llc)
         for r in got:
             r |= {"routing": {"seed": 0}} if r["op"] == FUSED else {}
             real = ops._shape(r["shape"]).real
-            r["cold_ns"] = 1e3 * _us(json.loads(r["leaf"]), real)
+            leaf = json.loads(r["leaf"])
+            r["cold_ns"] = 1e3 * _us(leaf, real)
+            r |= {"exchange": exchange(leaf)} if r["op"] == REDUCE else {}
         return got
 
     spec = SimpleNamespace(num_speculative_tokens=drafts, use_dspark=lambda: False)
@@ -364,7 +370,12 @@ def test_a_split_decode_is_measured_at_each_leaf_and_real_rows_a_run_asks(
     assert all(r.get("micro_batch") for r in records if " G=" in r["shape"])
     held_out(params := fit(records))
     listed = PriceList(params)
-    assert {leaf["op"] for leaf, *_ in asked} == {"aiter.attn", "aiter.gemm", FUSED}
+    assert {leaf["op"] for leaf, *_ in asked} == {
+        "aiter.attn",
+        "aiter.gemm",
+        REDUCE,
+        FUSED,
+    }
     for leaf, bound, work in asked:
         got = listed.price((leaf, bound, work))
         us = _us(leaf, bound[6])
@@ -400,8 +411,9 @@ def test_a_decode_no_split_cuts_plans_its_rung_s_real_rows_alone(
 def test_rows_between_two_rungs_are_measured_at_the_leaves_no_rung_states_alone(
     bench, tmp_path, monkeypatch  # noqa: F811
 ):
-    """`fit ops` reads the GEMM of 3 rows between its rungs' 2 and 4, and the
-    attention at no other rows: its argument is another number at each."""
+    """`fit ops` reads the GEMM of 3 rows between its rungs' 2 and 4, an
+    all-reduce over its bytes, and the attention at no other rows: its argument is the one at 2 rows, not the one at 4.
+    """
     monkeypatch.setattr(CONFIG, "enable_tbo", True)
     monkeypatch.setattr(CONFIG, "enable_tbo_decode", True)
 
