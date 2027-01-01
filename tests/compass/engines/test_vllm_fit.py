@@ -261,6 +261,27 @@ def test_decodes_of_mostly_one_row_keep_those_of_more(serve, capsys):
     assert set(host["laws"]) == {"decode"}
 
 
+def test_a_row_count_with_steps_enough_is_priced_by_its_own_vector(serve, capsys):
+    # Of 600 steps, all of two rows take 1.5 times their price.
+    off = {i: 1.5 for i in range(0, 600, 5) if i // 20 % 4 == 0}
+    law, _, printed, _ = _fit(serve(600, lone=True, off=off), capsys)
+    assert law["decode"]["2"]["fit"]["samples"] == 8
+    assert "decode rung 2" in printed
+
+    def over(law, *contexts):
+        """The price of decodes at `contexts` by `law`, over the known one."""
+        rows = tuple(RequestShape(1, c, decode=True) for c in contexts)
+        price = StepLinearBackend(StepLinearLaw(law)).price(BatchView(rows))
+        return price.seconds / _device_s([(1, c) for c in contexts])
+
+    assert over(law, 9000) == pytest.approx(1, rel=1e-3)
+    assert over(law, 4000, 9000) == pytest.approx(1.5, rel=1e-3)
+    # No step had 12 rows: the vector on every count prices it, which the slow ones move.
+    eager = {**law, "decode": {"eager": law["decode"]["eager"]}}
+    assert over(law, *[9000] * 12) == over(eager, *[9000] * 12)
+    assert over(eager, 4000, 9000) != pytest.approx(1.5, rel=1e-2)
+
+
 def test_a_slow_step_late_in_a_serve_is_fitted_and_named(serve, capsys):
     # Step 132 is the first held one with a prefill row in its span.
     law, _, _, rows = _fit(serve(324, off={132: 2}), capsys)

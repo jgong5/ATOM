@@ -246,7 +246,9 @@ It holds `operators`: the layers, one layer's matrix products' seconds at each r
 and those of all the products of a step without a prompt at each request count, launched
 back to back, each timed alone on the card. One of three vectors prices a step: `decode`
 one without a prompt, `prefill` one of prompts alone, and `prefill_ones` one where a prompt
-runs beside a request of one token. The law adds the products to that vector's fitted terms:
+runs beside a request of one token. `decode` holds `eager`, fitted on every decode, and a vector
+of the same columns for each request count that has more recorded steps than columns, under that
+count; `eager` prices the other counts. The law adds the products to that vector's fitted terms:
 
 | Column | What it counts over the step's requests |
 |---|---|
@@ -289,6 +291,21 @@ than one place in the batch, and all of one length; and prompts of unequal lengt
 step. It must also reach the simulated serve's request counts and contexts, or that serve's
 steps are extrapolated. Record two such serves, for `fit` to pick `k` by.
 
+**Each request count of decodes has its own constant and slopes**
+([#7095](https://github.com/jgong5/ATOM/issues/7095)), as each rung of ATOM's law has. One vector on them all
+takes its slopes from the steps of few requests, most of a recording, and is wrong at many. Errors at the
+median, held out, on an MI308X with Qwen3-8B:
+
+| Decodes | On one vector | On their count's own |
+|---|---|---|
+| The pair's two recordings, 16 requests, by longest context | 7.4 to 9.7% | 0.9 to 1.1% |
+| TP1, TP2 and DP2, 15 and 16 requests, cells of 100 steps or more | 2.9 to 6.2% | 0.4 to 1.2% |
+| A third recording of the pair, in no fit, 15 and 16 requests | 4.6 to 11.1% | 0.8 to 2.9% |
+
+Why a decode's seconds are no one line in its requests is not measured. So record each request count the simulated
+serve reaches, in more than six steps, and over its contexts: a count's vector knows those of its own steps alone. Every
+fourth step is held, and only held steps count.
+
 **Keep a prompt with cached text from running beside a longer prompt.** vLLM's prefill kernel
 makes the step take up to 8 times its own time, for no result
 ([#6924](https://github.com/jgong5/ATOM/issues/6924)). No term prices that: 33 such steps read
@@ -297,8 +314,9 @@ makes the step take up to 8 times its own time, for no result
 
 **No term holds vLLM's copies ahead of each Q and K norm,** a defect of vLLM
 ([#7066](https://github.com/jgong5/ATOM/issues/7066)). From two rows on a decode step runs 72 of them, 0.39 ms
-on an MI308X for Qwen3-8B. `rows` takes them and overshoots at many: on a pair's decode side, steps of 17 to
-32 rows are priced up to 18% high.
+on an MI308X for Qwen3-8B. A count's own vector holds them in its constant. `eager`'s `rows` takes them and overshoots
+at many: on a pair's decode side, the 15 steps of the counts without a vector of their own are priced 12% high at the
+median.
 
 `fit` prints, under `vif`, how far the other columns already hold each fitted column of a
 vector: 1 where they say nothing of it, 1e15 or more where they give it exactly. It

@@ -12,10 +12,11 @@ the matrix products alone, which the step law adds to a price of the batch's row
 LAWS is a new directory, given two files, each the run file's entry of its name:
 
   step_linear.json   the law `StepLinearLaw` loads, of the mixed form, fitted on
-                     the held steps' device seconds less the operators', with its
-                     `vllm_key`, its `node`, the records' `settings` and `host_state`,
-                     `host_fit`, the host law's own report, and `operators_run`, the
-                     rest of FILE
+                     the held steps' device seconds less the operators', a
+                     vector for each request count of decodes with steps enough,
+                     with its `vllm_key`, its `node`, the records' `settings` and
+                     `host_state`, `host_fit`, the host law's own report, and
+                     `operators_run`, the rest of FILE
   host.json          `key`, `node` and `laws[kind][segment]`, the coefficients
                      over `HOST_FEATURES` of `E`, `W_launch` and `W_post`, fitted
                      on the free steps; a step with a prefill row is `prefill`,
@@ -49,7 +50,7 @@ from compass.engines.vllm import laws
 from compass.pricing.step import serve_fit, step_linear_fit
 from compass.pricing.step.step_linear import BY_TOKENS
 
-FORM = {"form": step_linear_fit.MIXED_FORM, "order": BY_TOKENS}
+FORM = {"form": step_linear_fit.MIXED_FORM, "order": BY_TOKENS, "by_rows": True}
 
 
 def _kind(view: BatchView) -> str:
