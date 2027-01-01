@@ -730,7 +730,7 @@ def test_a_hi_launch_moves_what_its_rank_reads_and_writes(tp):
     dense = (1792 + 3 * inter) * hidden + heads * 1280 + heads * 1024
     dense += hidden * heads // 4 + 128 * entry  # the window holds the rows it stores
     seams, streams = 2 * 24 * 4 * hidden * 4, 2 * 4 * hidden * 2
-    layer = dense + (seams + rows * streams) / tp + 2 * 384 * hidden
+    layer = dense + (rows - 1) * entry + (seams + rows * streams) / tp + 2 * 384 * hidden
     layer += reached(384, 6, rows) * expert(inter, hidden, pad)
     scorer = 4096 * 1280 + 2 * 32 * hidden + pool
     pooled = scorer + 2 * 1024 * hidden + 2 * 128 * 512  # and what packs new entries
@@ -793,10 +793,10 @@ def test_a_decode_the_hi_path_leaves_runs_in_ordinary_mono():
     # verify's drafts in one. The hi path opens a verify and accepts its drafts in a floor
     # each.
     for walked, step, us in (
-        (served, _step(query), [821.935 + 2 * 1.4575, 64.991]),
-        (ordinary, _step(query), [830.268 + 3.030 + 1.4575, 63.273 + 2 * 1.4575]),
+        (served, _step(query), [821.968 + 2 * 1.4575, 64.991]),
+        (ordinary, _step(query), [830.300 + 3.030 + 1.4575, 63.273 + 2 * 1.4575]),
         (served, _decode(1), [402.738 + 3.030, 64.991]),
-        (served, _step(five), [747.663 + 3.030 + 1.4575, 64.991]),
+        (served, _step(five), [747.688 + 3.030 + 1.4575, 64.991]),
     ):
         cost = StepRooflineBackend(_machine(), walked).price(step)
         both = [sum(t.seconds for t in part) for part in (cost.terms, cost.draft_terms)]
@@ -824,9 +824,9 @@ def test_ordinary_mono_splits_a_long_requests_index_keys_over_the_ranks():
                 own.append(_work(m, step, rows, rows).bytes)
             assert own[0] - own[1] == (keys * 64 * 7 / 8 if keys in split else 0)
     cost = StepRooflineBackend(_machine(), walked).price(_step((6, 100000, True)))
-    # 836.467 less seven eighths of 50,000 keys of 64 bytes at each of three layers.
+    # 836.499 less seven eighths of 50,000 keys of 64 bytes at each of three layers.
     assert sum(t.seconds for t in cost.terms) * 1e6 == pytest.approx(
-        832.091 + 3.030 + 1.4575, abs=0.002
+        832.123 + 3.030 + 1.4575, abs=0.002
     )
 
 
@@ -836,7 +836,7 @@ def test_ordinary_mono_splits_a_long_requests_index_keys_over_the_ranks():
         # 16 rows split 100,000 keys, 12 alone do not: at each of three layers a rank
         # reads 67.2 MB less, 10.609 us of the bandwidth curve between 222.9 and 290.1.
         (12, 1, 16, True, 7 / 8, 1416.914 - 3 * 10.609),
-        (3, 4, 4, True, 7 / 8, 1323.803),
+        (3, 4, 4, True, 7 / 8, 1323.860),
         # 33 rows split them, but 48 are divided over the ranks instead: 6 requests' keys
         # each, so of 3063.724 us of all 33's, a rank reads 172.8 MB less at each of three
         # layers, 345.6 MB at layer 20 and 28.3 MB at each that scores 16,384 candidates.
@@ -928,9 +928,9 @@ def _verify(context: int, *queries: int):
 @pytest.mark.parametrize(
     "name,context,us",
     [
-        ("hi", 1024, 1303.325),
-        ("hi", 200000, 1305.807),
-        ("hi tp2", 100000, 4669.061),
+        ("hi", 1024, 1303.390),
+        ("hi", 200000, 1305.873),
+        ("hi tp2", 100000, 4669.125),
     ],
 )
 def test_the_hi_path_runs_a_verify_short_at_its_end_alone_whole(name, context, us):
@@ -952,10 +952,10 @@ def test_the_hi_path_runs_a_verify_short_at_its_end_alone_whole(name, context, u
         # 2881.565 with every row's index keys, of which a rank's six rows read 6 in 33.
         ((1,) * 33, 48, 1024, 2879.795),
         ((1,) * 12, 16, 200000, 1416.914 - 3 * 10.609),
-        ((4,) * 3, 4, 200000, 1323.803),
-        # 1557.192 at 15 rows, which split no keys: 16 read 22.4 MB less at each of three
+        ((4,) * 3, 4, 200000, 1323.860),
+        # 1557.262 at 15 rows, which split no keys: 16 read 22.4 MB less at each of three
         # layers, 3.58 us, and the pad row takes 0.63 us, most of it in the head.
-        ((4, 4, 4, 3), None, 200000, 1547.083),
+        ((4, 4, 4, 3), None, 200000, 1547.152),
     ],
 )
 def test_an_eager_decode_runs_its_batch_at_its_longest_query(queries, bs, context, us):
@@ -991,11 +991,11 @@ BY_REQUEST = {f"roofline.{k}" for k in SHARED}
 @pytest.mark.parametrize(
     "name,queries,bs,ran,us,off",
     [
-        # At its own five rows 4069.549 and 6368.560: a peer's verify is of six.
-        ("dp8 fp4 draft", (5,), 1, 6, 4071.328, 6372.830),
-        # At 16 of its longest 4308.543, past Mono's 48 rows.
-        ("hi off", NINE, 16, 24, 2069.641, 3896.180),
-        ("hi off", (6, 5), 2, 12, 1233.516, 2790.532),  # on a graph 11 rows' 1232.899
+        # At its own five rows 4069.575 and 6368.578: a peer's verify is of six.
+        ("dp8 fp4 draft", (5,), 1, 6, 4071.353, 6372.848),
+        # At 16 of its longest 4308.620, past Mono's 48 rows.
+        ("hi off", NINE, 16, 24, 2069.723, 3896.257),
+        ("hi off", (6, 5), 2, 12, 1233.574, 2790.575),  # on a graph 11 rows' 1232.957
     ],
 )
 def test_a_decode_runs_the_rows_its_view_states(name, queries, bs, ran, us, off, width):
