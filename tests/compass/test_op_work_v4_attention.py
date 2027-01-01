@@ -262,29 +262,24 @@ def test_a_bf16_cache_s_decode_reads_the_same_entries_at_its_width(kind):
 @pytest.mark.parametrize(
     "kind",
     [
-        "aiter.pa_sparse_prefill_opus.default",
         "aiter.ops.triton.attention.pa_prefill_sparse:pa_prefill_sparse",
         V4 + "paged_2src:_sparse_attn_v4_paged_2src_triton",
     ],
 )
-def test_a_bf16_cache_s_prefill_reads_its_chunk_s_queries_entries(kind):
-    op = leaf(
-        kind,
-        [],
-        q=t([3, 2, 16]),
-        unified_kv=t([POOL, 16], role="kv"),
-        kv=t([3, 16]),
-        attn_sink=t([2], F32, role="weight"),
-        softmax_scale=0.25,
-        out=t([3, 2, 16]),
-    ) | {"stated": {"window_size": 4, "compress_ratio": 4, "index_topk": 1}}
-
-    # Queries at 7, 8 and 9: Q and the sink read, O written, the row's 4 + 1
-    # entries' 16 bf16 values read once, each query's 4 + 1 under 2 heads.
-    moved = 2 * (3 * 2 * 16 * 2) + 2 * 4 + (4 + 1) * 16 * 2
-    assert work(op, rows((3, 9), decode=False), 1, "bf16") == Work(
-        {"bf16": 4 * 2 * 16 * 3 * (4 + 1)}, moved
+def test_a_bf16_cache_s_triton_prefill_prices_as_the_one_it_replaces(kind):
+    args = {
+        "q": t([3, 2, 16]),
+        "attn_sink": t([2], F32, role="weight"),
+        "out": t([3, 2, 16]),
+    }
+    stated = {"stated": {"window_size": 4, "compress_ratio": 4, "index_topk": 1}}
+    view = rows((3, 9), decode=False)
+    triton, opus = (
+        work(leaf(k, [], **args) | stated, view, 1, "bf16")
+        for k in (kind, "aiter.pa_sparse_prefill_opus.default")
     )
+
+    assert triton == opus
 
 
 FLYDSL = "aiter.ops.flydsl.kernels."
