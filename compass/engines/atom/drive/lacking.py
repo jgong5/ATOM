@@ -613,8 +613,8 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
     the P/D side, that ATOM's arguments `atom_args` start under its variables
     `env`, resolved
     as `config`, under this process's environment: its ``model``; its
-    ``server`` arguments (`_server_args`); ``env``, `env` and the environment
-    variables a law's key states (`keyed_env`); ``gpus``, those its arguments
+    ``server`` arguments (`_server_args`); ``env``, `env` and, as set, the
+    variables a law's key reads (`keyed_env`, `RCCL`); ``gpus``, those its arguments
     run (`runfile.gpus`); ``rungs``, a first-turn
     record of each decode rung it schedules (`step_linear_plan.records`); and
     ``untraced``, why `compass record --trace` refuses it, else None. Where
@@ -625,7 +625,7 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
     context-parallel rank, whose law is left to the designed calibration
     (`DESIGNED`)."""
     from compass.engines.atom.drive.record import refuse_trace
-    from compass.engines.atom.run.step_grid import keyed_env
+    from compass.engines.atom.run.step_grid import RCCL, keyed_env
 
     try:
         server = _server_args(atom_args)
@@ -647,14 +647,14 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
     except ValueError as refused:
         untraced = str(refused)
     bound, width = schedulable_bound(config), runfile._dp_width(atom_args)
-    # Paths, where the key has a digest; a configuration file keeps those it names.
-    paths = "NCCL_CONF_FILE", "NCCL_TOPO_FILE", "NCCL_GRAPH_FILE"
-    keyed = {k: v for k, v in keyed_env(vars(engine)).items() if k not in paths}
-    own = {k: os.environ[k] for k in (*keyed, *paths) if k in os.environ}
+    # Each of `RCCL`, since one the key leaves out can hide RCCL's file's, which the
+    # recording reads again.
+    names = "NCCL_CONF_FILE", *RCCL, *keyed_env()
+    own = {k: os.environ[k] for k in names if k in os.environ}
     return {
         "model": str(Path(engine.model).resolve()),
         "server": server,
-        "env": dict(sorted(((env or {}) | keyed | own).items())),
+        "env": dict(sorted(((env or {}) | own).items())),
         "gpus": runfile.gpus(atom_args),
         "rungs": records(_ladder(config), bound, width, False),
         "untraced": untraced,
@@ -679,8 +679,8 @@ def calibration(out, atom_args, config, store=None, env=None) -> str:
     variables `env`, into `out`, publishing into `store` when given, else into
     its own, then its expected time: the records `step_linear_plan.records`
     plans, the trace runs only where `compass record --trace` takes one; on as
-    many GPUs as ATOM's ranks use; under `env` and this process's environment
-    as a law's key states it (`keyed_env`), and each of `CLIENT_ENV` it sets,
+    many GPUs as ATOM's ranks use; under `env` and, as set, the variables a
+    law's key reads (`keyed_env`, `RCCL`), and each of `CLIENT_ENV` it sets,
     then a line naming each it does not, which `calibrate.sh` refuses to run
     without. Where `calibrate.sh` cannot take ATOM's arguments, or no law it
     fits prices `config`'s decode (`calibrate_inputs`), why."""

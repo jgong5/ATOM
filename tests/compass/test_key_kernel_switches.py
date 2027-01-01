@@ -262,27 +262,24 @@ def test_each_reader_of_an_engines_key_states_the_algorithm(monkeypatch, tmp_pat
     _main(monkeypatch, tmp_path, [run], tp=2)
     assert bundle._recorded()["NCCL_ALGO"] == "Tree"
     config = deployment(tmp_path, max_num_seqs=8, capture_sizes=[1, 2, 4, 8]).config
-    for width, env in (("1", {}), ("2", engine["env"])):
-        args = ["--model", str(tmp_path), "-tp", width]
-        assert lacking.calibrate_inputs(args, config)["env"] == env
+    args = ["--model", str(tmp_path), "-tp", "2"]
+    assert lacking.calibrate_inputs(args, config)["env"] == engine["env"]
     monkeypatch.setenv("NCCL_MAX_NCHANNELS", "4")
     assert bundle._recorded()["NCCL_MAX_NCHANNELS"] == "4"
 
 
-@pytest.mark.parametrize("file", [False, True])
-def test_the_calibrate_command_runs_under_the_same_key(monkeypatch, tmp_path, file):
-    (topology := tmp_path / "topology.xml").write_text("<system/>")
-    (conf := tmp_path / "conf").write_text(f"NCCL_TOPO_FILE={topology}\nNCCL_ALGO=Tree")
-    name, path = ("NCCL_CONF_FILE", conf) if file else ("NCCL_TOPO_FILE", topology)
-    monkeypatch.setenv(name, str(path))
-    key = keyed_env({"tensor_parallel_size": 2})
+def test_the_calibrate_command_sets_each_variable_as_it_is_set_here(
+    monkeypatch, tmp_path
+):
+    (path := tmp_path / "file").write_text("<system/>")
+    (conf := tmp_path / "conf").write_text(
+        f"NCCL_GRAPH_FILE={path}\nNCCL_ALGO=Tree\nNCCL_MAX_NCHANNELS=4"
+    )
+    env = {"NCCL_CONF_FILE": str(conf), "NCCL_TOPO_FILE": str(path), BF16: str(path)}
+    env["NCCL_MAX_NCHANNELS"] = ""  # no key states it, and it hides the file's
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
     config = deployment(tmp_path, max_num_seqs=8, capture_sizes=[1, 2, 4, 8]).config
     args = ["--model", str(tmp_path), "-tp", "2"]
-    env = lacking.calibrate_inputs(args, config)["env"]
 
-    assert env == {name: str(path)} | ({"NCCL_ALGO": "Tree"} if file else {})
-    monkeypatch.delenv(name)
-    for variable, value in env.items():
-        monkeypatch.setenv(variable, value)
-    assert keyed_env({"tensor_parallel_size": 2}) == key
-    assert len(key["NCCL_TOPO_FILE"]) == 64
+    assert lacking.calibrate_inputs(args, config)["env"] == env
