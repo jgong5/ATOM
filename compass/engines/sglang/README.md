@@ -342,8 +342,8 @@ carry SGLang's msgpack frames, whatever `SGLANG_USE_PICKLE_IPC` says.
            http_intake: {fixed_s: 0.0010, per_byte_s: 1.0e-8, idle_s: 0.0014, bytes: [1900, 28000]}}
     sglang_image: sha256:...
 
-With both laws a run of one server on one card takes no step roofline, and its scheduler's
-own time is charged. Three commands make them, in the image they are for:
+With both laws a server takes no step roofline, and its scheduler's own time is charged. Three
+commands make them, in the image they are for:
 
     python -m compass.engines.sglang.operators --gpu G --host H --image DIGEST --model MODEL \
         --out FILE SERVER_ARGS
@@ -405,10 +405,10 @@ term where `DIR` holds enough of two kinds, else prints why not:
 
 The term is the CPU time of the server's event loop. It leaves out a chat template's render, which
 SGLang runs in a pool job, the wait for that job, and every encode, which `tokenizer` prices. A
-request whose text prompt the loop encodes, that sends nothing (`/tokenize`'s, or one refused) or
-sends more than once is not fitted on, nor is a request or burst it ran beside. A body outside `bytes`
-is charged by the same line, with a warning. `/generate` requests are not stamped, and are charged as
-the others. Requests over gRPC are not stamped either, and a run refuses their server.
+request that sends nothing (`/tokenize`'s, or one refused) or sends more than once is not fitted
+on, nor is a request or burst it ran beside. A body outside `bytes` is charged by the same line,
+with a warning. `/generate` requests are not stamped, and are charged as the others. Requests over
+gRPC are not stamped either, and a run refuses their server.
 
 Nothing charges the render. It grows with the messages, more than with the tokens. One thread of a
 Xeon Platinum 8480C renders Qwen3-8B's template in these ms, each the median of 50:
@@ -429,8 +429,9 @@ refuses the run naming each field that differs. The host law's key states the sc
 each schedule needs its own recording. Without overlap a graph's step starts on an idle
 card and gives no `D`: name that recording first and one of the same server with overlap
 after it. `fit` takes `D` from both, and the host law and `http_intake` from the first's
-schedule. The host CPU is the host law's own and refuses nothing. Refused too: laws at a
-TP or DP width over 1 or on a server of a prefill-decode pair, one law without the
+schedule. The host CPU is the host law's own and refuses nothing. Each server of a prefill-decode
+pair takes the one entry of `step_linear` and of `host` whose key names its side, so a pair's run
+file lists two of each; a side with none or two is refused by name. Refused too: one law without the
 other, `step_roofline: true` beside them, laws with no `sglang_image`, and laws of two
 nodes or of none.
 

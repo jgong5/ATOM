@@ -6,8 +6,9 @@
     python -m compass.engines.sglang.record --gpu G --out D --host H --image DIGEST \\
         [--stamps] -- <server args>
 
-It starts ``sglang.launch_server`` with those arguments on the one GPU `--gpu` names
-and serves until it is stopped; `plugin.general` hooks a `Recorder` into its scheduler.
+It starts ``sglang.launch_server`` with those arguments on the GPUs `--gpu` names and
+serves until it is stopped; `plugin.general` hooks a `Recorder` into each scheduler, one
+a rank.
 `H` is the node's name, `DIGEST` the image's, and ``ROCP_TOOL_LIBRARIES`` names the
 tool ``python -m compass.tools.parity.blocked DIR`` builds. `D`, a new directory, gets
 the files `serve_record.read` joins. What was recorded is printed at the end, a line a
@@ -55,7 +56,6 @@ from compass.pricing.step import serve_record
 from compass.pricing.step.serve_record import (
     KINDS,
     _blocked_s,
-    _clocks,
     _event,
     _evicted_s,
 )
@@ -63,12 +63,9 @@ from compass.pricing.step.serve_record import (
 IDLE_EVERY_S = 0.1
 #: A launch over this many times its kind's median is a slow one.
 SLOW = 1.3
-#: The start whose one scheduler this times.
+#: The start whose schedulers this times.
 TIMED = {
-    "tp_size": 1,
-    "dp_size": 1,
     "pp_size": 1,
-    "disaggregation_mode": "null",
     "attention_backend": "aiter",
     "speculative_algorithm": None,
 }
@@ -98,8 +95,11 @@ class Recorder:
         from sglang.srt.model_executor.runner.base_cuda_graph_runner import (
             get_batch_sizes_to_capture,
         )
+        from sglang.srt.runtime_context import get_parallel
 
         told, server = json.loads(os.environ[RECORD_ENV]), scheduler.server_args
+        ranks = get_parallel()
+        self.tp, dp = ranks.tp_rank, ranks.dp_rank or 0
         resolved = resolved_view(server)
         asked = {name: getattr(resolved, name) for name in TIMED}
         if asked != TIMED:
@@ -116,7 +116,8 @@ class Recorder:
             self.graphs, _ = get_batch_sizes_to_capture(runner)
         self.kfd = node.KFD / "proc" / node.kfd_pid()
         self.blocked = serve_record._blocked()
-        hold, hold_s = serve_record._size(self.kfd, None)
+        group = ranks.tp_group.device_group if ranks.tp_size > 1 else None
+        hold, hold_s = serve_record._size(self.kfd, group)
         hold()  # until all of these are queued
         events = [_event() for _ in range(201)]
         events[-1].synchronize()
@@ -131,14 +132,15 @@ class Recorder:
             "recorder_s": statistics.median(apart) / 1e3,
             "allowed": allowed,
         }
-        for name, line in ("engine-dp0", allowed), ("worker-dp0-0", head):
+        files = (f"worker-dp{dp}-{self.tp}", head), (f"engine-dp{dp}", allowed)
+        for name, line in files[: 1 if self.tp else 2]:
             self.out.append(Path(told["out"], f"{name}.jsonl").open("w", buffering=1))
             line = {"pid": os.getpid(), **line}
             self.out[-1].write(json.dumps(line, default=str) + "\n")
         self.steps, self.since = collections.deque(), KINDS.index("free")
         self.count, self.idled = 0, float("-inf")
 
-    def ingest(self, orig, scheduler):
+    def ingest(self, orig, scheduler, *args, **kwargs):
         """A pass starts here, where the one before it ended."""
         ended = time.monotonic()
         if self.out is None:
@@ -148,7 +150,7 @@ class Recorder:
         # The step this pass launched, and the one whose result it read.
         self.step = self.taken = None
         self.now = time.monotonic()
-        return orig(scheduler)
+        return orig(scheduler, *args, **kwargs)
 
     def _add(self, kind: str, requests=(), **worker):
         """The record's next step."""
@@ -236,8 +238,11 @@ class Recorder:
         return result
 
     def _launched(self, now: float) -> None:
-        """The pass's launches are over at `now`; without any, it was idle until then."""
+        """The pass's launches are over at `now`; without any, it was idle until then,
+        which TP rank 0 alone writes."""
         if (step := self.step) is None:
+            if self.tp:
+                return
             step = self._add("idle", evicted_s=0, exposed=False)
             step.engine |= {"arrived": now, "handed": now}
             step.row |= {"elapsed_s": 0, "blocked_s": 0, "launch_end": now}
@@ -265,7 +270,7 @@ class Recorder:
                     step.row["gap_s"] = self.ended.elapsed_time(step.start) / 1e3
                 self.ended = step.end
             self.steps.popleft()
-            for file, line in zip(self.out, (step.engine, step.row)):
+            for file, line in zip(self.out, (step.row, step.engine)):
                 file.write(json.dumps(line) + "\n")
 
 
@@ -282,6 +287,12 @@ class Intake(serve_record.Intake):
 
     def __init__(self):
         self.taken = contextvars.ContextVar("compass_taken", default=None)
+        self.encoded = 0  # the ns of CPU the loop has spent on encodes
+
+    def _clocks(self) -> tuple[int, int]:
+        """The CPU clock less the encodes, which the ``tokenizer`` term prices."""
+        now, cpu = super()._clocks()
+        return now, cpu - self.encoded
 
     def hooks(self) -> dict:
         """What wraps each function of the API server's, by its path."""
@@ -291,7 +302,7 @@ class Intake(serve_record.Intake):
             OPENAI + "serving_base.OpenAIServingBase.handle_request": self.handle,
             **dict.fromkeys(sorted(REQUEST_JOBS), self.job),
             manager + "_send_one_request": self.send,
-            manager + "_tokenize_texts": self.other,
+            manager + "_tokenize_texts": self.encode,
             manager + "_handle_batch_output": self.other,
         }
 
@@ -300,7 +311,7 @@ class Intake(serve_record.Intake):
 
     async def handle(self, orig, serving, request, raw_request):
         """The request is read and parsed, and its pool job comes next."""
-        now, scope = _clocks(), getattr(raw_request, "scope", {})
+        now, scope = self._clocks(), getattr(raw_request, "scope", {})
         if "compass_intake" not in scope:  # as the gRPC bridge's stand-in for a request
             return await orig(serving, request, raw_request)
         self.body(scope, now)
@@ -309,35 +320,40 @@ class Intake(serve_record.Intake):
             return await orig(serving, request, raw_request)
         finally:
             if not taken.sent:
-                ended = _clocks()
+                ended = self._clocks()
                 self._aside(now, ended)
                 self._stamp("send", ended, ended)
                 taken.sent = True  # a stream may send yet
 
     def job(self, orig, *args, **kwargs):
-        since = _clocks()
+        since = self._clocks()
         try:
             return orig(*args, **kwargs)
         finally:
-            self._stamp("prep", since, _clocks())
+            self._stamp("prep", since, self._clocks())
 
     async def send(self, orig, *args, **kwargs):
-        since = _clocks()
+        since = self._clocks()
         await orig(*args, **kwargs)
         if (taken := self.taken.get()) is None:
             return
         if taken.sent:
-            self._aside(since, _clocks())
+            self._aside(since, self._clocks())
         else:
-            self._stamp("send", since, _clocks())
+            self._stamp("send", since, self._clocks())
         taken.sent = True
 
-    async def other(self, orig, *args, **kwargs):
-        """The loop's work on an output, or on a prompt's encode, which the
-        ``tokenizer`` term prices."""
-        since = _clocks()
+    async def encode(self, orig, *args, **kwargs):
+        _, since = self._clocks()
         out = await orig(*args, **kwargs)
-        self._aside(since, _clocks())
+        self.encoded += self._clocks()[1] - since
+        return out
+
+    async def other(self, orig, *args, **kwargs):
+        """The loop's work on an output."""
+        since = self._clocks()
+        out = await orig(*args, **kwargs)
+        self._aside(since, self._clocks())
         return out
 
     def _aside(self, since: tuple, until: tuple) -> None:

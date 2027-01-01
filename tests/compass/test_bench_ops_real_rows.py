@@ -379,7 +379,10 @@ def test_a_point_stating_its_real_rows_routes_only_them_on_its_batch(
         assert (kwargs["topk_ids"][routed] >= 0).all()
 
 
-@pytest.mark.parametrize("rung, real, ladders", [(1, 1, {(0,)}), (2, 2, {(2,)})])
+@pytest.mark.parametrize(
+    "rung, real, ladders",
+    [(1, 1, {(0,)}), (2, 2, {(2,)}), (2, 0, {(2,)})],  # the last of pad rows alone
+)
 def test_a_point_of_fewer_real_rows_than_a_row_verifies_holds_one_row(
     monkeypatch, rung, real, ladders
 ):

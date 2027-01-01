@@ -1747,9 +1747,11 @@ launches.
 | S4 | SGLang's fit; the adapter prices by both laws under either schedule, with the idle pass and the pass that only reads; `check_server` takes them; the README's statement | `compass/engines/sglang/{fit,runner,plugin}.py`, `HOOKS.md`, `README.md`, `compass/pricing/step/{serve_fit,serve_laws,step_linear}.py`, `tests/compass/engines/{test_sglang_laws,test_sglang_runner}.py` | 300 / 215 | S2, S3 |
 | S5 (#6203) | Two recording serves, eager decodes included, and three real serves on their card, both laws fitted once, the comparison and the gap split again | `scripts/compass/acceptance/{sglang_laws.sh,sglang_laws.py,mvp.sh,mvp_compare.sh,README.md}` | 480 / 0 | S4, #5988, K5, #6492 |
 
-S3's check has V1's bounds. A batch that cannot be held is refused, not priced on trust. S5
-does V5's work at TP1; the other layouts keep the roofline until
-[#6180](https://github.com/jgong5/ATOM/issues/6180) gives each its own serve.
+S3's check has V1's bounds. A batch that cannot be held is refused, not priced on trust.
+S5 does V5's work at TP1. [#6180](https://github.com/jgong5/ATOM/issues/6180) does it at TP2, at
+DP2 x TP1 and for each side of a TP1 prefill-decode pair, each on its own recordings. Only TP2
+meets the bar: the pair misses it at 32 streams (#7025), DP2 at 8 and on unequal ones (#7034).
+`scripts/compass/acceptance/README.md` states each one's errors.
 
 **S5's bar.** TTFT p90, TPOT p90 and throughput of the simulated run, each within 10% of a
 real serve's on the recording card ([Ruling](https://github.com/jgong5/ATOM/issues/5102#issuecomment-7880565917), D45),

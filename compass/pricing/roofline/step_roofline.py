@@ -123,7 +123,8 @@ this rank's tokens as two micro-batches, cut as `micro_batches` cuts them,
 a cut request's second part attending the first as history. Each layer's
 modules are priced per micro-batch and laid on one compute and one comm
 stream in ATOM's order (`overlap`); the finish time is the `roofline.tbo`
-term. Modules outside the layers run once over the whole step.
+term. The embedding and a final norm the forward runs are in each half too; what runs on
+both joined, as the LM head and a norm of `compute_logits`, is priced once on the whole step.
 
 Terms. One per module kind, `roofline.<kind>`, and on a decode ATOM's Mono serves one per
 kind of its kernels (`_kernels`): Kimi-K3's `roofline.mono_k1` and `roofline.mono_k2`,
@@ -464,6 +465,15 @@ class StepRooflineBackend(CostBackend):
         self.full = {step for m in target if m.full for step in m.steps}
         self.exact = any(m.exact for m in target)
         self.served: dict[tuple, tuple[Counter, str]] = {}
+        # Each half of a split step also runs the embedding, and a forward's final norm after
+        # its last exchange.
+        ends = {"embedding": 0, "norm": 1 + max((m.layer for m in target), default=-1)}
+        target = [
+            m
+            if m.layer >= 0 or m.logits
+            else dataclasses.replace(m, layer=ends.get(m.kind, -1))
+            for m in target
+        ]
         self.outside = Counter(
             dataclasses.replace(m, name="") for m in target if m.layer < 0
         )

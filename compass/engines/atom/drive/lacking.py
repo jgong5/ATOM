@@ -614,8 +614,8 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
     `env`, resolved
     as `config`, under this process's environment: its ``model``; its
     ``server`` arguments (`_server_args`); ``env``, `env` and, as set, the
-    variables a law's key reads (`keyed_env`, `RCCL`); ``gpus``, those its arguments
-    run (`runfile.gpus`); ``rungs``, a first-turn
+    variables a law's key reads (`keyed_env`, `RCCL`, `COLLECTIVES`); ``gpus``, those
+    its arguments run (`runfile.gpus`); ``rungs``, a first-turn
     record of each decode rung it schedules (`step_linear_plan.records`); and
     ``untraced``, why `compass record --trace` refuses it, else None. Where
     `calibrate.sh` cannot take its arguments, or no law it fits prices the
@@ -625,7 +625,7 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
     context-parallel rank, whose law is left to the designed calibration
     (`DESIGNED`)."""
     from compass.engines.atom.drive.record import refuse_trace
-    from compass.engines.atom.run.step_grid import RCCL, keyed_env
+    from compass.engines.atom.run.step_grid import COLLECTIVES, RCCL, keyed_env
 
     try:
         server = _server_args(atom_args)
@@ -648,9 +648,11 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
         untraced = str(refused)
     bound, width = schedulable_bound(config), runfile._dp_width(atom_args)
     # Each of `RCCL`, since one the key leaves out can hide RCCL's file's, which the
-    # recording reads again.
+    # recording reads again; `keyed_env` of no width states none of `COLLECTIVES`.
     names = "NCCL_CONF_FILE", *RCCL, *keyed_env()
-    own = {k: os.environ[k] for k in names if k in os.environ}
+    own = {
+        k: v for k, v in os.environ.items() if k in names or k.startswith(COLLECTIVES)
+    }
     return {
         "model": str(Path(engine.model).resolve()),
         "server": server,
@@ -680,9 +682,9 @@ def calibration(out, atom_args, config, store=None, env=None) -> str:
     its own, then its expected time: the records `step_linear_plan.records`
     plans, the trace runs only where `compass record --trace` takes one; on as
     many GPUs as ATOM's ranks use; under `env` and, as set, the variables a
-    law's key reads (`keyed_env`, `RCCL`), and each of `CLIENT_ENV` it sets,
-    then a line naming each it does not, which `calibrate.sh` refuses to run
-    without. Where `calibrate.sh` cannot take ATOM's arguments, or no law it
+    law's key reads (`keyed_env`, `RCCL`, `COLLECTIVES`), and each of `CLIENT_ENV`
+    it sets, then a line naming each it does not, which `calibrate.sh` refuses to
+    run without. Where `calibrate.sh` cannot take ATOM's arguments, or no law it
     fits prices `config`'s decode (`calibrate_inputs`), why."""
     held = calibrate_inputs(atom_args, config, env)
     if "refused" in held:

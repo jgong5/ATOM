@@ -119,14 +119,14 @@ def v4(tp: int, pcp: int, merged: bool = False) -> list[Module]:
 def attended(rows) -> Work:
     """The sparse attention of `v4` over `rows`, whole: each query's window and
     top 2 compressed entries, each scored entry an index product; each
-    request's window and top 2 read once at a byte, its index keys once; Q
+    request's windows and top 2 read once at a byte, its index keys once; Q
     read at a byte and O written in bf16."""
     keys = scored = read = index = 0
     for q, kv, _ in rows:
         for p in range(kv - q + 1, kv + 1):
             keys += min(p, 4) + min(p // 3, 2)
             scored += p // 3
-        read, index = read + min(kv, 4) + min(kv // 3, 2), index + kv // 3
+        read, index = read + min(kv, q + 3) + min(kv // 3, 2), index + kv // 3
     tokens = sum(q for q, _, _ in rows)
     flops = 4 * 2 * 8 * keys + 2 * 3 * 4 * scored
     return Work({"fp8": flops}, read * 8 + index * 4 + tokens * 2 * 8 * (1 + 2))

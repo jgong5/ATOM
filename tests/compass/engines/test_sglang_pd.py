@@ -861,6 +861,45 @@ def _serve(sgl, run, server):
         setattr(context, name, value)
 
 
+def _laws(*modes):
+    """The two entries of a run file, one of each fitted under each of `modes`."""
+    of = [(m, {"disaggregation_mode": m}) for m in modes]
+    return {
+        "step_linear": [{"sglang_key": key, "of": f"step {m}"} for m, key in of],
+        "host": [{"key": key, "of": f"host {m}"} for m, key in of],
+    }
+
+
+@pytest.mark.parametrize("modes", [["prefill", "decode"], ["decode", "prefill"]])
+def test_each_server_takes_the_laws_fitted_under_its_mode(sgl, modes):
+    for mode in modes:
+        sgl.disagg.disaggregation_mode = mode
+        run = sgl.run | _laws(*modes)
+        plugin.pick_laws(run)
+        assert run["step_linear"]["of"] == f"step {mode}"
+        assert run["host"]["of"] == f"host {mode}"
+        plugin.pick_laws(run)  # picked already
+        assert run["host"]["of"] == f"host {mode}"
+
+
+@pytest.mark.parametrize(
+    "mode, modes",
+    [
+        ("prefill", ["decode"]),
+        ("decode", ["prefill"]),
+        ("decode", ["prefill", "null"]),
+        ("prefill", ["prefill", "prefill"]),
+        ("prefill", []),
+    ],
+)
+def test_a_server_with_no_laws_of_its_own_is_refused_by_side(sgl, mode, modes):
+    sgl.disagg.disaggregation_mode = mode
+    for law, listed in _laws(*modes).items():
+        side = plugin.SIDES[mode]
+        with pytest.raises(ValueError, match=f"^{law}: side {side} .* under \\["):
+            plugin.pick_laws(sgl.run | {law: listed})
+
+
 LOADS = DP2 | {"load_balance_method": "total_requests"}
 
 
@@ -1039,7 +1078,7 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
         ({}, {"skip_server_warmup": False}, "with --skip-server-warmup"),
         ({"on_refusal": "mark"}, {}, "on_refusal abort"),
         ({"on_refusal": None}, {}, "on_refusal abort"),
-        ({"step_linear": {}}, {}, "prices them by the step roofline"),
+        ({"step_linear": {}}, {}, "one of step_linear and host.laws without the"),
         ({"memory_readings": None}, {}, "the run file carries no readings"),
         ({}, {"tp_size": 2}, r"item 0 carries differ in tp\."),
         (_taken_at(model="sha256:0"), {}, r"item 0 carries differ in model\."),

@@ -519,6 +519,45 @@ def test_a_deepseeks_rotary_embedding_is_the_gpus_with_and_without_a_scaling(
     assert scaled == plain if machine == "mi308x-node1" else scaled > plain
 
 
+@pytest.mark.parametrize(
+    "config, layer",
+    [
+        (
+            {"index_topk": 2048, "index_n_heads": 64, "index_head_dim": 128}
+            | {"architectures": ["DeepseekV32ForCausalLM"]},
+            "LayerNorm at model.layers.0.self_attn.indexer.k_norm",
+        ),
+        (
+            {"model_type": "bailing_hybrid", "layer_group_size": 3, "head_dim": 128}
+            | {
+                "architectures": ["BailingMoeV2_5ForCausalLM"],
+                "num_key_value_heads": 4,
+            },
+            "BailingGroupRMSNormGate at model.layers.0.attention.g_norm",
+        ),
+    ],
+)
+def test_a_model_sglang_asks_the_card_about_is_refused_by_its_unpriced_layer(
+    tmp_path, capfd, config, layer
+):
+    v3 = json.loads((Path(__file__).parents[1] / "deepseek_v3_config.json").read_text())
+    config = v3 | {"num_hidden_layers": 3} | config
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    # On an MI308X SGLang itself fails at this Bailing's rotary embedding.
+    with pytest.raises(subprocess.CalledProcessError):
+        _under_a_run(tmp_path, STEP, tmp_path, machine="mi455-b0")
+    assert layer in capfd.readouterr().err
+
+
+def test_a_machine_without_a_capability_prices_a_model_that_asks_for_none(tmp_path):
+    pytest.importorskip("sglang")
+    device = {k: v for k, v in MI308X["device"].items() if k != "capability"}
+    (tmp_path / "no.json").write_text(json.dumps(MI308X | {"device": device}))
+    qwen = os.environ["COMPASS_TEST_QWEN3_8B"]
+    out = _under_a_run(tmp_path, STEP, qwen, machine=tmp_path / "no")
+    assert any(x.startswith("step ") for x in out)
+
+
 def test_the_mi455_b0_readings_are_at_that_machines_platform_alone():
     held = json.loads(TP1.with_name("tp1_mi455-b0.json").read_text())
     capacity = {}
@@ -889,10 +928,11 @@ def _initialize(
     qk=None,
     machine=MACHINE,
     side="null",
+    laws=(),
 ):
     """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
     on a model whose one layer is a `layer`, served on the attention `backends`
-    on the P/D `side`."""
+    on the P/D `side` under a run file that holds `laws`."""
     flags = NS(
         deterministic=NS(enable_deterministic_inference=deterministic),
         kernel=NS(
@@ -908,7 +948,7 @@ def _initialize(
     monkeypatch.setattr(runner, "get_exec", lambda: flags)
     monkeypatch.setattr(runner, "attention_backends", lambda: backends)
     monkeypatch.setattr(runner, "get_disagg", lambda: NS(disaggregation_mode=side))
-    spec = {"step_roofline": True, "machine": machine} if run else None
+    spec = {"step_roofline": True, "machine": machine} | dict(laws) if run else None
     monkeypatch.setattr(runfile, "spec", lambda: spec)
     monkeypatch.setattr(clock, "installed", lambda: object() if rt else None)
     monkeypatch.setattr(runner, "get_parallel", lambda: NS(tp_rank=tp_rank))
@@ -956,6 +996,19 @@ def test_the_runner_prices_the_attention_backends_the_server_runs(runner, monkey
     for on, backends in ((False, ("triton", "triton")), (True, ("unified", "triton"))):
         _initialize(runner, monkeypatch, layer=MLA, mla=True, deterministic=on)
         assert [m.backends for m in built.call_args.args[1].modules] == [backends]
+
+
+def test_the_runner_charges_the_host_law_of_its_side(runner, monkeypatch):
+    monkeypatch.setattr(runner, "build_backend", mock.Mock())
+    for side, mode in (("P", "prefill"), ("D", "decode")):
+        monkeypatch.setattr(plugin, "_side", lambda run, side=side: side)
+        keys = [{"disaggregation_mode": m} for m in ("prefill", "decode")]
+        laws = {
+            "step_linear": [{"sglang_key": key} for key in keys],
+            "host": [{"key": k, "laws": k["disaggregation_mode"]} for k in keys],
+        }
+        r = _initialize(runner, monkeypatch, layer=MLA, mla=True, side=mode, laws=laws)
+        assert r.host == mode
 
 
 def test_the_runner_reads_enable_lean_attention(runner, monkeypatch):

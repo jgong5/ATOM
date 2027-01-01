@@ -6,14 +6,16 @@
 loops ADDRESS MODEL SEED OUT ENGINE [pd]: sends the server of ENGINE, or with pd its pair
     behind atomesh, at ADDRESS the loads of `_asked`, on a simulated run's clock where
     ATOM_COMPASS_RUN names one
-drive ADDRESS MODEL SEED LOG: sends the server at ADDRESS the recording's load
+drive ADDRESS MODEL SEED LOG LAYOUT [RANK]: sends the server at ADDRESS, of LAYOUT, or its
+    DP rank RANK alone, the recording's load
 ones LAWS RECORD...: the step law's errors on the prompt steps of the RECORDs whose
     requests all have one new token, apart from the others'
 tokenizer MODEL LAWS HOST: states in the host law of LAWS, fitted on HOST, what MODEL's
     tokenizer takes here, timed alone as SGLang calls it
 state REAL CARD: the card's and the host's state while the real serve ran its loads
 split SIM STAMPED LAWS: what part of each metric's gap between a simulated run and the
-    stamped serve is of the step law, of the host law and of neither
+    stamped serve, a pair's by the laws of each side, is of the step law, of the host law
+    and of neither
 """
 
 import heapq
@@ -36,6 +38,7 @@ from itertools import accumulate
 from operator import itemgetter
 from pathlib import Path
 from statistics import median, quantiles
+from types import SimpleNamespace
 
 #: `loops`' requests a stream, at each number of streams, and a prompt's tokens.
 LOOPS, PROMPT = {1: 12, 8: 8, 32: 4}, 1000
@@ -82,8 +85,9 @@ def worded(model: str) -> Callable[[list[int]], str]:
     return lambda prompt: "".join(words[n % len(words)] for n in prompt)
 
 
-def _body(model: str, prompt: list[int] | str, tokens: int) -> bytes:
+def _body(model: str, prompt: list[int] | str, tokens: int, **on) -> bytes:
     asked = {"model": model, "prompt": prompt, "max_tokens": tokens, "stream": True}
+    asked |= on
     # As the model's generation_config.json says, which a chat request takes.
     asked |= {"temperature": 0.6, "top_k": 20, "top_p": 0.95, "ignore_eos": True}
     return json.dumps(asked).encode()
@@ -176,7 +180,10 @@ def loops(address: str, model: str, seed: str, out: str, engine: str, pd="") -> 
         body, headers = _body(model, text(prompt), tokens), {}
         told = {"inputs": len(prompt), "outputs": tokens, "from": now()}
         if run:
-            headers["tracestate"] = tracestate_with(None, *clock.stamp_send(asked.name))
+            # Each comes on a connection of its own, so a simulated server takes a burst
+            # in as sent. A real one may have a body past its first receive window in later.
+            stamp = clock.stamp_send(asked.name)
+            headers["tracestate"] = tracestate_with(None, *stamp, new_conn=True)
         connection = _post(address, "/v1/completions", body, headers)
         threading.Thread(target=read, args=(stream, connection), daemon=True).start()
         return told | {"connection": connection}
@@ -249,8 +256,9 @@ def loops(address: str, model: str, seed: str, out: str, engine: str, pd="") -> 
             # The next batch's first tokens come a prompt step later, over 0.1 s.
             batch = sum(at < min(firsts) + 0.02 for at in firsts)
             print(f"{width} streams: the first prompt batch held {batch}")
+            # A pair answers its first two tokens at once: two asked are no decode here.
             past = [
-                f"{sum(u > n for u in uneven) / len(uneven):.0%} past {n}"
+                f"{sum(u > n for u in uneven) / max(len(uneven), 1):.0%} past {n}"
                 for n in (2, 4)
             ]
             print(
@@ -344,22 +352,25 @@ def _calls(rng: random.Random) -> tuple[list[list[int]], list[tuple]]:
     return cuts, calls
 
 
-def drive(address: str, model: str, seed: str, log: str) -> None:
+def drive(address: str, model: str, seed: str, log: str, layout: str, rank="") -> None:
     rng, began = random.Random(int(seed)), time.time()
+    text = worded(model) if layout == "pd" else list
+    on = {"routed_dp_rank": int(rank)} if rank else {}
 
     def draw(tokens: int) -> list[int]:
         return [rng.randrange(1000, 100000) for _ in range(tokens)]
 
     def send(prompts: list, tokens: int) -> None:
         asked = {"max_new_tokens": tokens, "temperature": 0, "ignore_eos": True}
-        body = json.dumps({"input_ids": prompts, "sampling_params": asked}).encode()
-        answers = json.load(_post(address, "/generate", body).getresponse())
+        body = {"input_ids": prompts, "sampling_params": asked} | on
+        answered = _post(address, "/generate", json.dumps(body).encode()).getresponse()
+        answers = json.load(answered)
         got = [answer["meta_info"]["completion_tokens"] for answer in answers]
         if got != [tokens] * len(prompts):
             raise ValueError(f"an answer is not of {tokens} tokens")
 
     def ask(sizes: list[int]) -> None:
-        complete(address, [_body(model, draw(size), 2) for size in sizes])
+        complete(address, [_body(model, text(draw(size)), 2, **on) for size in sizes])
 
     cuts, calls = _calls(rng)
     # A request's own node, and its slot's that end within its cached tokens.
@@ -464,7 +475,7 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     path, entry = host_law(laws, at)
     text, tok = texts(model), get_tokenizer(model)
     calls = defaultdict(lambda: defaultdict(list))
-    beside = path.parent.with_name("tokenizer_host.jsonl")
+    beside = path.with_name("tokenizer_host.jsonl")
     serve_record.watch_host(beside, threading.get_native_id())
 
     def timed(call, given):
@@ -537,17 +548,18 @@ def state(real: str, card: str) -> None:
         print(f"KFD stopped its queues {ms} ms, {at - began:.1f} s into the loads")
 
 
-def _steps(record: Path) -> list[dict]:
-    """The launched steps of the serve `record` in order, each with what its lines alone
+def _steps(record: Path, dp: int, ran: list[dict]) -> list[dict]:
+    """The launched steps of the DP rank `dp` in order, of `ran`, those of the serve
+    `record`, each with what its lines alone
     hold: when it `launched`, how long that waited and when its result was `handed`; and
     when it `started` and its `end` on the device, by its own events, what it `took` there,
     as `_replay` takes it, and the end `before` it."""
     from compass.pricing.step import serve_record
 
-    ran = serve_record.read(record)["steps"]
+    ran = [step for step in ran if step["dp"] == dp]
     engine, worker = (
         [line for line in serve_record._lines(record / name) if "step" in line]
-        for name in ("engine-dp0.jsonl", "worker-dp0-0.jsonl")
+        for name in (f"engine-dp{dp}.jsonl", f"worker-dp{dp}-0.jsonl")
     )
     out, end = [], float("-inf")
     for step, passed, launch in zip(ran, engine, worker):
@@ -647,46 +659,90 @@ def _priced(steps: list[dict], laws: str) -> int:
     return refused
 
 
+def _moved(server: SimpleNamespace, name: str, since: float, until: float) -> float:
+    """How much longer `server` takes from `since` to `until` in its replay `name`, by the
+    last result it handed over before each."""
+    ends = (bisect_right(server.real, at) - 1 for at in (since, until))
+    late = [server.moved[name][i] - server.real[i] if i >= 0 else 0.0 for i in ends]
+    return late[1] - late[0]
+
+
 def split(sim: str, stamped: str, laws: str) -> None:
     from compass.pricing.step import serve_record
 
-    record = Path(stamped)
-    steps = _steps(record)
-    refused = _priced(steps, laws)
-    print(f"{len(steps)} steps; the {refused} the step law refuses keep their seconds")
-    replays = {
+    pair = [s for s in ("prefill", "decode") if (Path(stamped) / s).is_dir()]
+    servers, replays = [], {
         "itself": ("took", "real"),
         "step law": ("D", "real"),
         "host law": ("D", "law waiting"),
         "no wait": ("D", "law"),
     }
-    real = [step["handed"] for step in steps]
-    moved = {
-        name: _replay(steps, *map(itemgetter, taken)) for name, taken in replays.items()
-    }
+    for side in pair or [""]:
+        record = Path(stamped) / side
+        ran = serve_record.read(record)["steps"]
+        said = (record / "server.log").read_text()
+        pool = int(re.search(r"max_total_num_tokens=(\d+)", said)[1])
+        ranks = {step["dp"] for step in ran}
+        for dp in sorted(ranks):
+            steps = _steps(record, dp, ran)
+            told = f"{side} " * bool(side) + f"DP rank {dp} " * (len(ranks) > 1)
+            refused = _priced(steps, str(Path(laws) / side))
+            print(
+                f"{told}{len(steps)} steps; the {refused} the step law refuses keep their seconds"
+            )
+            moved = {
+                name: _replay(steps, *map(itemgetter, taken))
+                for name, taken in replays.items()
+            }
+            real = [step["handed"] for step in steps]
+            servers.append(
+                SimpleNamespace(
+                    told=told, steps=steps, pool=pool, moved=moved, real=real
+                )
+            )
+    prompts = servers[:1] if pair else servers  # those that run prompts
     rows = serve_record._lines(record / "host.jsonl")
     clock = median(row["time"] - row["at"] for row in rows)
 
-    def warped(ran: dict, handed: list[float]) -> dict:
-        """The turns `ran` with each time moved as the last result before it is."""
+    def took(key: tuple, turn: dict) -> tuple:
+        """The server that ran the turn's prompt, and when it handed over its result."""
+        first = turn["from"] + turn["ttft"] - clock
+        ends = (
+            (step["handed"], i)
+            for i, server in enumerate(prompts)
+            for step in server.steps
+            if step["arrived"] <= first
+            and any(
+                r.context_tokens == key[-2] and not r.decode for r in step["requests"]
+            )
+        )
+        end, i = max(ends)
+        return servers[i], min(end, first)
 
-        def to(at: float) -> float:
-            last = bisect_right(real, at - clock) - 1
-            return at + (handed[last] - real[last] if last >= 0 else 0)
-
-        out = {}
+    def warped(ran: dict, on: dict, name: str, alone: bool) -> dict:
+        """The turns `ran`, each phase as much longer as the servers it is `on` take in
+        their replays `name`. A stream, one where they ran `alone`, sends its next as long
+        after an answer as it did."""
+        out, last = {}, {}
         for key, t in ran.items():
-            times = accumulate((t["from"], t["ttft"], t["decode"]))
-            began, first, ended = map(to, times)
-            out[key] = {"from": began, "ttft": first - began, "decode": ended - first}
+            server, handed = on[key]
+            times = accumulate((t["from"] - clock, t["ttft"], t["decode"]))
+            began, first, ended = times
+            ttft = t["ttft"] + _moved(server, name, began, handed)
+            answers = servers[-1] if pair else server
+            ttft += _moved(answers, name, handed, first)
+            decode = t["decode"] + _moved(answers, name, first, ended)
+            was, now = last.get(alone or key[0], (began, began))
+            began += now - was
+            last[alone or key[0]] = ended, began + ttft + decode
+            out[key] = {"from": began, "ttft": ttft, "decode": decode}
         return out
 
-    said = (record / "server.log").read_text()
-    pool = int(re.search(r"max_total_num_tokens=(\d+)", said)[1])
     ours, theirs = (_loads(Path(run)) for run in (sim, stamped))
     for name, ran in theirs.items():
-        asked = ours[name]
-        m = {k: metrics(warped(ran, handed)) for k, handed in moved.items()}
+        asked, alone = ours[name], name == "conversation"
+        on = {key: took(key, turn) for key, turn in ran.items()}
+        m = {k: metrics(warped(ran, on, k, alone)) for k in replays}
         m |= {"real": metrics(ran), "sim": metrics(asked)}
 
         def less(a: str, b: str, m: dict = m) -> list[float]:
@@ -708,20 +764,27 @@ def split(sim: str, stamped: str, laws: str) -> None:
             print(f"{row:<40}", *(f"{value:>16.4g}" for value in values))
         first = min(t["from"] for t in ran.values()) - clock
         last = max(t["from"] + t["ttft"] + t["decode"] for t in ran.values()) - clock
-        mine = [s for s in steps if first <= s["launched"] <= last]
-        for what, told in (
-            ("late", "results late behind a launch's wait"),
-            ("lost", "steps ended late by their own launch's wait"),
-        ):
-            ms = [1e3 * s[what] for s in mine if s[what] > 1e-3]
-            print(
-                f"{told}: {len(ms)} of {len(mine)}, {sum(ms):.0f} ms, most {max(ms, default=0):.1f}"
+        for server in servers:
+            mine = [s for s in server.steps if first <= s["launched"] <= last]
+            for what, told in (
+                ("late", "results late behind a launch's wait"),
+                ("lost", "steps ended late by their own launch's wait"),
+            ):
+                ms = [1e3 * s[what] for s in mine if s[what] > 1e-3]
+                print(
+                    f"{server.told}{told}: {len(ms)} of {len(mine)}, {sum(ms):.0f} ms, "
+                    f"most {max(ms, default=0):.1f}"
+                )
+            slots, pool = (
+                sum(r.query_tokens for s in mine for r in s["requests"]),
+                server.pool,
             )
-        slots = sum(r.query_tokens for s in mine for r in s["requests"])
-        print(f"cache slots taken: {slots}, {slots / pool:.2f} of the pool's {pool}")
-        if name == "conversation":
-            depths = _path(ran, mine, clock)
-            print(f"prefix tree nodes: {depths}")
+            print(
+                f"{server.told}cache slots taken: {slots}, {slots / pool:.2f} of the pool's {pool}"
+            )
+            here = {key: turn for key, turn in ran.items() if on[key][0] is server}
+            if alone and here:
+                print(f"{server.told}prefix tree nodes: {_path(here, mine, clock)}")
 
 
 def _path(ran: dict, steps: list[dict], clock: float) -> str:

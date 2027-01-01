@@ -241,9 +241,10 @@ group split as its two micro-batches, as `trace ops --population` traces it
 (`population_steps`), capturing each `op_graph` S lacks on the run's first GPU
 as it reads, a prefill as one forward (`_capture`), or, before any point,
 refusing one only that call traces:
-every leaf at every rung of ATOM's decode ladder, at the drafts the steps'
-decode rows verify, none for a P/D producer's (`capture.Shape.verifies`), a
-producer's width captured at none too, and under a speculative
+every leaf at every rung of ATOM's decode ladder, and at half of one where a
+step split there, at the drafts the steps' decode rows verify,
+none for a P/D producer's (`capture.Shape.verifies`), a producer's width
+captured at none too, and under a speculative
 drafter each leaf of its own decode shape past a step's (`parts`) that the
 graphs at its width, its B, do not hold, at its rows padded to that width,
 and under DP each leaf of a decode's drafter's graphs a run asks at its
@@ -251,11 +252,11 @@ later passes' G at that G and the rows it ran there (`_drafter_at`), in
 place of its own shape's point, and each leaf of a decode step's shape
 stating G that the graphs at its width do not hold, those that hold G
 (`fit.ops.holds_g`) among them, at that shape,
-at the steps' lowest and highest row context (`_rows`); then each rung's
-routed leaf whose ids are every row its MoE runs, a drafter's aside, at each
-count of real rows its steps' MoE ran (`_real`) and at one row's tokens; then
-each leaf of a
-kind those show depends on context (`_dependent`) over a ladder (`_ladder`)
+at the steps' lowest and highest row context (`_rows`); then each rung's and
+decode micro-batch's routed leaf whose ids are every row its MoE runs, a
+drafter's aside, at each count of real rows its MoE ran (`_real`) and at one
+row's tokens; then each leaf of a kind those show depends on context
+(`_dependent`) over a ladder (`_ladder`)
 of the steps' row contexts, and, when some step's rows are ragged, at a
 shape of more than one row on ragged rows too (`_means`): the first at the
 context, the rest sharing a mean, each `GRID`th of it from the least the rows
@@ -498,7 +499,11 @@ _QKN = "aiter._fused_qk_norm_rope_group_quant_kernel.default"
 _QKN_BF16 = "aiter.ops.flydsl.kernels.qk_norm_rope_quant:flydsl_qk_norm_rope_quant"
 _BF16 = "atom.model_ops.v4_kernels.paged_decode:_sparse_attn_v4_paged_decode_triton"
 _FILL = "atom.model_ops.v4_kernels.paged_prefill_indices:write_v4_paged_prefill_indices"
-_PREFILL = "aiter.pa_sparse_prefill_fp8_opus.default"
+#: The fp8 KV cache's prefill attention and gfx1250's for it, passed the same slots.
+_PREFILL = (
+    "aiter.pa_sparse_prefill_fp8_opus.default",
+    "aiter.mla_sparse_prefill_fp8_asm.default",
+)
 _DESTS = {0: "dense", 4: "csa", 128: "hca"}
 V4_METADATA = {
     **{(nm, "kv_indptr"): "kv_indptr_{kind}" for nm in (_NM, _NM_ROUTED)},
@@ -533,10 +538,10 @@ V4_METADATA = {
         for kind in ("extend", "prefix_swa", "prefix_csa", "prefix_hca")
         for part in ("indptr", "indices")
     },
-    (_PREFILL, "kv_indptr_prefix"): "kv_indptr_prefix_{kind}",
-    (_PREFILL, "kv_indices_prefix"): "kv_indices_prefix_{kind}",
-    (_PREFILL, "kv_indptr_extend"): "kv_indptr_extend",
-    (_PREFILL, "kv_indices_extend"): "kv_indices_extend",
+    **{(op, "kv_indptr_prefix"): "kv_indptr_prefix_{kind}" for op in _PREFILL},
+    **{(op, "kv_indices_prefix"): "kv_indices_prefix_{kind}" for op in _PREFILL},
+    **{(op, "kv_indptr_extend"): "kv_indptr_extend" for op in _PREFILL},
+    **{(op, "kv_indices_extend"): "kv_indices_extend" for op in _PREFILL},
 }
 V4_KINDS = {0: "swa", 4: "csa", 128: "hca"}
 #: DeepSeek-V4's arguments, keyed as `V4_METADATA`'s, of an operator
@@ -546,7 +551,7 @@ V4_KINDS = {0: "swa", 4: "csa", 128: "hca"}
 V4_SHARED = {
     ("aiter.pa_sparse_prefill_opus.default", slot): name
     for (op, slot), name in V4_METADATA.items()
-    if op == _PREFILL
+    if op in _PREFILL
 }
 #: DeepSeek-V4's arguments, keyed as `V4_METADATA`'s, that ATOM passes from
 #: other buffers on a prefill's step than on a decode's: its CSA top-k
@@ -2017,7 +2022,7 @@ class Stub:
             self.requests = -(-shape.real // (drafts + 1)), dp * shape.seqs
             if dp == 1:  # one rank's batch holds its real rows, padded to the
                 # rung: as few rows as hold them, each verifying its drafts
-                batch = shape._replace(tokens=-(-shape.real // (drafts + 1)))
+                batch = shape._replace(tokens=-(-max(shape.real, 1) // (drafts + 1)))
         rows = point_rows(batch, context, pool, rule.block_size, bool(uncut), drafts)
         if rows is None:
             return refuse(f"its rows need more than the pool's {pool} KV blocks")
@@ -4654,6 +4659,10 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     verifies = dict.fromkeys(s.verifies for s, _ in steps if s.phase == "decode")
     ladder = schedulable_ladder(config)
     rungs = [decode(r)._replace(verifies=v) for v in verifies for r in ladder]
+    # a split step's micro-batch that states no G is half a rung, which may be none
+    halves = (s for s, _ in steps if s.phase == "decode" and s.micro_batch)
+    wide = {s._replace(micro_batch=False) for s in halves if s.gathered is None}
+    rungs += sorted(wide.difference(rungs), key=str)
     graphs, done, tried = {}, {}, set()
     prefills, cached, step_tokens = set(), defaultdict(list), defaultdict(set)
     for s, line in steps:
@@ -4661,8 +4670,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
             prefills.add(s)
             cached[s.seqs] += _cached(line)
             step_tokens[s.seqs].add(s.tokens)
-    # one that is a step's shape too is measured whole, as that step's
-    own = {s: outputs for s, outputs in own.items() if s not in prefills}
+    # one that is a prefill step's shape or a rung too is measured whole, as that
+    own = {s: o for s, o in own.items() if s not in prefills and s not in rungs}
     # a decode step stating G: the leaves its width's graphs lack, those that
     # hold G among them, at its shape; a run prices the others at the width.
     # Both ordered as found, not by a per-process string hash
@@ -4768,8 +4777,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                     for at in [c, *((c, m) for m in means)]:
                         fam = _family(shape, at, op["op"], sig, dependent)[0]
                         want[shape, at].add(fam)
-    # each rung's routed leaves at each count of real rows its steps' MoE ran
-    # (`_real`) and at one row's tokens, at the least context unless their kind
+    # each rung's and micro-batch's routed leaves at each count of real rows its MoE
+    # ran (`_real`) and at one row's tokens, at the least context unless their kind
     # depends on it: a leaf round 0 routed, or drew at the reach table, refused
     # there or not, whose ids are all the rows its MoE runs, not a drafter's. A
     # ladder's points read over `fit ops`' 5% off the line through their
@@ -4782,21 +4791,22 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         row = (spec.num_speculative_tokens if spec else 0) + 1
         real = defaultdict(set)
         for s, line in steps:
-            if s in rungs and (n := _real(line)):
-                real[s].add(n)
+            half = s.phase == "decode" and s.micro_batch
+            if (half or s in rungs) and (n := _real(line)) is not None:
+                real[s._replace(micro_batch=False)].add(n)
         for (text, context, sig), r in routed:
-            shape = _shape(text)
+            shape, held = _shape(text), _marked(r)
             tokens = row if shape.verifies is None else shape.verifies + 1
-            full = dp * shape.tokens * tokens
-            op = shape in real and graphs[shape][sig][0]
+            full = shape.gathered or dp * shape.tokens * tokens
+            op = shape in real and graphs[held][sig][0]
             if not op or routed_rows(op) != full or op.get("drafted"):
                 continue
             if context != min(contexts) and not dependent.get(r["op"], True):
                 continue
             for n in sorted({tokens, *real[shape]}):
                 if n < full:
-                    at = shape._replace(real=n)
-                    graphs.setdefault(at, {})[sig] = graphs[shape][sig]
+                    at = held._replace(real=n)
+                    graphs.setdefault(at, {})[sig] = graphs[held][sig]
                     fam = _family(at, context, r["op"], sig, dependent)[0]
                     want[at, context].add(fam)
     seen = defaultdict(dict)
