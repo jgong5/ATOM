@@ -4843,11 +4843,11 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                         fam = _family(shape, at, op["op"], sig, dependent)[0]
                         want[shape, at].add(fam)
     # each rung's and micro-batch's routed leaves at each count of real rows its MoE
-    # ran (`_real`), at a step padded to a rung it replays no graph of too, and at
-    # one row's tokens, at the least context unless their kind depends on it: a leaf
-    # round 0 routed, or drew at the reach table, refused there or not, whose ids are
-    # all the rows its MoE runs, not a drafter's. A ladder's points read over `fit
-    # ops`' 5% off the line through their neighbours, the time bending under one kernel
+    # ran (`_real`) and at one row's tokens, at the least context unless their kind
+    # depends on it: a leaf round 0 routed, or drew at the reach table, refused
+    # there or not, whose ids are all the rows its MoE runs, not a drafter's. A
+    # ladder's points read over `fit ops`' 5% off the line through their
+    # neighbours, the time bending under one kernel
     if routed := [
         (k, r) for k, r in done.items() if r.get("routing") or r.get("reach")
     ]:
@@ -4857,7 +4857,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         real = defaultdict(set)
         for s, line in steps:
             half = s.phase == "decode" and s.micro_batch
-            if s.phase == "decode" and s.width:  # its MoE runs at its width
+            # padded to a rung it replays no graph of: its MoE runs at that width
+            if s.phase == "decode" and s.width:
                 s = s._replace(tokens=s.width, seqs=s.width, width=None)
             if (half or s in rungs) and (n := _real(line)) is not None:
                 real[s._replace(micro_batch=False)].add(n)
