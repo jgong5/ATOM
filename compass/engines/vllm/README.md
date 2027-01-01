@@ -90,7 +90,8 @@ launch floor in every mode, eager too, and is a view where one row is sampled.
 LongRoPE's rotary embedding costs a launch floor a kernel where vLLM runs
 eagerly or its compile backend is `eager`. It joins the rotated Q and K each with the part of
 the head left as it was, which is empty where the whole head rotates. vLLM could skip these
-two joins there, and the read of its table in every layer but one, so none is priced.
+two joins there, and the read of its table in each layer, as a kernel that takes the positions,
+like the plain rotary embedding's, reads it itself. So none is priced.
 Compiled in any mode it costs one where a rank has as many heads of K as of Q, else two, as
 read off the code Inductor generates for MiniCPM3-4B and for MiniCPM4.1-8B.
 Compiled in any mode one kernel turns Q and another K, each with its norm inside, so the
