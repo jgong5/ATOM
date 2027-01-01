@@ -42,6 +42,7 @@ from compass.core.loop import (
     CompassEventLoop,
     CompassSelector,
     HttpChannel,
+    RouterPool,
     Station,
     charge,
     conn_reads,
@@ -1275,15 +1276,18 @@ def test_a_cancel_on_the_relay_hangs_its_request_up_at_its_arrival_never_the_soc
     ]
 
 
-def _relayed_to_decode(sends, bodies, serve=None):
-    """frontend-D behind a router LP: the router stamps a relay send at each
+def _relayed_to_decode(
+    sends, bodies, serve=None, relay="router->frontend-D:relay", table=None, held=None
+):
+    """frontend-D, or the LP channel `relay` of `table` comes into, behind a
+    router LP: the router stamps a relay send at each
     LP time in `sends`; frontend-D serves a request per send, relay seq `k`
     with body ``bodies(k, arrival)``, with ``serve(body)``, by default through
     its `HttpChannel` to an app that records the seq it reads and the loop
-    time it is entered at. Returns those records in entry order, or with
-    `serve` what each call returned in seq order, and the relay channel's
-    lookahead."""
-    table = prefill_decode_table(
+    time it is entered at, and answers `held` seconds later. Returns those
+    records in entry order, or with `serve` what each call returned in seq
+    order, and the relay channel's lookahead."""
+    table = table or prefill_decode_table(
         admission_s=0.54e-3,
         ipc_s=0.001,
         stream_s=0.002,
@@ -1291,7 +1295,7 @@ def _relayed_to_decode(sends, bodies, serve=None):
         kv_write_req_s=2.0**-10,
         router_in_s=2.0**-14,
     )
-    relay, router, me = "router->frontend-D:relay", LpId("router"), LpId("frontend-D")
+    router, me = LpId("router"), LpId(relay.split("->")[1].split(":")[0])
     endpoint = f"inproc:test-compass-loop-{uuid.uuid4().hex}"
     server = clock_transport.serve(ClockAuthority(table), endpoint)
     for lp in table.registry.ids():
@@ -1320,6 +1324,8 @@ def _relayed_to_decode(sends, bodies, serve=None):
     async def app(scope, receive, send):
         body = (await receive())["body"]
         entered.append((carriers.relay_carried(body)[0][1], loop.time()))
+        if held:
+            await asyncio.sleep(held)
 
     def wire(body: bytes):
         parts = [{"type": "http.request", "body": body, "more_body": False}]
@@ -1331,8 +1337,14 @@ def _relayed_to_decode(sends, bodies, serve=None):
 
     async def go():
         channel = HttpChannel(app, _stamp)
-        scope = {"type": "http", "headers": []}
-        each = serve or (lambda body: channel(scope, wire(body), None))
+
+        def received(body):
+            arrival, seq = carriers.relay_carried(body)[0]
+            stamp = f"{arrival!r} {seq}"
+            headers = [(b"x-test-stamp", stamp.encode())]
+            return channel({"type": "http", "headers": headers}, wire(body), None)
+
+        each = serve or received
         return await asyncio.gather(
             *(each(bodies(k, at + lookahead)) for k, at in enumerate(sends))
         )
@@ -1350,14 +1362,18 @@ def _relayed_to_decode(sends, bodies, serve=None):
     return (entered if serve is None else served), lookahead
 
 
-def test_relays_in_flight_together_take_decode_s_loop_one_service_at_a_time():
+def test_relays_in_flight_together_take_decode_s_loop_one_service_at_a_time(
+    monkeypatch,
+):
     """Prefill writes each relayed response's relay service time beside its
     stamp; frontend-D charges it on its loop at the request's turn. Relays 0-2
     arrive at one instant, serving 4, 2 and no ms: they take the loop
     smallest service first, each after those ahead of it, so relay 0 enters
     6 ms past its arrival, as relays queued on r256's decode frontend (#3720).
     Relay 3 arrives alone a second later and enters its own 3 ms past its
-    arrival, as the term's lone time delayed it before."""
+    arrival, as the term's lone time delayed it before. All come on
+    connections the router kept open, which are read at once."""
+    monkeypatch.setattr(RouterPool, "take", lambda *_: (False, 0))
     service = {0: 4e-3, 1: 2e-3, 3: 3e-3}
 
     def bodies(k, arrival):
@@ -2864,7 +2880,7 @@ def test_under_uvloop_and_the_router_pool_a_pooled_burst_is_read_in_one_phase(
 ):
     # The router pool gives every request an established connection (its marks
     # drive the accept model): the burst is read in one poll phase.
-    from compass.core.loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV, RouterPool
+    from compass.core.loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(ROUTER_POOL_ENV, "1")

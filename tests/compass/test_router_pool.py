@@ -1,10 +1,20 @@
 """COMPASS_ROUTER_POOL=1 (#3720 item 52): atomesh's router -> instance connection pool on the LP clock
-(`compass.core.loop.RouterPool`, `HttpChannel`), new vs established connections; a diagnostic that charges nothing.
+(`compass.core.loop.RouterPool`, `HttpChannel`), new vs established connections, and the order a burst over either is
+taken in.
 """
 
+import json
 import sys
 
+import pytest
+from test_compass_event_loop import _intake_run_file, _relayed_to_decode
+
+from compass.core.clock.channels import ChannelTable
+from compass.core.clock.identity import LpId
+from compass.core.clock.pd import prefill_decode_rows
+from compass.core.clock.registry import LpRegistry
 from compass.core.loop import (
+    INTAKE_UVLOOP_ENV,
     ROUTER_POOL_ENV,
     ROUTER_POOL_IDLE_S,
     ROUTER_POOL_MAX_IDLE,
@@ -103,7 +113,8 @@ def test_server_keep_alive_is_the_last_flag_or_atoms_default():
     assert server_keep_alive(["x", "--timeout-keep-alive=30"]) == 30.0
 
 
-def test_the_pool_is_off_unless_set(monkeypatch):
+def test_under_uvloop_the_pool_is_off_unless_set(monkeypatch):
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.delenv(ROUTER_POOL_ENV, raising=False)
     assert not router_pool()
     assert HttpChannel(lambda *a: None, lambda scope: None).pool is None
@@ -221,3 +232,76 @@ def test_the_channel_marks_none_until_every_released_request_is_read():
     loop.close()
     assert ch.pool_marks == {("c:http", 1): (False, 0), ("c:http", 2): (True, 2)}
     assert ch.pool_takes == {} and ch.pool_gives == []
+
+
+#: The body of each of sixteen streams, in bytes: stream 0 is sent 10 ms before
+#: the rest, over the one connection an earlier request left idle.
+STREAMS = [4656, 154864, 2167, 11802, 2132, 6914, 331846, 2978]
+STREAMS += [10971, 14347, 3186, 2003, 4254, 3451, 3397, 18713]
+
+
+def _dual_table():
+    """The router's paths with a request sent to both servers at once."""
+    hops = {"admission_s": 0.25, "stream_s": 0.5, "router_s": 2.0, "router_in_s": 0.5}
+    rows, _ = prefill_decode_rows(dual=True, kv=[], kv_write_req_s=0.125, **hops)
+    registry = LpRegistry()
+    for lp in ("traffic", "frontend-P", "frontend-D", "router"):
+        registry.register(LpId(lp))
+    table = ChannelTable(registry)
+    for src, dst, kind, lookahead_s, receive in rows:
+        ends = LpId(src), LpId(dst)
+        table.declare(f"{src}->{dst}:{kind}", *ends, lookahead_s, receive)
+    return table
+
+
+def _taken_in(channel, table=None):
+    """The ``(stream, seconds after its burst's first arrival)`` each stream's
+    body is taken in at, of two bursts of `STREAMS` on `channel`, 4 s apart,
+    each request answered 1 s on. A last request leaves the second burst's
+    connections idle, which no other server's requests may take."""
+    sends = [0.0, 2.0] + [2.01] * 15 + [6.0] * 16 + [9.0]
+
+    def bodies(k, arrival):
+        body = {"kv_transfer_params": {"compass": f"a:{arrival!r};s:{k}"}, "pad": ""}
+        short = ([99] + STREAMS * 2 + [99])[k] - len(json.dumps(body))
+        return json.dumps(body | {"pad": "x" * max(short, 0)}).encode()
+
+    entered, lookahead = _relayed_to_decode(sends, bodies, None, channel, table, 1.0)
+    got = [(k - 1, t - lookahead) for k, t in entered[1:-1]]
+    return [(k, t - 2.0) for k, t in got[:16]], [(k - 16, t - 6.0) for k, t in got[16:]]
+
+
+@pytest.fixture
+def intake(monkeypatch, tmp_path):
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 1e-6))
+
+
+def test_each_server_takes_a_burst_in_as_its_router_s_connections_come(intake):
+    # Stream 1 finds the loop idle and is read to its end; 6, three reads, is in
+    # behind 7. Four seconds on, every stream's connection to either server is
+    # idle again: the bodies are read at once, and the smallest is in first.
+    first = [0, 1, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+    smallest = sorted(range(16), key=STREAMS.__getitem__)
+    for channel, table in (
+        ("router->frontend-P:http", None),
+        ("router->frontend-D:relay", None),
+        ("router->frontend-P:http", _dual_table()),
+        ("router->frontend-D:http", _dual_table()),
+    ):
+        new, again = _taken_in(channel, table)
+        at, t = [], 0.01
+        for k in first[1:]:
+            t += 2e-3 + 1e-6 * STREAMS[k]
+            at.append(t)
+        assert [k for k, _ in new] == first, channel
+        assert [t for _, t in new[1:]] == pytest.approx(at, abs=1e-9), channel
+        assert [k for k, _ in again] == smallest, channel
+
+
+def test_a_request_the_pool_serves_is_taken_in_as_on_a_kept_alive_connection(
+    intake, monkeypatch
+):
+    _, again = _taken_in("router->frontend-P:http")
+    monkeypatch.setattr(RouterPool, "take", lambda self, t: (False, 0))
+    _, kept = _taken_in("router->frontend-P:http")
+    assert again == kept
