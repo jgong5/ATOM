@@ -22,7 +22,7 @@ DOCKER = """#!/bin/bash
 
 
 @pytest.mark.parametrize("engine, tests", [("vllm", "tests"), ("sglang", "test")])
-@pytest.mark.parametrize("refused", [None, "scripts/a.py"])
+@pytest.mark.parametrize("refused", [None, "tests_a.py"])
 def test_only_the_forks_package_files_are_copied(tmp_path, engine, tests, refused):
     release = re.search(
         rf"upstream=(\S+/{engine}) tag=(\S+) src=(\S+)", SCRIPT.read_text()
