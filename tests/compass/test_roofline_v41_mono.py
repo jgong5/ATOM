@@ -730,8 +730,8 @@ def test_a_hi_launch_moves_what_its_rank_reads_and_writes(tp):
     dense = (1792 + 3 * inter) * hidden + heads * 1280 + heads * 1024
     dense += hidden * heads // 4 + 128 * entry  # the window holds the rows it stores
     seams, streams = 2 * 24 * 4 * hidden * 4, 2 * 4 * hidden * 2
-    layer = dense + (rows - 1) * entry + (seams + rows * streams) / tp + 2 * 384 * hidden
-    layer += reached(384, 6, rows) * expert(inter, hidden, pad)
+    layer = dense + (seams + rows * streams) / tp + 2 * 384 * hidden
+    layer += (rows - 1) * entry + reached(384, 6, rows) * expert(inter, hidden, pad)
     scorer = 4096 * 1280 + 2 * 32 * hidden + pool
     pooled = scorer + 2 * 1024 * hidden + 2 * 128 * 512  # and what packs new entries
     moves(walked, "mono_layer.0", step, layer)
