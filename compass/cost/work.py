@@ -308,8 +308,9 @@ class Module:
     `image_copy` (bytes a checkpoint image holds), `mhc`
     (residual copies, width), `sparse_attention` (heads, head dim, window,
     compression ratio, top k, indexer heads and head dim, then optionally the
-    most compressed entries the indexer scores, 0 for all, and the bytes an entry of
-    the index lists it reads, then the ranks that share a request's scoring, and by the
+    most compressed entries the indexer scores, 0 for all, None for all where it also
+    writes the top k's index lists, and the bytes an entry of the index lists the
+    attention reads, then the ranks that share a request's scoring, and by the
     step's rows, pads too, the counts of its entries past which they start to, or
     stop, None where they share its rows), `block_sparse_attention` (heads, KV heads,
     head dim, top-k blocks, block width, indexer heads and head dim, no indexer heads
@@ -1329,15 +1330,18 @@ def _sparse_reads(rows, window: int, ratio: int, top: int | None = None):
     """V4's attention over `rows`: a query at position `p` reads the last
     `window` tokens and the `p // ratio` compressed entries before it, at most
     `top` of them when `top` is set. Returns the new queries' keys and the KV
-    entries each request reads once, summed; then the new queries' compressed
-    entries, each of which an indexer scores, and each request's, summed."""
+    entries each request reads once, the window's from its first query's on,
+    summed; then the new queries' compressed entries, each of which an indexer
+    scores, and each request's, summed."""
     seen = np.array([r.context_tokens for r in rows])
-    held = seen - np.array([r.query_tokens for r in rows])
+    query = np.array([r.query_tokens for r in rows])
+    held = seen - query
 
     def span(**k) -> int:
         return int((_prefix(seen, **k) - _prefix(held, **k)).sum())
 
-    keys, read = span(cap=window), int(np.minimum(seen, window).sum())
+    keys = span(cap=window)
+    read = int(np.minimum(seen, query + window - 1).sum()) if window else 0
     if not ratio:
         return keys, read, 0, 0
     entries = seen // ratio
@@ -1425,14 +1429,9 @@ def _windowed_attention(m: Module, rows) -> Work:
     `window`, where the gluon kernel starts: at most what unified attention
     reads past gluon's limit."""
     heads, kv_heads, dim, window, whole = m.dims
-    keys, read = _sparse_reads(rows, window, 0)[0], 0
-    for r in rows:
-        if not whole:
-            read += min(r.context_tokens, r.query_tokens + window - 1)
-        elif r.decode:
-            read += min(r.context_tokens, window)
-        else:
-            read += r.context_tokens
+    keys, read, _, _ = _sparse_reads(rows, window, 0)
+    if whole:
+        read = sum(min(r.context_tokens, window if r.decode else inf) for r in rows)
     moved = sum_tokens(rows) * 2 * heads * ELEMENT_BYTES[ACT]
     moved += read * 2 * kv_heads * ELEMENT_BYTES[m.fmt]
     return Work({_wider(ACT, m.fmt): 4 * heads * dim * keys}, moved * dim)
@@ -1444,7 +1443,8 @@ def _sparse_attention(m: Module, view: BatchView, tokens: int, share=1) -> Work:
     an indexer scores where it has one, every compressed entry, or at most its
     `cap`, at `index`. Q is read at `act`, O written in bf16. A replayed tail's window
     is the last of its request's `tokens` new rows, its compressed entries its whole
-    context's. V4.1's kernels read each key's id off the lists `_index_lists` prices. They
+    context's. Each key's id is read off the index lists at `size` bytes, but the top
+    k's where this module's indexer writes them (a `cap` of None). V4.1's kernels
     share a request's scoring over `cp` ranks, or stop, past each entry count that
     `edges` holds for the step's rows, its pad rows too, a graph's even where `tokens`
     leaves them out. Where it holds None they share its rows instead, and the rank that
@@ -1483,7 +1483,7 @@ def _sparse_attention(m: Module, view: BatchView, tokens: int, share=1) -> Work:
         inside = _sparse_reads(near, window, 0)[0]
         new = near if m.replay else _alone(rows)
         new = 0 if view.decode else _sparse_reads(new, window, 0)[0]
-        picked = _sparse_reads(rows, 0, ratio, top)[0]
+        picked = 0 if cap is None else _sparse_reads(rows, 0, ratio, top or None)[0]
         work += Work({}, size * (picked + inside - new) + 4 * new)
     q = sum_tokens(rows) * heads * dim
     work += Work({}, q * (ELEMENT_BYTES[m.act] + ELEMENT_BYTES[ACT]))
@@ -1509,8 +1509,7 @@ def _qsa_attention(m: Module, rows) -> Work:
     cache writes and the group pooling are left out of this lower bound."""
     heads, kv_heads, dim, budget, ratio, index_heads, index_dim = m.dims
     width = budget + ratio - 1
-    keys = _sparse_reads(rows, width, 0)[0]
-    read = sum(min(r.context_tokens, r.query_tokens + width - 1) for r in rows)
+    keys, read, _, _ = _sparse_reads(rows, width, 0)
     scale = ELEMENT_BYTES["fp32"] if m.fmt == "fp8" else 0
     moved = sum_tokens(rows) * 2 * heads * dim * ELEMENT_BYTES[ACT]
     moved += read * 2 * kv_heads * (dim * ELEMENT_BYTES[m.fmt] + scale)

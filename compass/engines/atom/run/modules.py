@@ -1795,6 +1795,8 @@ def _classify(module, name, parent):
         dims += (ix.index_topk, ix.n_heads, ix.head_dim) if ix else (0, 0, 0)
         if module.skip_topk:  # it attends an earlier layer's selection, scoring none
             dims = (*dims[:5], 0, 0)
+        # Its int32 index lists, but the top k's where its own indexer writes them.
+        dims += (None if dims[5] else 0, 4)
         # ponytail: the KV is read at fp8, its narrowest format; the window
         # rows held in bf16 are left out of this lower bound.
         q = "fp8" if module.kv_fp8 else "bf16"

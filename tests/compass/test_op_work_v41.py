@@ -118,12 +118,13 @@ def scorer(ratio, candidates, stated=True):
 def test_the_sparse_attention_reads_the_window_and_the_top_compressed_entries():
     # Row 1 at context 300: its last 4 tokens and the top 3 of its 150
     # compressed entries. Row 2 at context 5: 4 and 2. Two products of width
-    # 8 per head and entry, each entry read once in bf16, Q, sink and O once.
+    # 8 per head and entry, each entry read once in bf16 and its index in 4
+    # bytes, Q, sink and O once.
     got = work(sparse(2), rows((1, 300), (1, 5)), TP, "bf16")
 
     entries = 4 + 3 + 4 + 2
     io = 2 * 2 * 8 * 2 + 2 * 4 + 2 * 2 * 8 * 2
-    assert got == Work({"bf16": 4 * 2 * 8 * entries}, entries * 8 * 2 + io)
+    assert got == Work({"bf16": 4 * 2 * 8 * entries}, entries * (8 * 2 + 4) + io)
 
 
 @pytest.mark.parametrize(
@@ -132,7 +133,7 @@ def test_the_sparse_attention_reads_the_window_and_the_top_compressed_entries():
     ids=["gfx1250", "gfx950_fused"],
 )
 def test_an_fp8_sparse_attention_reads_its_entries_once_in_fp8(name, q_bytes, o_bytes):
-    # The same 13 entries as the bf16 kind's, each read once in fp8, and two
+    # The same 13 entries as the bf16 kind's, each and its index read once, and two
     # products of width 8 per head and entry at fp8, gfx950's from a bf16 Q
     # too. Q, sink and O once, each in its own dtype; the scale planes, the
     # rotary tables, the positions and the scratch left out.
@@ -140,7 +141,7 @@ def test_an_fp8_sparse_attention_reads_its_entries_once_in_fp8(name, q_bytes, o_
 
     entries = 4 + 3 + 4 + 2
     io = 2 * 2 * 8 * q_bytes + 2 * 4 + 2 * 2 * 8 * o_bytes
-    assert got == Work({"fp8": 4 * 2 * 8 * entries}, entries * 8 + io)
+    assert got == Work({"fp8": 4 * 2 * 8 * entries}, entries * (8 + 4) + io)
 
 
 def test_a_leaf_of_fewer_queries_than_the_step_runs_each_row_s_last_ones():
