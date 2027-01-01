@@ -799,7 +799,7 @@ def test_a_split_step_s_listed_shapes_are_the_graphs_it_is_priced_from(
         block=bool(drafts),
         price_list=listed_at,
     )
-    op_coverage(backend, [("", own) for own in lines if not own["is_dummy_run"]])
+    op_coverage(backend, [("", own) for own in lines])
 
     spec = SimpleNamespace(use_dspark=lambda: True, num_speculative_tokens=drafts)
     config = SimpleNamespace(

@@ -415,24 +415,29 @@ No DP2 result counts as met. The simulated runs state `http_intake`.
 - **Order of a burst:** at TP1, TP2 and DP2 the simulated server takes a burst in as a real one does: as sent, but for a
   body of three reads or more, over 131,072 bytes, which later ones can pass
   ([#7034](https://github.com/jgong5/ATOM/issues/7034)). This swaps the first requests of the seventh and eighth unequal
-  streams. At TP1 and TP2 the swap moves no figure, since one scheduler takes both in one batch. The pair's simulated
-  servers still take a burst in smallest first ([#7060](https://github.com/jgong5/ATOM/issues/7060)).
+  streams. At TP1 and TP2 the swap moves no figure, since one scheduler takes both in one batch. The pair's servers
+  do the same, since its router opens a connection for each request its idle ones cannot take
+  ([#7060](https://github.com/jgong5/ATOM/issues/7060)). No stamped serve shows the real pair's order.
 - **Laws of the table below:** fitted on the same recordings, with the matrix products of a decode step timed on
   weights of its own for each layer ([#6962](https://github.com/jgong5/ATOM/issues/6962)), and a decode's launch priced
   by the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)).
 - **DP2's unequal streams miss the bar** on all three, and one order of arrival decides by how much: without the swap they
   read +70.5%, -10.3% and +2.8%.
-- **The pair's unequal streams miss the bar on TTFT p90**, and the order of arrival decides that too: it reads
-  +5.3% in the order the real prefill server took them and as sent, and +26.6% smallest first and in two random orders.
-  So #7060 will move this row.
-- **They miss it on TPOT p90** in each of the five orders, +15.3% to +15.7%: decodes of 15 and 16 rows are priced 10%
+- **The pair's unequal streams are within the bar on TTFT p90 by the order, and by errors that cancel.** Taken in
+  smallest first they read +26.6%. In the order the real prefill server took them they read +5.3% too. The simulated
+  server runs twelve of the first burst's prompts in one step, where the real one ran six, then seven
+  ([#7097](https://github.com/jgong5/ATOM/issues/7097)). With the real times for the first tokens of those six, TTFT
+  p90 reads -10.6%.
+- **They miss it on TPOT p90**, by +15.3% to +15.7% in each of six orders: decodes of 15 and 16 rows are priced 9%
   high, for an unknown cause ([#7095](https://github.com/jgong5/ATOM/issues/7095)).
+- **A KV read of the pair** is priced too short ([#6961](https://github.com/jgong5/ATOM/issues/6961)). Its part in these errors
+  is not measured.
 
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
 | TP2 | -0.8%, +1.9% | +2.7%, +2.2% | -2.4%, +2.8% |
 | DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **-52.8%** | -0.7%, **-10.03%** | +0.0%, **+23.0%** |
-| prefill-decode ([#7060](https://github.com/jgong5/ATOM/issues/7060), [#7095](https://github.com/jgong5/ATOM/issues/7095), [#6961](https://github.com/jgong5/ATOM/issues/6961)) | +0.3%, **+26.6%** | +5.3%, **+15.6%** | -2.9%, -8.2% |
+| prefill-decode ([#7095](https://github.com/jgong5/ATOM/issues/7095)) | +0.3%, +5.3% | +5.3%, **+15.3%** | -2.9%, -7.2% |
 
 ## `sglang_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|stamped|split]...`
 
@@ -518,7 +523,7 @@ Each cell holds the conversation, 1, 8 and 32 streams, and the unequal streams:
 | DP2, 1 | +4.3, +0.3, **+13.6**, +3.8, -0.1 | -1.6, -1.2, -2.4, -0.4, **-14.7** | -0.4, +0.7, -0.0, -0.1, +7.3 |
 | DP2, 2 | +4.4, +0.1, **+14.0**, +3.7, **+100.0** | -1.5, -1.0, -2.4, +2.7, -9.4 | -0.5, +0.6, -0.1, -0.4, +2.4 |
 | DP2, 3 | +4.3, +0.2, **+13.8**, +3.7, -0.5 | -1.6, -1.0, -2.4, +2.7, -4.0 | -0.6, +0.5, -0.2, -0.4, +2.8 |
-| prefill-decode | -0.5, +1.5, +2.4, -7.1, +9.3 | -0.8, +0.3, -2.5, **-19.2**, +1.0 | +0.8, -0.5, -0.0, +8.1, +2.2 |
+| prefill-decode | -0.5, +1.5, +2.4, -7.1, -9.5 | -0.8, +0.3, -2.5, **-15.0**, +0.5 | +0.8, -0.5, -0.0, **+18.6**, +1.0 |
 
 - **Most of DP2's miss is different batches** ([#7061](https://github.com/jgong5/ATOM/issues/7061)). Against a stamped serve the unequal streams' TTFT p90 is 1.56 s
   high: 1.19 s from different batches and 0.38 s, 13% of the real p90, from the step law. At 8 streams it is all batches.
@@ -526,11 +531,14 @@ Each cell holds the conversation, 1, 8 and 32 streams, and the unequal streams:
   and in nine other orders of it, simulated, 0.97 to 7.7 s, with TPOT p90 at 63 to 124 ms. No DP2 result counts as met.
 - **Long prompts behind a long cached prefix** are priced up to 17% high at TP2 and 10% at DP2 ([#7038](https://github.com/jgong5/ATOM/issues/7038)).
   The step law is 0.49 s high on TP2's conversation, more than its whole TTFT gap.
-- **The pair's miss at 32 streams:** a prompt's KV write ends only with the prompt step launched after it, which
+- **The pair's TPOT p90 miss at 32 streams:** a prompt's KV write ends only with the prompt step launched after it, which
   no law prices ([#7025](https://github.com/jgong5/ATOM/issues/7025)).
-- **The pair's unequal streams** depend on the order too ([#7060](https://github.com/jgong5/ATOM/issues/7060)). The simulated servers take a burst in smallest
-  first, since the simulated router opens no connection for it. The real ones took it in as sent but for the two largest
-  bodies, in after up to three sent later, in three void stamped serves. As sent, TTFT p90 reads -1% to +50%.
+- **Its requests/s there** read +8.1% with a burst taken in smallest first. The cause of today's +18.6% is not known. The
+  first burst's answers start in the real order, 0 to 31.
+- **The pair's unequal streams** depend on the order ([#7060](https://github.com/jgong5/ATOM/issues/7060)). Both simulated servers take a burst in as
+  sent but for the largest body, in after the one sent next. The real ones, in three void stamped serves, took the
+  two largest in after one to three sent later. TTFT p90 meets the bar by the order: smallest first it read +9.3%,
+  and three send orders, simulated before as taken in as sent, read -1.4%, +10.2% and +50.0%.
 
 ## `engine_tests.sh`
 
