@@ -111,6 +111,8 @@ def clean(monkeypatch, tmp_path):
     (home := tmp_path / "home").mkdir()
     (home / ".rccl.conf").write_text("NCCL_ALGO=HOME")
     monkeypatch.setenv("HOME", str(home))
+    etc, isfile = "/etc/rccl.conf", os.path.isfile  # this host's, hidden
+    monkeypatch.setattr(os.path, "isfile", lambda path: path != etc and isfile(path))
 
 
 def test_the_recipes_decode_switches_are_each_keyed_by_value(monkeypatch):
@@ -234,21 +236,22 @@ def test_an_account_without_a_home_has_no_file_of_rccls(monkeypatch):
     assert keyed_env({"tensor_parallel_size": 2}) == {}
 
 
+@pytest.mark.parametrize("name", ["NCCL_ALGO", "RCCL_DIRECT_ALLGATHER_THRESHOLD"])
 @pytest.mark.parametrize("file", [False, True])
 @pytest.mark.parametrize(
     ("law", "start"),
     [("Tree", None), ("Tree", "Ring"), (None, "Tree"), ("Ring", "Tree")],
 )
 def test_a_law_on_two_ranks_refuses_a_start_under_another_algorithm(
-    monkeypatch, tmp_path, law, start, file
+    monkeypatch, tmp_path, name, law, start, file
 ):
     def choose(algo):
-        monkeypatch.delenv("NCCL_ALGO", raising=False)
+        monkeypatch.delenv(name, raising=False)
         (tmp_path / ".rccl.conf").write_text("")
         if algo and file:
-            (tmp_path / ".rccl.conf").write_text(f"NCCL_ALGO={algo}")
+            (tmp_path / ".rccl.conf").write_text(f"{name}={algo}")
         elif algo:
-            monkeypatch.setenv("NCCL_ALGO", algo)
+            monkeypatch.setenv(name, algo)
 
     choose(law)
     r = deployment(tmp_path, tensor_parallel_size=2)
@@ -258,7 +261,7 @@ def test_a_law_on_two_ranks_refuses_a_start_under_another_algorithm(
     choose(start)
     with pytest.raises(ValueError) as refused:
         compass_run.refuse_unfitted_law(run, r.config)
-    named = f"env NCCL_ALGO {law!r} in the law and {start!r} here"
+    named = f"env {name} {law!r} in the law and {start!r} here"
     assert str(refused.value).endswith(f"another engine config: {named}")
 
 
@@ -399,8 +402,6 @@ def test_a_replay_has_the_exporters_keys_and_drops_its_own_settings(
     b, named = tmp_path / "bundle", tmp_path / "a.xml"
     named.write_text("<system/>")
     (conf := tmp_path / ".rccl.conf").write_text(file.format(named))
-    etc, isfile = "/etc/rccl.conf", os.path.isfile  # this host's, hidden
-    monkeypatch.setattr(os.path, "isfile", lambda path: path != etc and isfile(path))
     for name, value in env.items():
         monkeypatch.setenv(name, value.format(named))
     sizes = {"max_num_seqs": 8, "capture_sizes": [1, 2, 4, 8]}

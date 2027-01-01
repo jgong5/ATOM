@@ -64,7 +64,8 @@ SIZING = dict(
     )
     for entry in entries.split()
 )
-#: The variables that choose the algorithm and protocol of an all-reduce on one node.
+#: The variables that choose how RCCL runs a collective on one node, its algorithm,
+#: protocol or path, or its channels, threads and chunks, which set its speed.
 #: RCCL drops choices of its own where `NCCL_ALGO` or `NCCL_PROTO` is set, even empty.
 CHOOSING = tuple(
     name
@@ -76,6 +77,24 @@ CHOOSING = tuple(
         # The copy engines' and the direct all-reduce: `SIZING` has what sizes a buffer.
         "RCCL_FORCE_CE_ALLREDUCE NCCL_LAUNCH_ORDER_IMPLICIT",
         "RCCL_DDA_LL_ONESHOT_THRESHOLD RCCL_DDA_LL_TWOSHOT_THRESHOLD",
+        # The direct all-gather, which RCCL 2.30 drops for an AINIC, then its sends.
+        "RCCL_DIRECT_ALLGATHER_THRESHOLD RCCL_DIRECT_ALLGATHER_DISABLE",
+        "RCCL_AINIC_ROCE NCCL_NET NCCL_CTA_POLICY NCCL_P2P_LL_THRESHOLD",
+        "NCCL_P2P_LL128_THRESHOLD NCCL_ALLOC_P2P_NET_LL_BUFFERS NCCL_CHUNK_SIZE",
+        "NCCL_P2P_PCI_CHUNKSIZE NCCL_P2P_NVL_CHUNKSIZE",
+        # The copy engines' all-gather.
+        "RCCL_FORCE_CE RCCL_CE_MULTI_STREAMS RCCL_CE_BATCH_ASYNC_ENABLE",
+        "RCCL_CE_COOP_LAUNCH",
+        # The buffers a ring goes through and its order.
+        "NCCL_GRAPH_REGISTER NCCL_P2P_READ_ENABLE NCCL_SHM_LOCALITY NCCL_RINGS_REMAP",
+        # A ring's or a tree's kernel: its channels, threads, unrolling and fences.
+        "NCCL_NTHREADS NCCL_LL128_NTHREADS NCCL_THREAD_THRESHOLDS",
+        "RCCL_THREADS_PER_BLOCK RCCL_UNROLL_FACTOR RCCL_DISABLE_REDUCE_COPY_PIPELINING",
+        "RCCL_GFX9_CHEAP_FENCE_OFF RCCL_CHEAP_POST_SEND_FENCE_OFF",
+        # The direct collectives' kernels on a gfx1250.
+        "RCCL_DDA_LL_THRESHOLD RCCL_DDA_FABRIC_MAXBLOCKS RCCL_DDA_LL128_AG_THREADS",
+        "RCCL_DDA_LL128_AR_THREADS RCCL_DDA_LL128_RS_THREADS RCCL_DDA_LL128_A2A_LPB",
+        "RCCL_DDA_LL128_A2A_THREADS RCCL_DDA_LL128_A2A_MAXBPP",
     )
     for name in names.split()
 )
@@ -99,7 +118,7 @@ def sizing_env(
     """The variables of `SIZING` this process's environment, or a configuration
     file of RCCL's, takes off the value they have unset, or off the one the engine
     or its `image` sets, by name; one that names a file, with its digest. And those
-    of `also` that are set.
+    of `also` that are set, but to the image's value.
     RCCL looks for the user's configuration file in `home`, and its variables size
     nothing in an engine of one of `ranks`, which connects to none."""
     env = rccl_env(home)
@@ -115,7 +134,7 @@ def sizing_env(
         )
     # RCCL's graph/search.cc skips its preset graphs with one of these set, if empty.
     stated |= {n: "" for n in ("NCCL_RINGS", "RCCL_TREES") if env.get(n) == ""}
-    stated |= {n: env[n] for n in also if n in env}
+    stated |= {n: env[n] for n in also if n in env and env[n] != image.get(n)}
     for name in sorted(stated.keys() & {"NCCL_TOPO_FILE", "NCCL_GRAPH_FILE"}):
         if not (file := Path(stated[name])).is_file():
             raise ValueError(f"{name}: no file at {file}; name another or unset it")

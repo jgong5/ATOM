@@ -170,6 +170,7 @@ def test_a_law_is_keyed_by_what_moves_its_time(monkeypatch, start, case, step, h
         ("NCCL_PROTO", "^LL128", []),
         ("RCCL_OVERRIDE_ALGO", "Tree", []),
         ("RCCL_OVERRIDE_PROTO", "LL", []),
+        ("RCCL_DIRECT_ALLGATHER_THRESHOLD", "-1", []),
         *((name, "7", [f"engine_config.{name}"]) for name in BUFFERS),
     ],
 )

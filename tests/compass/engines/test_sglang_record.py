@@ -80,6 +80,7 @@ def test_both_keys_state_what_sizes_rccl_where_ranks_connect(monkeypatch):
             with monkeypatch.context() as patch:
                 patch.setenv("NCCL_BUFFSIZE", "8")
                 patch.setenv("PYTORCH_ALLOC_CONF", "a:1")
+                patch.setenv("NCCL_GRAPH_REGISTER", "0")  # as SGLang itself does
                 assert sorted(differ(plain, key(*start))) == moved
 
 
