@@ -538,7 +538,8 @@ class StepRooflineBackend(CostBackend):
                 f"scale-up domain of {self.domain} devices"
             )
         p = parts(work, self.machine)
-        p["floor"] *= m.kernels
+        rows = sampled if m.head else tokens
+        p["floor"] *= m.kernels if m.lone is None or rows != 1 else m.lone
         kernel = max(KERNEL, key=p.get)
         won = [kernel, "comm"] if p[COMM[0]] + p[COMM[1]] else [kernel]
         notes = [s for w in won for f in reads[w] if (s := self._stated(f))]
