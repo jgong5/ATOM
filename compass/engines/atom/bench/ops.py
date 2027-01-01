@@ -4783,6 +4783,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         ]
         kept = graphs[at] if at in own or at in moved else {}
         graphs[at] = kept | _unread(held, at.seqs, near)
+        moved[at] = None
     # a run resumed into `out` keeps the rounds an earlier one wrote there
     rounds = [int(d.name[5:]) for d in out.glob("round*") if d.name[5:].isdigit()]
     first, layout = max(rounds, default=-1) + 1, layout_of(config)
@@ -4827,10 +4828,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
 
     decodes = [
         *rungs,
-        *sorted(
-            {s for s in [*own, *moved, *gathered, *between] if s.phase == "decode"},
-            key=str,
-        ),
+        *sorted({s for s in [*own, *moved, *gathered] if s.phase == "decode"}, key=str),
     ]
     measure_round(
         {(s, c): None for s in decodes for c in (min(contexts), max(contexts))}, 0
@@ -5620,13 +5618,14 @@ def _bent(points, steps=()) -> set:
     """The lower ends of the gaps either side of each middle point of three
     neighbours that launched one kernel and whose cold time the line through
     the outer two's prices more than `BENDS` off, over that cold time; and,
-    for a leaf of a kind in `steps`, of each gap whose ends are `_apart`."""
+    for a leaf of a kind in `steps`, of each gap whose ends are `_apart`. Three
+    may lie at one context, a leaf that holds no G measured at three."""
     ends = set()
     if steps and points[0][2]["op"] in steps:
         ends = {p[0] for p, q in itertools.pairwise(points) if _apart(p, q)}
     for p, q, r in zip(points, points[1:], points[2:]):
         y = [point[2]["cold_ns"] for point in (p, q, r)]
-        line = y[0] + (y[2] - y[0]) * (q[0] - p[0]) / (r[0] - p[0])
+        line = y[0] + (y[2] - y[0]) * (q[0] - p[0]) / (r[0] - p[0] or 1)
         if p[1] == q[1] == r[1] and abs(line - y[1]) > BENDS * y[1]:
             ends |= {p[0], q[0]}
     return ends

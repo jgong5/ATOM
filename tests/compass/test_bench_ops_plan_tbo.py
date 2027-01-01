@@ -267,9 +267,9 @@ def _us(leaf, real):
 def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # noqa
     """The plan's records over decode `steps` of `query` tokens a row, the rows
     each rank holds to the `pads` all pad to and cut at half of, and what
-    `OpGraphBackend` asks its price list of them: a MoE, a GEMM, an all-reduce
-    and an attention,
-    an argument of which changes at each second row. A rank that holds 0 is idle: its
+    `OpGraphBackend` asks its price list of them: a MoE, a GEMM, an all-reduce,
+    an attention, an argument of which changes at each second row, and the head of
+    a micro-batch of one row, which no whole step runs. A rank that holds 0 is idle: its
     line holds its dummy forward's row, which the group's tokens leave out. A step
     to None pads and cuts none, and its ranks past the first prefill the tokens
     they hold."""
@@ -301,8 +301,10 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
             ("w1", _t([8, 8, 8], "weight")),
         )
         gemm = _leaf("aiter.gemm", ("x", _t([shape.tokens, 8], "activation")))
-        sent = _t([3 * shape.tokens, 8], "activation")
-        return _graph(attn, gemm, _leaf(REDUCE, ("tensor", sent)), moe, layers=2)
+        reduce = _leaf(REDUCE, ("tensor", _t([3 * shape.tokens, 8], "activation")))
+        head = [_leaf("aiter.gemm", ("head", _t([1, 8], "activation")))]
+        head = head if shape.micro_batch and shape.tokens == 1 else []
+        return _graph(attn, gemm, reduce, moe, *head, layers=2)
 
     def measured(fn, config, todo, llc):
         got = _switching(fn, config, todo, llc)
@@ -355,9 +357,11 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
         # a second micro-batch of 3 rows, between two rungs
         ({(7, 7): 8}, 1, [1, 2, 4, 8]),
         ({(7, 7): 8}, 2, [1, 2, 4, 8]),
+        # a micro-batch of one row at three G, its head one leaf at one context
+        ({(3, 0): 4, (5, 0): 8, (9, 0): 16}, 1, [1, 2, 4, 8, 16]),
     ],
     ids=["3", "3-beside-1", "2-alone", "5", "6", "2-and-3-verify"]
-    + ["3-beside-idle", "3-beside-idle-verify", "7", "7-verify"],
+    + ["3-beside-idle", "3-beside-idle-verify", "7", "7-verify", "one-row-at-3-G"],
 )
 def test_a_split_decode_is_measured_at_each_leaf_and_real_rows_a_run_asks(
     bench, tmp_path, monkeypatch, steps, query, sizes  # noqa: F811
@@ -412,8 +416,8 @@ def test_rows_between_two_rungs_are_measured_at_the_leaves_no_rung_states_alone(
     bench, tmp_path, monkeypatch  # noqa: F811
 ):
     """`fit ops` reads the GEMM of 3 rows between its rungs' 2 and 4, an
-    all-reduce over its bytes, and the attention at no other rows: its argument is the one at 2 rows, not the one at 4.
-    """
+    all-reduce over its bytes, and the attention at no other rows: its argument
+    is the one at 2 rows, not the one at 4."""
     monkeypatch.setattr(CONFIG, "enable_tbo", True)
     monkeypatch.setattr(CONFIG, "enable_tbo_decode", True)
 
