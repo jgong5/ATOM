@@ -99,7 +99,7 @@ ATTENTION |= {f"attn.{s}" for s in ("kv_norm", "window_write", "wo_inverse_rope"
 SCORER = {f"attn.indexer.{s}" for s in ("wq_b", "weights_proj")}
 SCORER |= {f"attn.indexer.compressor.{s}" for s in ("wkv_gate", "norm")}
 HEAD = "hc_head", "norm", "lm_head"
-MOE = {"seam 1", "ffn.gate", "ffn.experts", "ffn.shared_experts"}
+MOE = {"seam 1", "ffn.gate", "ffn.experts.topk", "ffn.experts", "ffn.shared_experts"}
 MOE |= {f"ffn.shared_experts.{s}" for s in ("gate_up_proj", "w2")}
 
 
