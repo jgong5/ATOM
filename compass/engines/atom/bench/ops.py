@@ -4673,14 +4673,14 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     apart = dict.fromkeys([*own, *gathered])
     # the real MoE rows of each rung's steps and padded decode micro-batches, and
     # of these each of no G between two rungs, whose routed rows no rung's hold
-    real, between = defaultdict(set), set()
+    real, between = defaultdict(set), {}
     for s, line in steps:
         rung, n = s._replace(micro_batch=False), _real(line)
         if s.phase != "decode" or n is None or not (s.micro_batch or s in rungs):
             continue
         real[rung].add(n)
         if s.gathered is None and rung not in rungs:
-            between.add(s)
+            between[s] = None
     # first, so a graph only `trace ops --population` traces refuses before any
     # point; the rungs too, which a decode's drafter's leaf below may join
     widths = {
@@ -4688,7 +4688,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         for s in apart
         if s.phase == "decode"
     }
-    shapes = prefills | set(apart) | widths | set(rungs) | between
+    shapes = prefills | set(apart) | widths | set(rungs) | set(between)
     _load(store, config, args.store, shapes, graphs, None, atom_args, args.plan, own)
     for s in apart:
         if s.phase == "prefill":
