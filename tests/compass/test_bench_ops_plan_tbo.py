@@ -256,7 +256,7 @@ class _Noted(_Asked):
 
 def _us(leaf, real):
     """A MoE's microseconds, on a curve no two points' line reads a third of:
-    the square of its `real` rows, all where None, and one; an attention's one."""
+    the square of its `real` rows, all where None, and one; any other leaf's one."""
     if leaf["op"] != FUSED:
         return 1
     return 1 + (leaf["args"]["topk_ids"]["shape"][0] if real is None else real) ** 2
@@ -265,9 +265,11 @@ def _us(leaf, real):
 def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # noqa
     """The plan's records over decode `steps` of `query` tokens a row, the rows
     each rank holds to the `pads` all pad to and cut at half of, and what
-    `OpGraphBackend` asks its price list of them: a MoE and an attention, an
-    argument of which changes with its rows. A step to None pads and cuts none,
-    and its ranks past the first prefill the tokens they hold."""
+    `OpGraphBackend` asks its price list of them: a MoE, a GEMM and an attention,
+    an argument of which changes with its rows. A rank that holds 0 is idle: its
+    line holds its dummy forward's row, which the group's tokens leave out. A step
+    to None pads and cuts none, and its ranks past the first prefill the tokens
+    they hold."""
     (tmp_path / "pad" / "steps").mkdir(parents=True)
     (tmp_path / "pad" / "run.json").write_text("{}")
     drafts, lines = query - 1, []
@@ -279,7 +281,8 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
         line |= {"tbo_tokens": [[bs // 2 * query] * dp] * 2} if bs else {}
         for r, n in enumerate(held):
             rows = [[query, 900, True]] * n if bs or not r else [[n, n, False]]
-            lines.append(line | {"dp_rank": r, "rows": rows})
+            own = {"dp_rank": r, "rows": rows or [[query, query, True]]}
+            lines.append(line | own | {"is_dummy_run": not n})
             with (tmp_path / "pad" / "steps" / f"dp{r}.jsonl").open("a") as file:
                 file.write(json.dumps(lines[-1]) + "\n")
 
@@ -294,7 +297,8 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
             ("topk_ids", _t([rows, 2], "activation", dtype="torch.int32")),
             ("w1", _t([8, 8, 8], "weight")),
         )
-        return _graph(attn, moe, layers=2)
+        gemm = _leaf("aiter.gemm", ("x", _t([shape.tokens, 8], "activation")))
+        return _graph(attn, gemm, moe, layers=2)
 
     def measured(fn, config, todo, llc):
         got = _switching(fn, config, todo, llc)
@@ -322,7 +326,9 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
     backend = OpGraphBackend(
         SPEC, region, kv="bf16", dp=dp, drafts=drafts, price_list=noted
     )
-    op_coverage(backend, [("", own) for own in lines])
+    # a run without `enable_tbo_decode` cuts no decode
+    cut = {} if CONFIG.enable_tbo_decode else {"tbo_tokens": None}
+    op_coverage(backend, [("", own | cut) for own in lines])
     return records, noted.bounds
 
 
@@ -338,8 +344,14 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
         ({(6, 6): 6}, 1, [1, 2, 4, 6, 8]),
         # a step of no pad row whose drafter runs at the other's micro-batch's rung
         ({(2, 2): 2, (3, 3): 4}, 2, [1, 2, 4]),
+        ({(3, 0): 4}, 1, [1, 2, 4]),
+        ({(3, 0): 4}, 2, [1, 2, 4]),
+        # a second micro-batch of 3 rows, between two rungs
+        ({(7, 7): 8}, 1, [1, 2, 4, 8]),
+        ({(7, 7): 8}, 2, [1, 2, 4, 8]),
     ],
-    ids=["3", "3-beside-1", "2-alone", "5", "6", "2-and-3-verify"],
+    ids=["3", "3-beside-1", "2-alone", "5", "6", "2-and-3-verify"]
+    + ["3-beside-idle", "3-beside-idle-verify", "7", "7-verify"],
 )
 def test_a_split_decode_is_measured_at_each_leaf_and_real_rows_a_run_asks(
     bench, tmp_path, monkeypatch, steps, query, sizes  # noqa: F811
@@ -352,7 +364,7 @@ def test_a_split_decode_is_measured_at_each_leaf_and_real_rows_a_run_asks(
     assert all(r.get("micro_batch") for r in records if " G=" in r["shape"])
     held_out(params := fit(records))
     listed = PriceList(params)
-    assert {leaf["op"] for leaf, *_ in asked} == {"aiter.attn", FUSED}
+    assert {leaf["op"] for leaf, *_ in asked} == {"aiter.attn", "aiter.gemm", FUSED}
     for leaf, bound, work in asked:
         got = listed.price((leaf, bound, work))
         us = _us(leaf, bound[6])
@@ -363,17 +375,37 @@ def test_a_split_decode_is_measured_at_each_leaf_and_real_rows_a_run_asks(
     "pads, step, real",
     [
         ("rung", {(3, 3): 4}, {"decode B=4 R=1", "decode B=4 R=6"}),
-        ("target_bs", {(3, 3): 4}, set()),
+        ("target_bs", {(3, 3): 4}, {"decode B=4 R=1", "decode B=4 R=6"}),
+        ("target_bs", {(3,): 4}, {"decode B=4 R=1", "decode B=4 R=3"}),
+        ("rung", {(3, 0): 4}, {"decode B=4 R=1", "decode B=4 R=3"}),
         # beside a rank that prefills 37 tokens: G=40, every row real
         ("rung", {(3, 37): None}, set()),
     ],
-    ids=["rung", "target_bs", "beside-a-prefill"],
+    ids=["rung", "target_bs", "target_bs-alone", "beside-idle", "beside-a-prefill"],
 )
 def test_a_decode_no_split_cuts_plans_its_rung_s_real_rows_alone(
     bench, tmp_path, monkeypatch, pads, step, real  # noqa: F811
 ):
     monkeypatch.setattr(CONFIG, "enable_tbo", True)
 
-    records, _ = _padded(bench, tmp_path, monkeypatch, step, 1, [1, 2, 4], pads)
+    records, asked = _padded(bench, tmp_path, monkeypatch, step, 1, [1, 2, 4], pads)
 
     assert {r["shape"] for r in records if " R=" in r["shape"]} == real
+    ran = {bound[6] for leaf, bound, _ in asked if leaf["op"] == FUSED}
+    assert not real or {f"decode B=4 R={n}" for n in ran} <= real
+    # an idle rank's own row, of one token of context, is no step's
+    assert 1 not in {r["context"] for r in records}
+
+
+def test_rows_between_two_rungs_are_measured_at_the_leaves_no_rung_states_alone(
+    bench, tmp_path, monkeypatch  # noqa: F811
+):
+    """`fit ops` reads the GEMM of 3 rows between its rungs' 2 and 4, and the
+    attention at no other rows: its argument is another number at each."""
+    monkeypatch.setattr(CONFIG, "enable_tbo", True)
+    monkeypatch.setattr(CONFIG, "enable_tbo_decode", True)
+
+    steps, sizes = {(7, 7): 8}, [1, 2, 4, 8]
+    records, _ = _padded(bench, tmp_path, monkeypatch, steps, 1, sizes)
+
+    assert {r["op"] for r in records if r["shape"] == "decode B=3"} == {"aiter.attn"}

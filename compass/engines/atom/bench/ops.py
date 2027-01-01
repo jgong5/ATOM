@@ -4737,11 +4737,17 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     }
     shapes = prefills | set(apart) | widths | set(rungs)
     _load(store, config, args.store, shapes, graphs, None, atom_args, args.plan, own)
+    between = {}  # by a micro-batch's width no rung has, the leaves asked there
     for s in apart:
         if s.phase == "prefill":
             prefills.add(s)
             continue
-        width = graphs[decode(s.seqs)._replace(verifies=s.verifies)]
+        at = decode(s.seqs)._replace(verifies=s.verifies)
+        width = graphs[at]
+        if s.micro_batch and at not in rungs:
+            between.setdefault(at, {}).update(
+                (sig, leaf) for sig, leaf in graphs[s].items() if sig in width
+            )
         graphs[s] = {sig: leaf for sig, leaf in graphs[s].items() if sig not in width}
     # a leaf of a drafter's graphs is a point at each shape a run asks it at
     # (`_drafter_at`), its later passes' under DP among them: a prefill's at
@@ -4768,6 +4774,15 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                     graphs.setdefault(at, {})[sig] = leaf
                     moved[at] = None
     prefills |= {s for s in moved if s.phase == "prefill"}
+    # a run asks a micro-batch's leaves that hold no G at its own rows: where no
+    # rung has them, only the leaves `fit ops` reads off no rungs are points there
+    stated = {r: _integers(graphs[r]) for r in rungs} if between else {}
+    for at, held in between.items():
+        near = [
+            (r.seqs, read) for r, read in stated.items() if r.verifies == at.verifies
+        ]
+        kept = graphs[at] if at in own or at in moved else {}
+        graphs[at] = kept | _unread(held, at.seqs, near)
     # a run resumed into `out` keeps the rounds an earlier one wrote there
     rounds = [int(d.name[5:]) for d in out.glob("round*") if d.name[5:].isdigit()]
     first, layout = max(rounds, default=-1) + 1, layout_of(config)
@@ -4812,7 +4827,10 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
 
     decodes = [
         *rungs,
-        *sorted({s for s in [*own, *moved, *gathered] if s.phase == "decode"}, key=str),
+        *sorted(
+            {s for s in [*own, *moved, *gathered, *between] if s.phase == "decode"},
+            key=str,
+        ),
     ]
     measure_round(
         {(s, c): None for s in decodes for c in (min(contexts), max(contexts))}, 0
@@ -4827,11 +4845,11 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                         fam = _family(shape, at, op["op"], sig, dependent)[0]
                         want[shape, at].add(fam)
     # each rung's and micro-batch's routed leaves at each count of real rows its MoE
-    # ran (`_real`) and at one row's tokens, at the least context unless their kind
-    # depends on it: a leaf round 0 routed, or drew at the reach table, refused
-    # there or not, whose ids are all the rows its MoE runs, not a drafter's. A
-    # ladder's points read over `fit ops`' 5% off the line through their
-    # neighbours, the time bending under one kernel
+    # ran (`_real`), at a step padded to a rung it replays no graph of too, and at
+    # one row's tokens, at the least context unless their kind depends on it: a leaf
+    # round 0 routed, or drew at the reach table, refused there or not, whose ids are
+    # all the rows its MoE runs, not a drafter's. A ladder's points read over `fit
+    # ops`' 5% off the line through their neighbours, the time bending under one kernel
     if routed := [
         (k, r) for k, r in done.items() if r.get("routing") or r.get("reach")
     ]:
@@ -4841,6 +4859,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         real = defaultdict(set)
         for s, line in steps:
             half = s.phase == "decode" and s.micro_batch
+            if s.phase == "decode" and s.width:  # its MoE runs at its width
+                s = s._replace(tokens=s.width, seqs=s.width, width=None)
             if (half or s in rungs) and (n := _real(line)) is not None:
                 real[s._replace(micro_batch=False)].add(n)
         for (text, context, sig), r in routed:
@@ -5112,6 +5132,39 @@ def parts(names, config) -> list:
             reads += [(DRAFT_KV, shape, True, KV)] * (samples and spec.use_dspark())
         steps.append((line, reads))
     return steps
+
+
+def _integers(graph) -> dict:
+    """The integers of each leaf `graph` holds, by the leaf less its integers, as
+    `fit ops` groups leaves over the decode's rows."""
+    from compass.pricing.op.fit.ops import _ints, skeleton
+
+    found = defaultdict(list)
+    for sig in graph:
+        found[skeleton("decode", sig)].append(_ints(json.loads(sig)))
+    return found
+
+
+def _unread(leaves: dict, rows: int, rungs) -> dict:
+    """Those of a graph's `leaves`, by signature, that `fit ops` reads at `rows`
+    between no two of `rungs`, each its rows and its graph's leaves (`_integers`):
+    it reads one at each rung that holds its integers, but for those that are the
+    rows there, or one more, as they are here. A collective it reads over its
+    bytes."""
+    unread = {}
+    for sig, leaf in leaves.items():
+        ((skel, (ints,)),) = _integers([sig]).items()
+        at = [
+            n
+            for n, found in rungs
+            if any(
+                all(a == b or a - n == b - rows in (0, 1) for a, b in zip(got, ints))
+                for got in found.get(skel, ())
+            )
+        ]
+        if not exchange(leaf[0]) and not (at and min(at) < rows < max(at)):
+            unread[sig] = leaf
+    return unread
 
 
 def _ran_on(names) -> int:
