@@ -243,7 +243,7 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
   would take 7.0 us more (0.17%).
 - On Triton and aiter a DeepSeek prefill copies Q's rotated half back into Q after SGLang's own rotary embedding for a
   `rope_scaling`, whose add could write it there. Not priced: on one MI455X B0, the prefill above would take
-  5.8 us more (1.4%). After aiter's, which rotates Q in place, PyTorch launches no such copy.
+  5.8 us more (1.5%). After aiter's, which rotates Q in place, PyTorch launches no such copy.
 - aiter's rotary embedding for DeepSeek's kind of `rope_scaling` clones the rotated K on a step of one token, in one
   launch a layer. A decode then joins K into a new tensor, and could read the rotated K itself. Not priced: on one
   MI308X, a decode of one row at 512 tokens by DeepSeek-V3, cut to 3 dense layers, not compiled, would take 5.3 us more (0.6%).
