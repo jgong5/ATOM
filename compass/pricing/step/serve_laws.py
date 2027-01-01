@@ -76,6 +76,27 @@ def tokenizer_alone(run: Mapping) -> dict:
     return {**run, "host": host}
 
 
+def pick_side(
+    run: dict, engine: str, field: str, roles: Mapping[str, str], side: str | None
+) -> None:
+    """Replace each law `run` lists an entry a side of by the one fitted under this
+    process's `side`, as ATOM picks a stage's; refused where not exactly one was. The
+    step law's key is its entry's field `engine`; a key states its server's role, one of
+    `roles` by side, in `field`."""
+    for law, key in ((STEP_LAW, engine), ("host", "key")):
+        listed = run.get(law)
+        if not isinstance(listed, list):
+            continue
+        fitted = [(entry.get(key) or {}).get(field) for entry in listed]
+        own = [e for e, role in zip(listed, fitted) if roles.get(role, "") == side]
+        if len(own) != 1:
+            raise ValueError(
+                f"{law}: side {side} takes the one entry fitted under its own "
+                f"{field}, and the run file's were fitted under {fitted}"
+            )
+        run[law] = own[0]
+
+
 def _check_intake(run: Mapping) -> None:
     """Refuse an ``http_intake`` term stated otherwise than the engines' fits write it."""
     host = run.get("host")

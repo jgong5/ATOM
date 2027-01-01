@@ -39,6 +39,11 @@ KEY = {
     "quantization": None,
     "tp_size": 1,
 }
+WIDTHS = {
+    "num_attention_heads": 32,
+    "num_key_value_heads": 8,
+    "intermediate_size": 12288,
+}
 
 
 @pytest.fixture
@@ -54,10 +59,11 @@ def command(monkeypatch, tmp_path):
         return {rows: [PRODUCT_S * rows * (1 + x) for x in off] for rows in calls}
 
     def products(config, rows, step=None, layer=None):
+        launches.config = config
         assert (layer.func, layer.keywords) == (print, {"otype": torch.bfloat16})
         return lambda n: None
 
-    server = NS(resolve_once=lambda: None)
+    server = NS(resolve_once=lambda: None, tp_size=1)
     key, resolved = {**KEY}, NS(context_length=262144)
     for name, held_by in {
         "aiter.tuned_gemm": NS(tgemm=NS(mm=print)),
@@ -66,9 +72,11 @@ def command(monkeypatch, tmp_path):
         "sglang.srt.server_args": NS(prepare_server_args=lambda flags: server),
     }.items():
         monkeypatch.setitem(sys.modules, name, held_by)
-    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")  # put back after `main` sets it
+    for name in "HIP_VISIBLE_DEVICES", "NCCL_CUMEM_ENABLE":
+        monkeypatch.setenv(name, "")  # put back after `main` sets it
+    monkeypatch.delenv("NCCL_CUMEM_ENABLE")
     monkeypatch.setattr(serve_record, "reader", lambda: "{} GB read".format)
-    monkeypatch.setattr(laws, "key", lambda *_: key)
+    monkeypatch.setattr(laws, "key", lambda *_: {**key})
     monkeypatch.setattr(serve_record, "timed", timed)
     monkeypatch.setattr(serve_record, "products", products)
     monkeypatch.setattr(serve_record, "_card", lambda gpu: gpu)
@@ -77,7 +85,7 @@ def command(monkeypatch, tmp_path):
     monkeypatch.setattr("compass.cost.measure._platform", lambda gpus: defaultdict(str))
     monkeypatch.setattr("compass.cost.measure._quiet", lambda gpus, when: None)
     config = {"architectures": [operators.MODEL], "num_hidden_layers": LAYERS}
-    config |= {"torch_dtype": "bfloat16"}
+    config |= {"torch_dtype": "bfloat16"} | WIDTHS
     out = tmp_path / "operators.json"
     flags = ["--gpu", "1", "--host", "n", "--image", "sha256:a", "--rows", "3"]
     flags += ["--model", str(tmp_path), "--out", str(out)]
@@ -88,7 +96,9 @@ def command(monkeypatch, tmp_path):
         operators.main([*flags, *more])
         return json.loads(out.read_text())
 
-    return NS(main=main, launched=launched, key=key, resolved=resolved)
+    launches = NS(main=main, launched=launched, key=key, resolved=resolved)
+    launches.server = server
+    return launches
 
 
 def test_the_command_writes_the_products_alone(command):
@@ -101,6 +111,20 @@ def test_the_command_writes_the_products_alone(command):
     assert Operators(told["operators"]).seconds(3) == LAYERS * products_s[-1]
     # Each is behind the kernel that only reads.
     assert command.launched == [(n, 9, "8 GB read") for n in (1, 2, 3)]
+    # They are the same on either server of a pair, so the file holds for both.
+    assert {*KEY} - {*told["key"]} == {"disaggregation_mode"}
+
+
+def test_a_tp_ranks_products_are_timed_at_its_width(command, monkeypatch, capsys):
+    command.server.tp_size = command.key["tp_size"] = 2
+    assert command.main()["key"]["tp_size"] == 2
+    assert {k: command.config[k] for k in WIDTHS} == {
+        k: v // 2 for k, v in WIDTHS.items()
+    }
+    monkeypatch.setattr(serve_record, "reader", lambda: pytest.fail("card opened"))
+    with pytest.raises(SystemExit):
+        command.main(num_key_value_heads=1)
+    assert "does not divide num_key_value_heads, 1" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -114,7 +138,6 @@ def test_the_command_writes_the_products_alone(command):
         ("prefill_attention_backend", "triton"),
         ("decode_attention_backend", "triton"),
         ("page_size", 16),
-        ("tp_size", 2),
         ("dp_size", 2),
         ("disaggregation_mode", "prefill"),
         ("disaggregation_transfer_backend", "nixl"),

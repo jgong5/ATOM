@@ -30,7 +30,8 @@ from compass.pricing.step import serve_fit, serve_record, step_linear_fit
 def resolved(decode="full", prefill="disabled", bs=(1, 2, 4), overlap=True, **moved):
     graphs = NS(decode=NS(bs=[*bs], backend=decode), prefill=NS(backend=prefill))
     asked = {"disable_overlap_schedule": not overlap, "disable_cuda_graph_padding": 0}
-    stated = dict.fromkeys(laws.RECORDED) | RESOLVED | record.TIMED | asked | moved
+    stated = dict.fromkeys(laws.RECORDED) | RESOLVED | record.TIMED | asked
+    stated |= {"tp_size": 1} | moved
     return NS(**stated, cuda_graph_config=graphs)
 
 
@@ -66,6 +67,20 @@ def test_the_host_laws_key_moves_with_what_the_host_does(
     image = given.pop("image", "sha256:a")
     key = laws.host_key(server_args(**given), resolved(**view), NS(), image)
     assert list(differ(plain, key)) == ([moved] if moved else [])
+
+
+def test_both_keys_state_what_sizes_rccl_where_ranks_connect(monkeypatch):
+    for tp, moved in (1, ["PYTORCH_ALLOC_CONF"]), (
+        2,
+        ["NCCL_BUFFSIZE", "PYTORCH_ALLOC_CONF"],
+    ):
+        start = server_args(tp_size=tp), resolved(tp_size=tp), NS(), "sha256:a"
+        for key in laws.key, laws.host_key:
+            plain = key(*start)
+            with monkeypatch.context() as patch:
+                patch.setenv("NCCL_BUFFSIZE", "8")
+                patch.setenv("PYTORCH_ALLOC_CONF", "a:1")
+                assert sorted(differ(plain, key(*start))) == moved
 
 
 class Event:
@@ -118,7 +133,9 @@ def serve(monkeypatch, tmp_path):
 
     device.event, device.event_s = event, 0
     streams = NS(current_stream=lambda: 0, stream=contextlib.nullcontext)
-    monkeypatch.setattr(serve_record, "torch", device.torch())
+    faked, joined = device.torch(), []
+    faked.distributed = NS(all_reduce=lambda one, group: joined.append(group))
+    monkeypatch.setattr(serve_record, "torch", faked)
     monkeypatch.setattr(record, "torch", NS(cuda=streams))
     monkeypatch.setattr(record, "time", NS(monotonic=lambda: device.now))
     monkeypatch.setattr(node, "loaded", lambda: lambda: (int(device.blocked * 1e9), 0))
@@ -132,8 +149,21 @@ def serve(monkeypatch, tmp_path):
     def tick(ms):
         device.now += ms / 1e3
 
-    def run(batches, overlap=True, hold=True, event_ms=0, between=(0,) * 6, **moved):
+    def run(
+        batches,
+        overlap=True,
+        hold=True,
+        tp=0,
+        dp=None,
+        event_ms=0,
+        between=(0,) * 6,
+        **moved,
+    ):
         device.event_s = event_ms / 1e3
+        ranks = NS(tp_rank=tp, dp_rank=dp, tp_size=moved.get("tp_size", 1))
+        ranks.tp_group = NS(device_group="tp" if ranks.tp_size > 1 else None)
+        context = NS(get_parallel=lambda: ranks)
+        monkeypatch.setitem(sys.modules, srt + "runtime_context", context)
         view = NS(resolved_view=lambda args: resolved(overlap=overlap, **moved))
         monkeypatch.setitem(sys.modules, srt + "arg_groups.overrides", view)
         monkeypatch.setenv(plugin.RECORD_ENV, json.dumps(told | {"hold": hold}))
@@ -162,7 +192,8 @@ def serve(monkeypatch, tmp_path):
                 copy_done=done, can_run_cuda_graph=batch.graph, delay_sample_func=None
             )
 
-        scheduler, last = NS(server_args=server_args()), None
+        widths = {"tp_size": ranks.tp_size, "dp_size": 1 if dp is None else 2}
+        scheduler, last = NS(server_args=server_args(**widths)), None
         scheduler.model_worker = NS(model_runner=None)
         for batch in batches:
             ingest(lambda scheduler: tick(2), scheduler)
@@ -177,6 +208,7 @@ def serve(monkeypatch, tmp_path):
         (tmp_path / "node.json").write_text(json.dumps(ended))
         return serve_record.read(tmp_path)
 
+    run.joined = joined
     return run
 
 
@@ -263,9 +295,44 @@ def test_a_serve_with_stamps_alone_holds_no_step(serve):
     assert "device_s" not in recorded["steps"][0]
 
 
+def test_each_rank_writes_its_own_file_and_the_first_the_passes(serve, tmp_path):
+    with pytest.raises(ValueError, match="holds 1 of DP rank 0's 2 TP ranks' files"):
+        serve(LOAD, hold=False, tp_size=2)
+    assert set(serve.joined) == {"tp"}  # their long kernels end together
+    steps = serve(LOAD, hold=False, tp=1, tp_size=2)["steps"]
+    assert [s["kind"] for s in steps].count("idle") == 2
+    worker, engine = tmp_path / "worker-dp0-1.jsonl", tmp_path / "engine-dp0.jsonl"
+    rows = [json.loads(line) for line in worker.read_text().splitlines()[1:]]
+    assert [r["tokens"] for r in rows] == [
+        sum(r.query_tokens for r in s["requests"]) for s in steps if s["requests"]
+    ]
+    assert "idle" not in {r["kind"] for r in rows}
+    assert len(engine.read_text().splitlines()) == 1 + len(steps)
+    rows = worker.read_text().splitlines(keepends=True)
+    worker.write_text("".join(rows[:-1]))  # as a stop may leave it
+    assert serve_record.read(tmp_path)["steps"]
+    worker.write_text("".join(rows[:-2]))
+    with pytest.raises(ValueError, match="launched lines: one ends early"):
+        serve_record.read(tmp_path)
+    ran = [step(6, 6), *LOAD[1:]]  # another batch than the first rank's
+    with pytest.raises(ValueError, match="files are of different steps"):
+        serve(ran, hold=False, tp=1, tp_size=2)
+
+
+def test_each_dp_rank_writes_its_own_files(serve, tmp_path):
+    with pytest.raises(ValueError, match="holds 1 DP ranks' files, not every one's"):
+        serve(LOAD, dp=0)
+    steps = serve(LOAD[:3], dp=1)["steps"]
+    assert {s["dp"] for s in steps} == {0, 1}
+    assert {p.name for p in tmp_path.glob("*-dp1*")} == {
+        "engine-dp1.jsonl",
+        "worker-dp1-0.jsonl",
+    }
+
+
 def test_a_start_or_a_pass_the_recorder_does_not_time_is_refused(serve):
     with pytest.raises(ValueError, match="the recorder times a start of .* not"):
-        serve(LOAD, tp_size=2)
+        serve(LOAD, pp_size=2)
     other = step(8)
     other.graph = False  # as SGLang does with a batch a graph does not fit
     with pytest.raises(ValueError, match="SGLang replayed a graph, or did not"):
@@ -380,16 +447,16 @@ LONE = [[(size,)] for size in (100, 200, 400, 800) for _ in range(5)]
 
 
 def test_the_api_servers_stamps_give_the_seconds_of_each_requests_intake(api_server):
-    # Neither an encode, which the tokenizer term prices, nor another route's
-    # request is in them, nor an output between two requests or amid one.
+    # Text prompts are in them, less their encodes, which the tokenizer term prices. No
+    # other route's request is, nor an output between two requests or amid one.
     other = [[(300, True)], [(300, False, "/generate")], [(300, True)] * 3]
     other.append([(300, False, "/v1/completions", True)])
     stamps = api_server(*LONE, *other, *LONE, [(300,)] * 8, [(300,)] * 32)
     term, report = step_linear_fit.fit_intake([stamps], busy=[None])
     want = {"fixed_s": 8e-4, "per_byte_s": 1e-6, "idle_s": 7e-4}
     assert {k: term[k] for k in want} == pytest.approx(want)
-    assert term["bytes"] == [100, 800] and report["samples"] == 40
-    assert (report["busy"]["periods"], report["busy"]["requests"]) == (2, 40)
+    assert term["bytes"] == [100, 800] and report["samples"] == 41
+    assert (report["busy"]["periods"], report["busy"]["requests"]) == (3, 43)
 
 
 SILENT, THRICE, LATE = [

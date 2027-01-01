@@ -14,8 +14,10 @@ from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
-from test_sglang_memory import SPEC, server_args
+from test_sglang_memory import SPEC, entry, server_args
+from test_sglang_memory import image as rccl  # noqa: F401  # a fixture
 from test_sglang_pd import (  # noqa: F401  # two fixtures among them
+    MEMBER,
     PD,
     SINGLE,
     _publish,
@@ -136,18 +138,29 @@ HOST = {
 }
 
 
-def _resolved(overlap=True, graphs="full"):
+ALONE = {"disaggregation_mode": "null"}
+
+
+def _resolved(overlap=True, graphs="full", **server):
     graphs = NS(decode=NS(bs=[4], backend=graphs), prefill=NS(backend="disabled"))
-    view = NS(**RESOLVED | {"tp_size": 1}, cuda_graph_config=graphs)
+    view = NS(**RESOLVED | {"tp_size": 1} | ALONE | server, cuda_graph_config=graphs)
     view.disable_overlap_schedule = not overlap
     return view
 
 
-def _keys(overlap=True):
-    """Both laws' keys, as the recorder of an overlap start or another writes them."""
+def _wide(server):
+    """The arguments of `server`'s widths."""
+    return server_args(
+        **{k: v for k, v in server.items() if k in ("tp_size", "dp_size")}
+    )
+
+
+def _keys(overlap=True, **server):
+    """Both laws' keys, as the recorder of an overlap start or another of the settings
+    `server` writes them."""
     envs = sys.modules["sglang.srt.environ"].envs
     return {
-        kind.value: key(server_args(), _resolved(overlap), envs, IMAGE)
+        kind.value: key(_wide(server), _resolved(overlap, **server), envs, IMAGE)
         | keyed_platform(kind, machine_platform(SPEC))
         for kind, key in (
             (Kind.STEP_LINEAR_LAW, laws.key),
@@ -272,19 +285,17 @@ def start(sgl, registered, monkeypatch):  # noqa: F811
     overlap schedule or not, its decode graphs by the backend `graphs`."""
 
     def start(run, server=(), overlap=True, graphs="full"):
-        view = NS(resolved_view=lambda args: _resolved(overlap, graphs))
+        server = ALONE | dict(server)
+        view = NS(resolved_view=lambda args: _resolved(overlap, graphs, **server))
         monkeypatch.setitem(sys.modules, "sglang.srt.arg_groups", NS())
         monkeypatch.setitem(sys.modules, "sglang.srt.arg_groups.overrides", view)
         roofline = None if run.get("step_linear") else True
         priced = {"step_roofline": roofline, "sglang_image": IMAGE} | run
-        base = SINGLE if "disaggregation_mode" in dict(server) else PD
-        _serve(sgl, base | priced, dict(server))
+        base = SINGLE if server["disaggregation_mode"] == "null" else PD
+        _serve(sgl, base | priced, server)
         return _publish(registered)
 
     return start
-
-
-ALONE = {"disaggregation_mode": "null"}
 
 
 def test_a_record_of_graph_decodes_and_idle_passes_gives_the_laws_a_run_prices_by(
@@ -366,6 +377,11 @@ def test_operators_without_a_layers_products_name_the_command_that_times_them():
         Operators({**OPERATORS, "products_s": None})
 
 
+PREFILL_SERVER = {"disaggregation_mode": "prefill"}
+DECODE_SERVER = {"disaggregation_mode": "decode"}
+TP2 = [entry(server_args(tp_size=2), MEMBER)]
+
+
 @pytest.mark.parametrize(
     "at, value, server, match",
     [
@@ -395,14 +411,8 @@ def test_operators_without_a_layers_products_name_the_command_that_times_them():
             ALONE,
             "http_intake is .*: st",
         ),
-        ("", 0, ALONE | {"tp_size": 2}, "this is TP 2, DP 1: .* step roofline"),
-        (
-            "data_parallel_size",
-            2,
-            ALONE | {"dp_size": 2, "load_balance_method": "round_robin"},
-            "this is TP 1, DP 2: ",
-        ),
-        ("", 0, {}, "this is a prefill server: "),
+        ("memory_readings", TP2, ALONE | {"tp_size": 2}, "sglang_key is .*: tp_size 1"),
+        ("", 0, PREFILL_SERVER, "sglang_key is .*: disaggregation_mode 'null'"),
     ],
 )
 def test_a_start_the_laws_are_not_of_is_refused_by_name(
@@ -413,6 +423,7 @@ def test_a_start_the_laws_are_not_of_is_refused_by_name(
     linear["decode"] = {"graph": {}}
     told = {"key": keys[Kind.HOST_LAWS.value], "node": NODE, "laws": HOST}
     run = json.loads(json.dumps({"step_linear": linear, "host": told}))
+    run["memory_readings"] = PD["memory_readings"]
     *path, last = at.split(" ")
     held = run
     for name in path:
@@ -421,6 +432,57 @@ def test_a_start_the_laws_are_not_of_is_refused_by_name(
         held[last] = json.loads(json.dumps(value))  # as a run file holds it
     with pytest.raises(ValueError, match=match):
         start(run, server)
+
+
+def _entries(*servers):
+    """A run file's laws, an entry of each for each of `servers`, by its own keys."""
+    keys = [_keys(**server) for server in servers]
+    told = json.loads(json.dumps(HOST))  # as a run file holds it
+    node = {"node": NODE}
+    step = node | {"decode": {"graph": {}}}
+    steps = [{"sglang_key": k[Kind.STEP_LINEAR_LAW.value]} | step for k in keys]
+    hosts = [{"key": k[Kind.HOST_LAWS.value], "laws": told} | node for k in keys]
+    return {"step_linear": steps, "host": hosts}
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        ALONE | {"tp_size": 2},
+        ALONE | {"dp_size": 2, "load_balance_method": "round_robin"},
+    ],
+)
+def test_a_wider_server_starts_on_laws_of_its_own_start(start, server):
+    run = {law: entry for law, [entry] in _entries(server).items()}
+    run["memory_readings"] = [entry(_wide(server), MEMBER)]
+    if server.get("dp_size"):
+        run["data_parallel_size"] = 2
+    start(run, server)
+    moved = "dp_size None" if server.get("dp_size") else "tp_size 1"
+    run |= {law: entry for law, [entry] in _entries(ALONE).items()}
+    with pytest.raises(ValueError, match=f"is another .*: {moved}"):
+        start(run, server)
+
+
+@pytest.mark.parametrize("server", [PREFILL_SERVER, DECODE_SERVER])
+def test_a_pairs_server_takes_the_laws_of_its_side_alone(start, server):
+    [other] = [s for s in (PREFILL_SERVER, DECODE_SERVER) if s != server]
+    start(_entries(PREFILL_SERVER, DECODE_SERVER), server)
+    side = {"prefill": "P", "decode": "D"}[server["disaggregation_mode"]]
+    for wrong in ([other], [other, ALONE], [server, server]):
+        with pytest.raises(
+            ValueError, match=f"^step_linear: side {side} takes the one"
+        ):
+            start(_entries(*wrong), server)
+    # Each entry in the other's place, as a run file that swaps the two directories.
+    both = _entries(server, other)
+    for law, key in ("step_linear", "sglang_key"), ("host", "key"):
+        mine, theirs = both[law]
+        mine[key], theirs[key] = theirs[key], mine[key]
+    start(both, server)
+    alone = {law: entries[0] for law, entries in _entries(other).items()}
+    with pytest.raises(ValueError, match="sglang_key is .*: disaggregation_mode"):
+        start(alone, server)
 
 
 def test_a_server_that_replays_no_graph_takes_a_law_without_their_vector(fitted, start):
@@ -497,6 +559,10 @@ def test_a_normal_record_of_no_graph_and_no_held_step_names_the_held_step(
     assert "no held step's device_s, so there is no" in capsys.readouterr().err
 
 
+def _steps(split, record):
+    return split._steps(record, 0, serve_record.read(record)["steps"])
+
+
 SPLIT = Path(__file__).parents[3] / "scripts/compass/acceptance/sglang_laws.py"
 
 
@@ -507,6 +573,41 @@ def split():
     return module
 
 
+def test_a_simulated_loop_sends_on_connections_of_their_own(
+    split, monkeypatch, tmp_path
+):
+    """So a simulated server takes a burst in as sent, not smallest first."""
+
+    class Clock(NS):
+        now = 0.0
+        stamp_send = staticmethod(lambda channel: (0.0, 7))
+
+        def next_event(self, until):
+            self.now = until
+
+    def post(address, path, body, headers):
+        raise InterruptedError(headers["tracestate"])
+
+    table = NS(channels_from=lambda me: [NS(name="asked")], channels_into=lambda me: [])
+    spec = {"clock_endpoint": ""}
+    monkeypatch.setenv("ATOM_COMPASS_RUN", "{}")
+    monkeypatch.setattr("compass.core.runfile.spec", lambda: spec)
+    monkeypatch.setattr("compass.engines.topology", lambda run: (table, None))
+    monkeypatch.setattr("compass.core.clock_transport.connect", lambda *a: None)
+    monkeypatch.setattr("compass.core.runtime.LPRuntime", lambda *a: Clock())
+    monkeypatch.setattr(split, "_post", post)
+    with pytest.raises(InterruptedError, match=r"7;n:1$"):
+        split.loops("", "m", "6180", str(tmp_path / "out"), "sglang")
+
+
+def test_a_dp_ranks_load_names_its_rank_in_each_request(split, monkeypatch, tmp_path):
+    named = '"routed_dp_rank": 1'
+    monkeypatch.setattr(split, "complete", lambda _, b: b[0].index(named.encode()))
+    monkeypatch.setattr(split, "_post", lambda *sent: sys.exit(sent[2]))
+    with pytest.raises(SystemExit, match=named):
+        split.drive("", "m", "6180", str(tmp_path / "log"), "dp2", "1")
+
+
 def test_split_replays_a_serve_by_the_laws_as_a_worker_charges_them(
     sgl, split, monkeypatch, tmp_path  # noqa: F811
 ):
@@ -514,7 +615,7 @@ def test_split_replays_a_serve_by_the_laws_as_a_worker_charges_them(
     (tmp_path / "host.json").write_text(json.dumps({"laws": HOST}))
     D = 5e-3  # past a launch, so that the second step waits for the first
     monkeypatch.setattr(split, "_law", lambda laws: lambda step: step["D"])
-    first, *others = split._steps(tmp_path / "record")
+    first, *others = _steps(split, tmp_path / "record")
     alone = [s for s in others if "W_graph" in s and not s["graph_rows"]]
     steps = [first | {"D": D}, first | {"D": D, "now": first["launch_end"]}]
     # Two prompt steps on an idle card, past their launch: the law prices one of them.
@@ -543,7 +644,7 @@ def test_split_starts_an_eager_step_on_an_idle_card_after_its_wait(
     sgl, split, tmp_path  # noqa: F811
 ):
     _record(tmp_path / "record", exposed=True)
-    steps = [s for s in split._steps(tmp_path / "record") if "W_graph" in s]
+    steps = [s for s in _steps(split, tmp_path / "record") if "W_graph" in s]
     assert {s["graph_rows"] for s in steps} == {4, None}
     for s in steps:  # a graph's own seconds hold it
         wait = 0 if s["graph_rows"] else s["W_graph"]
@@ -570,7 +671,7 @@ def test_split_finds_the_card_idle_only_where_the_worker_did(
         head, first = file.read_text().splitlines()[:2]
         ran = [json.dumps(json.loads(first) | line) for line in lines]
         file.write_text("\n".join([head, *ran, ""]))
-    steps = split._steps(out)
+    steps = _steps(split, out)
     assert [s["step"] for s in steps if s["before"] < s["launched"]] == [0, 3, 6]
     # In us: only step 5 ends by its events, 120 before its result.
     by_hand = [1100, 2100, 3100, 4200, 5200, 6080, 7300, 8300]
@@ -579,6 +680,75 @@ def test_split_finds_the_card_idle_only_where_the_worker_did(
         wait = 0 if last["graph_rows"] else last["W_graph"]
         assert step["before"] == last["end"] == end
         assert last["took"] == (last["end"] - last["started"], wait)
+
+
+@pytest.mark.parametrize(
+    "ranks, slow, late",  # how much TTFT and TPOT, in ms, of the turn each prompt began
+    [
+        (["dp0", "dp1"], "dp0", [(3, 1), (0, 0)]),
+        (["dp0", "dp1"], "dp1", [(0, 0), (3, 1)]),
+        (["prefill", "decode"], "prefill", [(1, 0)]),
+        (["prefill", "decode"], "decode", [(2, 1)]),
+    ],
+)
+def test_split_moves_a_turn_by_the_steps_of_the_servers_it_was_on(
+    sgl, split, monkeypatch, tmp_path, capsys, ranks, slow, late  # noqa: F811
+):
+    """The step law gives each step of the rank or side `slow` 1 ms too much."""
+    pair, run = "decode" in ranks, tmp_path / "run"
+    laws_of = [tmp_path / "laws" / side for side in (ranks if pair else [""])]
+    if pair:
+        run.mkdir()
+    for i, rank in enumerate(ranks):
+        out = run / rank if pair else run
+        if pair or not i:
+            _record(out)
+            rows = [{"at": n, "time": n + 1e3, "s": 1, "busy": 0} for n in (0, 999)]
+            (out / "host.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            (out / "server.log").write_text("max_total_num_tokens=9000, ")
+            continue
+        worker = (out / "worker-dp0-0.jsonl").read_text()
+        worker = worker.replace('"data_parallel_size": 1', '"data_parallel_size": 2')
+        for name in ("worker-dp0-0", "worker-dp1-0"):
+            (out / f"{name}.jsonl").write_text(worker)
+        head, *lines = (out / "engine-dp0.jsonl").read_text().splitlines()
+        for n, line in enumerate(map(json.loads, lines)):
+            line["requests"] = [(q, c + 9000, d) for q, c, d in line["requests"]]
+            lines[n] = json.dumps(line)
+        (out / "engine-dp1.jsonl").write_text("\n".join([head, *lines, ""]))
+    for path in laws_of:
+        path.mkdir(parents=True)
+        (path / "host.json").write_text(json.dumps({"laws": HOST}))
+
+    def law(path):
+        def price(step):
+            rank = Path(path).name if pair else f"dp{step['dp']}"
+            return step["took"][0] + 1e-3 * (rank == slow)
+
+        return price
+
+    def replay(steps, device, host):
+        more = np.cumsum([device(s)[0] - s["took"][0] for s in steps])
+        return [s["handed"] + m for s, m in zip(steps, more)]
+
+    monkeypatch.setattr(split, "_law", law)
+    monkeypatch.setattr(split, "_replay", replay)
+    loads = {}
+    for i in range(len(late)):  # sent before a prompt step, first token two steps later
+        steps = _steps(split, run / ranks[0] if pair else run)
+        at = [1e3 + s["handed"] + 1e-6 for s in steps[7:16]]
+        [context, *_] = (r.context_tokens + 9000 * i for r in steps[8]["requests"])
+        turn = {"from": at[0], "ttft": at[3] - at[0], "decode": at[8] - at[3]}
+        # Its stream's next starts as much later as it ends.
+        loads[f"load {i}"] = {(0, n, context, 6): turn for n in (1, 2)}
+    monkeypatch.setattr(split, "_loads", lambda run: loads)
+    split.split("", str(run), str(tmp_path / "laws"))
+    rows = re.findall(r"  the step law +(\S+) +(\S+) +(\S+)", capsys.readouterr().out)
+    took = turn["ttft"] + turn["decode"]
+    assert [tuple(map(float, row)) for row in rows] == [
+        pytest.approx((*ms, 2 / (took + 2e-3 * np.dot(ms, (1, 5))) - 2 / took), 1e-3)
+        for ms in late
+    ]
 
 
 @pytest.mark.parametrize("field", ["dtype", "host_cpu"])  # of both keys, of the host's

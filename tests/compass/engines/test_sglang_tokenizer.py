@@ -115,8 +115,9 @@ def construct(sgl, registered, grants, monkeypatch):  # noqa: F811 - the fixture
         sys.modules, entrypoints + ".openai", NS(parallel_prompt_encode=module)
     )
 
-    def construct(target, host=HOST, app=None):
-        _serve(sgl, SINGLE | host, {"disaggregation_mode": "null"})
+    def construct(target, host=HOST, app=None, mode="null"):
+        run = SINGLE if mode == "null" else PD
+        _serve(sgl, run | host, {"disaggregation_mode": mode})
         server = NS(app=app or _app())
         monkeypatch.setitem(sys.modules, entrypoints, NS(http_server=server))
         manager = NS(
@@ -177,6 +178,22 @@ def test_a_batch_of_three_streams_advances_the_detokenizer_s_clock(construct):
     tok.batch_decode([[0] * 6] * 3)
     assert str(rt.me) == "detokenizer"
     assert rt.read_clock() == pytest.approx(2.93e-3)
+
+
+@pytest.mark.parametrize("target", [DETOKENIZER, SCHEDULER])
+@pytest.mark.parametrize("mode, seconds", [("prefill", 1e-3), ("decode", 2e-3)])
+def test_each_process_of_a_pair_charges_the_term_of_its_side(
+    construct, target, mode, seconds
+):
+    listed = [
+        {"key": {"disaggregation_mode": m}, "tokenizer": TERM | {"decode": decode}}
+        for m, decode in (
+            ("prefill", {"fixed_s": 1e-3}),
+            ("decode", {"fixed_s": 2e-3}),
+        )
+    ]
+    rt, tok = construct(target, {"host": listed}, mode=mode)
+    assert _seconds(rt, tok.decode, [0] * 3) == pytest.approx(seconds)
 
 
 def test_one_row_is_priced_as_a_decode_however_it_is_passed(construct):
@@ -279,7 +296,7 @@ def _check(sgl, registered, host, server=None):  # noqa: F811 - the fixtures
 @pytest.mark.parametrize(
     "host, server, match",
     [
-        ({"host": [{}]}, {}, "a host entry per engine config; the SGLang"),
+        ({"host": [{}]}, {}, "^host: side None takes the one entry"),
         ({"host": {"key": "k", "ingress": {}}}, {}, "states ingress"),
         (_host(TERM | {"segment": {}}), {}, "states segment"),
         (_host(TERM | {"decode_stream": {"fixed_s": 0}}), {}, "states decode_stream"),
