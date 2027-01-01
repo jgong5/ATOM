@@ -181,6 +181,23 @@ def test_metadata_with_no_room_refuses_by_slot():
         ops._meta(spec, "indices", LIVE)
 
 
+def test_a_metadata_slot_that_several_ratios_lists_match_is_refused():
+    runner = _Runner()
+    kinds = [f"kv_indices_prefix_{k}" for k in ("swa", "csa", "hca")]
+    live = {name: torch.zeros(8, dtype=torch.int32) for name in kinds}
+    runner.forward_vars |= live
+    stub = ops.Stub(runner, 10_000)
+    spec = _t([6], "metadata", dtype="torch.int32")
+    leaf = _leaf("aiter.attend", ("kv_indices_prefix", spec))
+    stub.leaves = ops.leaves(_graph(leaf, layers=1)["region"])
+
+    stub._prepare((0, 0))
+
+    [(_, views)] = stub.placed
+    why = f"no table names the one of {kinds} that aiter.attend takes as kv_indices_prefix"
+    assert list(views.values()) == [(why, None)]
+
+
 @dataclasses.dataclass
 class _Meta:
     tables: torch.Tensor
@@ -1760,6 +1777,7 @@ def test_a_v4_metadata_slot_is_a_view_of_the_buffer_atom_passes_or_refuses():
     bf16 = "atom.model_ops.v4_kernels.paged_decode:_sparse_attn_v4_paged_decode_triton"
     # Each decode's slots: the entries a leaf views and the buffer ATOM passes.
     indptr = {"kv_indptr": (5, "kv_indptr_{}")}
+    bf16s = indptr | {"kv_indices": (6, "kv_indices_{}")}
     split = {"split_indptr": (5, "split_plan_{}.1")}
     lists = {
         "kv_indices_prefix": (6, "kv_indices_{}"),
@@ -1769,7 +1787,8 @@ def test_a_v4_metadata_slot_is_a_view_of_the_buffer_atom_passes_or_refuses():
     }
     decodes = {
         **dict.fromkeys((nm, asm), indptr | split),
-        **dict.fromkeys((ps, bf16, sparse), indptr),
+        ps: indptr,
+        **dict.fromkeys((bf16, sparse), bf16s),
         prefill: lists,
     }
 
@@ -2248,13 +2267,26 @@ def test_a_cached_v4_prefill_repeats_gathers_and_writes_on_what_atom_passes(
     }
 
 
-def test_v4_bf16_prefill_attention_takes_v4_s_lists_by_ratio_and_v41_s_leaf_its_own():
+PREFILLS = [
+    "aiter.pa_sparse_prefill_opus.default",
+    "aiter.ops.triton.attention.pa_prefill_sparse:pa_prefill_sparse",
+    "atom.model_ops.v4_kernels.paged_2src:_sparse_attn_v4_paged_2src_triton",
+]
+DECODES = [
+    "aiter.ops.triton.attention.pa_decode_sparse:pa_decode_sparse",
+    "atom.model_ops.v4_kernels.paged_decode:_sparse_attn_v4_paged_decode_triton",
+]
+
+
+@pytest.mark.parametrize("attend", PREFILLS)
+def test_v4_bf16_prefill_attention_takes_v4_s_lists_by_ratio_and_v41_s_leaf_its_own(
+    attend,
+):
     # DeepSeek-V4's bf16-cache prefill attention is V4.1's sparse attention's
     # operator. On a V4 prefill past 8 cached tokens, bound by size, a CSA
     # layer's read the HCA list, an HCA layer's the SWA one, both the SWA
     # indptr, at the lists' captured spans. A V4.1 step holds none of V4's
     # lists, and its leaf takes V4.1's indptrs.
-    attend = "aiter.pa_sparse_prefill_opus.default"
     cache = "attn_metadata_builder.cache.indptr_buffers"
 
     def i32(n):
@@ -2341,14 +2373,17 @@ def test_v4_bf16_prefill_attention_takes_v4_s_lists_by_ratio_and_v41_s_leaf_its_
     }
 
 
+@pytest.mark.parametrize("prefills, decodes", zip(PREFILLS, DECODES + DECODES[:1]))
 def test_v41_attention_takes_the_lists_atom_s_index_build_writes_for_its_pass(
-    monkeypatch,
+    monkeypatch, prefills, decodes
 ):
     # V4.1's attention at ratio 2, its first layer there layer 2, over a
     # prefill's 4 rows and over its replay's query, whose row pointers ATOM
     # gathers at the query's rows (1, 0). ATOM's cache builds for the rows a
     # pass's batch ids keep lists `100 k` on, off a selection the bench
     # spreads over each row's visible rows, written on no step ATOM prepared.
+    # A decode reads the rows its caller gathered, in turn, and ratio 2's
+    # row pointers, not ratio 0's.
     from atom.model_ops.attentions.deepseek_v41.metadata import BatchStep
     from atom.models.deepseek_v41.config import AttentionMode, LayerAttentionSpec
 
@@ -2379,6 +2414,12 @@ def test_v41_attention_takes_the_lists_atom_s_index_build_writes_for_its_pass(
         query_ptrs=torch.tensor([1, 0], dtype=i32),
     )  # fmt: skip
     cache = SimpleNamespace(attention_indices=attention_indices)
+    cache.indptrs = lambda step: None
+    runner.kv_held = {
+        f"{ops._CACHE.format(ratio=r)}.{i}": torch.full((9,), 10 * r + i, dtype=i32)
+        for r in (0, 2)
+        for i in (0, 1)
+    }
     cache.geometry = SimpleNamespace(batch_topk=lambda ratio: 8)
     prepare = runner.prepare_model
 
@@ -2389,15 +2430,20 @@ def test_v41_attention_takes_the_lists_atom_s_index_build_writes_for_its_pass(
 
     runner.prepare_model = prepare_model
 
-    def attend(rows, *slots):
+    def attend(rows, *slots, kind=prefills, held=()):
         args = [(s, _t([n], "activation", dtype="torch.int32")) for s, n in slots]
+        args += [(s, _t([n], "kv", dtype="torch.int32")) for s, n in held]
         q = "q", _t([rows, 2, 4], "activation")
-        leaf = _leaf("aiter.pa_sparse_prefill_opus.default", q, *args)
+        leaf = _leaf(kind, q, *args)
         return dataclasses.replace(leaf, stated=(("compress_ratio", 2),))
 
     prefix = "kv_indices_prefix"
-    leaves = attend(4, (prefix, 4), ("kv_indices_extend", 12))
-    leaves = leaves, attend(1, (prefix, 1), ("kv_indptr_prefix", 2))
+    ptrs = ("kv_indptr_prefix", 5), ("kv_indptr_extend", 5)
+    leaves = (
+        attend(4, (prefix, 4), ("kv_indices_extend", 12), held=ptrs),
+        attend(1, (prefix, 1), ("kv_indptr_prefix", 2)),
+        attend(2, ("kv_indices", 6), kind=decodes, held=[("kv_indptr", 3)]),
+    )
     found = ops.leaves(_graph(*leaves, layers=1)["region"])
     placed = SimpleNamespace(block_size=32, batch=lambda *a: a[1:])
     ops.Stub(runner, 10_000).point(placed, prefill(4, 1), 1196, found)
@@ -2406,6 +2452,9 @@ def test_v41_attention_takes_the_lists_atom_s_index_build_writes_for_its_pass(
     assert taken[4]["kv_indices_extend"].tolist() == list(range(300, 312))
     assert taken[1]["kv_indices_prefix"].tolist() == [100]
     assert taken[1]["kv_indptr_prefix"].tolist() == [201, 200]
+    assert [taken[4][s].tolist() for s, _ in ptrs] == [[20] * 5, [21] * 5]
+    assert taken[2]["kv_indptr"].tolist() == [20] * 3
+    assert taken[2]["kv_indices"].tolist() == list(range(6))
     # each build layer 2's, its rows' 8 ids spread from 0, the newest last
     assert {b[0] for b in built} == {2} and step.selected == {}
     assert built[0][1] == [0, 86, 172, 257, 343, 428, 514, 599]
