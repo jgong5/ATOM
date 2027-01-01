@@ -635,6 +635,7 @@ for name, step in steps.items():
 found = [[m.draft, m.replay, m.kind, m.dims, m.fmt, m.act] for m in modules]
 logits = [m.name for m in modules if m.logits]
 last = [[m.name, m.replay] for m in modules if m.layer == 39 and not m.draft]
+ends = [[m.dims, m.layer] for m in modules if m.name == "layers.39.streams"]
 config.kv_cache_dtype = "fp8"  # the recipes' pool: fp8 rows, its window fp8
 fp8 = [[m.kind, m.fmt, m.act] for m in walk(tree, draft)]
 pools = {"bf16": modules, "fp8": walk(tree, draft)}
@@ -686,7 +687,7 @@ print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": fp8,
                   "fp8_priced": fp8_priced, "other": other, "logits": logits, "last": last,
                   "writes": writes, "normed": normed, "rotary": rotary,
                   "rotations": rotations, "backs": backs, "lists": lists, "tails": tails,
-                  "padded": padded, "zeros": zeros}))
+                  "padded": padded, "zeros": zeros, "ends": ends}))
 """
 
 
@@ -1080,6 +1081,26 @@ def test_an_idle_rank_zeroes_its_outputs_in_each_half_of_a_split_prefill(built, 
     half = 40 * _module(Work({}, 5120 * 2), spec) + _module(Work({}, 0), spec)
     assert _cost(modules, idle, spec) == {"roofline.tbo": pytest.approx(2 * half)}
     assert _cost(modules, busy, spec) == {"roofline.tbo": 0}
+
+
+def test_a_split_prefill_reduces_its_streams_after_its_last_exchange(built):
+    # Each half's 4096 rows of 4 streams and the row owed to one, to one, once its own
+    # exchange is done: the first half's beside the second's exchange, which takes longer.
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    [(dims, layer)] = built[1]["ends"]
+    last = [
+        Module("mix", "hc_mix", (1 << 20, 0), layer=39),
+        Module("experts", "moe", (8, 8, 2, 16, 5120, *EP_OFF[5:]), ranks=2, layer=39),
+    ]
+    streams = Module("streams", "hc_mix", tuple(dims), layer=layer)
+    split = dataclasses.replace(
+        prefill((8192, 8192)),
+        moe_routed_rows=16384,
+        micro_batch_tokens=((4096,) * 2,) * 2,
+    )
+    without, whole = (_cost(m, split, spec) for m in (last, [*last, streams]))
+    one = _module(Work({}, 4096 * 2 * 6 * 5120), spec)
+    assert whole["roofline.tbo"] - without["roofline.tbo"] == pytest.approx(one)
 
 
 def test_a_v41_build_whose_first_mix_quantizes_nothing_gathers_no_fp8_rows(built):
