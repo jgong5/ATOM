@@ -273,7 +273,9 @@ step of more rows than they were timed at.
 Each launch waits behind kernels that only read, so its products follow one another as in
 the recorded serve's held steps. Under 5 rows torch's `linear`, which times a layer's, picks a
 slower kernel than vLLM's function: 7.5 ms against 4.0 for a step of one row. So a decode step's are timed
-whole. A step with a prompt has too many row counts for that. A TP rank's are timed with `--tp`; the fitted terms hold its all-reduces.
+whole, each layer on weights of its own: one layer's, used for all, stay in the card's 256 MB cache and read
+up to 0.7 ms short at TP2. A step with a prompt has too many row counts for that. A TP rank's are timed with
+`--tp`; the fitted terms hold its all-reduces.
 
 The three runs that make the laws, in the image they are for:
 

@@ -406,14 +406,17 @@ the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 a
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 
 **On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout; DP2's other is void.
-The simulated runs state `http_intake`. One draw decides DP2's row: the order of the first sends alone moved its
-simulated TTFT p90 from 1.3 to 4.4 s, measured without that term.
+The simulated runs state `http_intake`, and their laws are fitted again on the same recordings with each layer of a
+decode step's products timed on weights of its own ([#6962](https://github.com/jgong5/ATOM/issues/6962)). Before, DP2's
+unequal streams read -27.4%, +20.5% and -26.3%, the pair's +5.1%, +15.6% and -11.4%. TP2's do not move: its launch
+outlasts a decode on the card. TP1's, above, read +3.2%, +2.6% and +3.4% in serve 1. One draw decides DP2's row: the
+order of the first sends alone moved its simulated TTFT p90 from 1.3 to 4.4 s, measured without that term.
 
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
 | TP2 | -0.8%, +1.9% | +0.8%, +3.7% | -1.4%, +1.2% |
-| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **-27.4%** | -2.6%, **+20.5%** | +0.6%, **-26.3%** |
-| prefill-decode ([#6962](https://github.com/jgong5/ATOM/issues/6962)) | +0.3%, +5.1% | +6.6%, **+15.6%** | -3.6%, **-11.4%** |
+| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **+31.5%** | -2.6%, **+20.8%** | +0.6%, **+28.8%** |
+| prefill-decode ([#6941](https://github.com/jgong5/ATOM/issues/6941), [#6961](https://github.com/jgong5/ATOM/issues/6961)) | +0.3%, +5.1% | +6.6%, **+16.3%** | -3.6%, **-11.8%** |
 
 ## `sglang_laws.sh [record|fit|tokenizer|compare|stamped|split]...`
 
