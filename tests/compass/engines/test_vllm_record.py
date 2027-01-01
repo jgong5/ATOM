@@ -28,6 +28,7 @@ from compass.cost.artifacts.keys import differ, machine_platform
 from compass.cost.shape import RequestShape
 from compass.engines.vllm import laws, memory
 from compass.pricing.step import serve_record
+from compass.pricing.step.serve_laws import refuse_key
 
 STEP, HOST = Kind.STEP_LINEAR_LAW, Kind.HOST_LAWS
 WIDTHS = {
@@ -146,16 +147,47 @@ def test_a_law_is_keyed_by_what_moves_its_time(monkeypatch, start, case, step, h
     assert (moved(STEP, before, after), moved(HOST, before, after)) == (step, host)
 
 
-def test_a_key_states_what_sizes_an_all_reduce_where_a_rank_has_a_peer(
-    monkeypatch, tmp_path, start
+@pytest.mark.parametrize("from_file", [False, True])
+@pytest.mark.parametrize(
+    "name, value, readings",
+    [
+        ("NCCL_SHM_DISABLE", "1", ["engine_config.NCCL_SHM_DISABLE"]),
+        ("NCCL_ALGO", "Tree", []),
+        ("NCCL_ALGO", "", []),
+        ("NCCL_PROTO", "^LL128", []),
+        ("RCCL_OVERRIDE_ALGO", "Tree", []),
+        ("RCCL_OVERRIDE_PROTO", "LL", []),
+    ],
+)
+def test_a_key_states_what_moves_an_all_reduce_where_a_rank_has_a_peer(
+    monkeypatch, tmp_path, start, name, value, readings, from_file
 ):
+    def keys():
+        pair = config(tmp_path / "model", tp=2), machine_platform(SPEC)
+        held = memory.key(*pair, WIDTHS["tp2"], MODEL).values
+        return held, {
+            (w, k): key(k, start(), widths=w) for w in WIDTHS for k in (STEP, HOST)
+        }
+
     monkeypatch.setenv("HOME", str(tmp_path))
-    before = {w: {k: key(k, start(), widths=w) for k in (STEP, HOST)} for w in WIDTHS}
-    monkeypatch.setenv("NCCL_SHM_DISABLE", "1")
-    for widths, stated in {"one": [], "dp2": [], "tp2": ["NCCL_SHM_DISABLE"]}.items():
-        after = {k: key(k, start(), widths=widths) for k in (STEP, HOST)}
-        for kind in (STEP, HOST):
-            assert moved(kind, before[widths], after) == stated
+    held, before = keys()
+    if from_file:
+        (tmp_path / ".rccl.conf").write_text(f"{name}={value}\n")
+    else:
+        monkeypatch.setenv(name, value)
+    now, after = keys()
+    assert differ(held, now) == readings
+    for (widths, kind), law in before.items():
+        other = after[widths, kind]
+        if widths != "tp2":
+            assert other == law
+            continue
+        assert other[name] == value
+        for theirs, ours in ((law, other), (other, law)):
+            there, here = theirs.get(name), ours.get(name)
+            said = f"law is another engine's: {name} {there!r}, this run's {here!r}"
+            with pytest.raises(ValueError, match=f"^{re.escape(said)}$"):
+                refuse_key("law", theirs, ours)
 
 
 @pytest.mark.parametrize(

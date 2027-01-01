@@ -147,6 +147,21 @@ def test_a_prewarm_fills_the_store_it_is_named_and_asks_that_one(tmp_path, stood
     assert {job[0] for job in traced} == {str(tmp_path / "cold")}
 
 
+@pytest.mark.parametrize("splits", [True, False])
+def test_a_prewarm_splits_a_decode_only_where_its_run_does(splits, tmp_path, stood_in):
+    config, traced = stood_in
+    config.enable_tbo, config.enable_tbo_decode = True, splits
+    run = _run_dir(tmp_path / "run", tmp_path / "store")
+    line = {"step": 0, "dp_rank": 0, "is_dummy_run": False, "rung": None}
+    line |= {"rows": [[1, 9, True]] * 4, "tbo_tokens": [[2], [2]]}
+    (run / STEPS / "dp0.jsonl").write_text(json.dumps(line))
+
+    prewarm.main([str(run)])
+
+    asked = [(str(job[3]), job[3].micro_batch) for job in traced]
+    assert asked == [("decode B=2", True) if splits else ("decode B=4", False)]
+
+
 def test_a_prewarm_refuses_runs_that_name_two_stores(tmp_path, stood_in):
     one = _run_dir(tmp_path / "one", tmp_path / "store")
     two = _run_dir(tmp_path / "two", tmp_path / "other")
