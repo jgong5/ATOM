@@ -1161,16 +1161,11 @@ EXTRACTORS = {
     "aten.index_select.default": _gather("self"),
     "aten.index_select.out": _gather("self"),
     "aten.gather.default": _gather("self"),
-    **dict.fromkeys(
-        (
-            "aten.index_put_.default",
-            "aten.scatter_.src",
-            "aten.scatter_.value",
-            "aten.scatter_.reduce",
-            "aten.scatter_.value_reduce",
-        ),
-        _put,
-    ),
+    "aten.index_put_.default": _put,
+    "aten.scatter_.src": _put,
+    "aten.scatter_.value": _put,
+    "aten.scatter_.reduce": _put,
+    "aten.scatter_.value_reduce": _put,
     "aiter.all_reduce_.default": _all_reduce("tensor"),
     # the all-reduce with the residual add after it, `other` read once
     "aiter.all_reduce_add_.default": _all_reduce("tensor"),
