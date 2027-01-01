@@ -31,7 +31,6 @@ import json
 import math
 import pickle
 import queue
-import socket
 import threading
 from types import SimpleNamespace
 
@@ -69,6 +68,7 @@ from compass.engines.atom.kv.transfer import (
     settle_serial,
 )
 from compass.engines.atom.topology import prefill_decode_table, single_engine_table
+from tests.compass.held_ports import local_ports  # noqa: F401  a fixture
 
 INF = math.inf
 # one call a write of <= 4 bytes, moved in 2 s after 0.1 s; a write's first call gathers 0.5 s first
@@ -219,29 +219,8 @@ def test_a_serving_prefill_takes_a_write_request_and_tells_decode_on_each_stage(
     ]
 
 
-def _ports(n):
-    """`n` consecutive free ports' first."""
-    for _ in range(50):
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            base = probe.getsockname()[1]
-        socks = []
-        try:
-            for p in range(base, base + n):
-                s = socket.socket()
-                socks.append(s)
-                s.bind(("127.0.0.1", p))
-            return base
-        except OSError:
-            continue
-        finally:
-            for s in socks:
-                s.close()
-    raise RuntimeError("no free ports")
-
-
 @pytest.fixture
-def served(monkeypatch):
+def served(monkeypatch, local_ports):  # noqa: F811
     """Decode, and stage 1 of a three-stage prefill whose link serves on stages
     (calls of 4 bytes at 2 B/s, 0.1 s a call, a 1 s gather and 2 s more over
     the calls, the device's whole backlog); the head's write-request end is a
@@ -255,7 +234,7 @@ def served(monkeypatch):
     rts = {lp: LPRuntime(clock.LpId(lp), table, Script()) for lp in lps}
     for rt in rts.values():
         rt.start_run()
-    req, done = _ports(3), _ports(3)
+    req, done = local_ports(3), local_ports(3)
     model = TransferModel(L, 1.0, 4, serve=ServeModel(4, 2.0, 0.1, 1.0, 2.0, 0.5, 1.0, writes=2))
     kv = {"kv_connector": "compass", TRANSFER_KEY: (model,) * 3, WRITE_REQ_KEY: f"tcp://127.0.0.1:{req}",
           WRITE_DONE_KEY: f"tcp://127.0.0.1:{done}"}

@@ -1808,12 +1808,14 @@ def _classify(module, name, parent):
             return found
         if _is(parent, MUSE_MOE):
             found = _muse_experts(found, parent)
-        # Qwen4-Exp's kernels for a lone row pick its experts too: its top k is left out
-        # on every step, a lower bound.
+        topk = Module(f"{name}.topk", "launch")
         own = _is(parent, QWEN_MOE) and parent.fuse_shared
         if own and not parent.use_gfx942_tuned_moe and parent._single_token_supported():
-            return found
-        return Module(f"{name}.topk", "launch"), found, NOTHING
+            # `moe_decode_single_token` takes a lone row, and picks its experts itself
+            # where their weights are normalized.
+            found = dataclasses.replace(found, lone=2)
+            topk = dataclasses.replace(topk, lone=int(not module.renormalize))
+        return topk, found, NOTHING
     if _is(module, OPS + "embed_head.ParallelLMHead"):
         return fmt and Module(name, "lm_head", tuple(weight.shape), fmt, module.tp_size)
     if _is(module, OPS + "embed_head.ReplicatedEmbedding"):
