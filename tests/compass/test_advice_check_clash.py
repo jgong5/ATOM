@@ -29,6 +29,7 @@ from test_advice_roofline import walked  # noqa: F401  (a fixture)
 from compass.engines.atom.advice import check
 from compass.tools.advice.__main__ import _paired
 from compass.tools.advice.check import state_lines
+from tests.compass.held_ports import held_ports
 
 CLASHING = """#!{python}
 import fcntl, os, socket, sys, time, traceback
@@ -38,6 +39,7 @@ argv = sys.argv[1:]
 at = Path(argv[0] if argv[0] != "run" else argv[argv.index("--out") + 1])
 ports, refused = Path(os.environ["STUB_PORTS"]), Path(os.environ["STUB_PORTS"] + ".refused")
 held = socket.socket()
+held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # beside held_ports' holder
 with ports.open("r+") as drawn:
     fcntl.flock(drawn, fcntl.LOCK_EX)
     port, *rest = drawn.read().split()
@@ -84,12 +86,9 @@ def test_a_pair_handed_a_port_another_holds_starts_again_with_one_cpu_s_states(
     one = checked(tmp_path)
     paired.most = 0
     monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(4)))
-    with socket.socket() as drawn:
-        drawn.bind(("127.0.0.1", 0))
-        shared = drawn.getsockname()[1]
-    ports.write_text(f"{shared} {shared} " + "0 " * 2 * len(PAIRS))
-
-    four = checked(tmp_path)
+    with held_ports(1) as [shared]:
+        ports.write_text(f"{shared} {shared} " + "0 " * 2 * len(PAIRS))
+        four = checked(tmp_path)
 
     assert paired.most == 2
     assert four == one
