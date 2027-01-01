@@ -367,14 +367,17 @@ both sides are inside the same turn, for percentiles over different turns do not
 turn still running 30 s later is cancelled, and the run fails.
 
 **The 10% bar is met on hjbog-srdc-21**, an MI308X node with two Xeon Platinum 8480C, by each of three
-valid serves at `2ae4651819`, against one simulated run. Both laws were fitted once, on the recordings of
-seeds 6588 and 7588 and the products [#6293](https://github.com/jgong5/ATOM/issues/6293) timed; those and
-the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 and 4:
+valid serves at `2ae4651819`, against one simulated run. The laws are fitted on the recordings of seeds 6588 and
+7588; those and the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 and 4, simulated again
+with a decode's launch priced by the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)):
 
 | Load | TTFT p90 | TPOT p90 | Requests/s and output tokens/s |
 |---|---|---|---|
-| the conversation, 7 turns | +2.4% each | +4.5%, +2.1%, +3.6% | -3.0%, -2.3%, -2.5% |
-| 16 unequal streams, 256 requests | +3.2% each | +2.4% each | +3.7%, +3.6%, +3.7% |
+| the conversation, 7 turns | +2.4%, +2.4%, +2.5% | +5.6%, +3.2%, +4.7% | -3.4%, -2.8%, -3.0% |
+| 16 unequal streams, 256 requests | +3.2% each | +2.5% each | +3.8%, +3.7%, +3.8% |
+
+The laws just before read 1.1 points lower on the conversation's TPOT p90. The split of serve 1 and serve 3's errors
+below are under older laws, with the products [#6293](https://github.com/jgong5/ATOM/issues/6293) timed.
 
 - **The unequal streams** alone have decodes of more than one row: 89% of the real ones have a longest
   context past 2 times the mean, 80% past 4. In serve 1, decodes with a longest context past 32,768 tokens
@@ -399,7 +402,7 @@ the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 a
   KFD stop in its uncounted loops. Its errors: +2.4%, +5.4%, -3.2%, and unequal +3.2%, +2.4%, +3.5%.
 - **On another node the bar can still be missed.** Nine serves on a second node of the same CPU and card
   read -9.4% to +10.2% on TPOT p90 against #6315's laws. The one past the bar is the quietest of them.
-- **What is left on the conversation's TPOT p90:** the laws price a one-request step's launch at 19.1 ms,
+- **What is left on the conversation's TPOT p90:** the laws price a one-request step's launch at 19.3 ms,
   where the valid serves' median step is 18.1 to 18.3 ms.
 - Outside steps, `W_post` (0.13 ms a step), `W_loop` (0.06 ms) and the prompt's block hash (13 ms at
   72,000 tokens) are charged, none fitted to a serve above.
@@ -413,14 +416,20 @@ streams' body of 301,478 bytes was in after the next one sent in 19 of 20 bursts
 likely of another order than the real one. DP2's move most with it: the order of the first sends alone moved its
 simulated TTFT p90 from 1.3 to 4.4 s, measured without that term. The laws are fitted again on the same recordings with
 each layer of a decode step's products timed on weights of its own ([#6962](https://github.com/jgong5/ATOM/issues/6962)).
-Before, the pair's unequal streams read +15.6% on TPOT p90 and -11.4% on requests/s, and the rest of this table the
-same. TP1's, above, read +3.2%, +2.6% and +3.4% in serve 1.
+Since [#6941](https://github.com/jgong5/ATOM/issues/6941) a decode's launch is priced by the product its tokens take.
+Of the twelve errors below on TPOT p90 and requests/s, nine are smaller than before and three, all TP2's, larger.
+Two TTFT p90 move, both for the worse:
+
+- **DP2's unequal streams, +16.8% to +70.5%:** one order of arrival decides the figure, as above, so neither
+  value says how good the laws are.
+- **The pair's, +5.1% to +26.6%:** other prompts now wait behind one another. The mean is 0.496 s (0.502 before,
+  0.495 real) and the median 0.363 s, as in the real serve.
 
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
-| TP2 | -0.8%, +1.9% | +0.8%, +3.7% | -1.4%, +1.2% |
-| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **+16.8%** | -2.6%, **-31.6%** | +0.6%, +9.2% |
-| prefill-decode ([#6941](https://github.com/jgong5/ATOM/issues/6941), [#6961](https://github.com/jgong5/ATOM/issues/6961)) | +0.3%, +5.1% | +6.6%, **+16.3%** | -3.6%, **-11.8%** |
+| TP2 | -0.8%, +1.9% | +2.7%, +2.2% | -2.4%, +2.8% |
+| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **+70.5%** | -0.7%, **-10.3%** | +0.0%, +2.8% |
+| prefill-decode ([#6941](https://github.com/jgong5/ATOM/issues/6941), [#6961](https://github.com/jgong5/ATOM/issues/6961)) | +0.3%, **+26.6%** | +5.3%, **+15.6%** | -2.9%, -8.2% |
 
 ## `sglang_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|stamped|split]...`
 

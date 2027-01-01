@@ -1059,6 +1059,8 @@ the rule picks the kinds it leaves out.
 load or more. Dropping them gains under a point held out on SGLang: 3.9% against 4.2% on those
 decodes, 40.5% against 41.4% on 234 whole prompt steps of one serve, by span. On vLLM it loses,
 6.6% against 4.2% and on prompts 46.7% against 43.5%, since it drops the slowest.
+*Revised (2027-01-02, #6941):* the host law leaves out an eager launch of over five times its kind's median. That
+is a kernel's first use, which ATOM's fit leaves out too ([#1983](https://github.com/jgong5/ATOM/issues/1983)).
 
 **The longest cached context.** *Added (2026-12-31, #6626).* A vLLM prompt step of few new tokens
 costs what its longest cached context does, and the vectors held only sums: rows of even contexts
@@ -1240,7 +1242,7 @@ cell worse by over a point.
 | Decode columns | Fails on |
 |---|---|
 | Without `rows`, or with the longest context | steps of 17 to 32 rows, over 10% off |
-| With a constant from two rows on | 12 to 16 rows past 65,536 tokens at TP2, 3.6%, and small cells at TP1 and DP2 |
+| With a constant from two rows on | 12 to 16 rows past 65,536 tokens at TP2, 3.6%, small cells at TP1 and DP2, and, over a point worse, one row past 65,536 tokens: 1,551 steps at TP1, 536 at TP2, 534 at DP2 |
 | With one-row steps fitted apart, ATOM's nearest form | four cells of 17 to 32 rows at TP1 and DP2, 1.6 to 3.8 points worse |
 | With that constant and the longest context | five such cells, 1.7 to 4.1 points worse |
 
@@ -1449,6 +1451,12 @@ Graph rungs and padding do not apply to an eager step.
 reused, with the kinds `decode` and `prefill`. A mixed step is `prefill`: every step with a
 prompt row launches both attention kernels. Its launch provider and its other segments read
 ATOM's runner and are left out. Jitter and waits for another request stay out, as in `09`.
+*Revised (2027-01-02, #6941):* a decode's `W_launch` takes a constant and one more past five tokens, in place of its
+tokens and rows. There vLLM leaves its own matrix kernel for torch's, which takes longer to launch: 18.7 ms at 4 and
+at 5 rows, 23.1 and 23.3 at 6 and 8. It is a launch path as a column, which the engine's provider predicts, as in
+ATOM's host law ([#2958](https://github.com/jgong5/ATOM/issues/2958#issuecomment-6729555201)), and the law names no
+kernel. The products hold 3.2 ms of the rise; why the step's other launches take 1.3 ms longer is not explained. vLLM's
+README states where the column does not hold.
 
 **Each law's key.** A run whose settings differ from a law's key is refused, naming the
 field.
@@ -1670,7 +1678,7 @@ and place drawn independently from seeds posted before it:
 The fit prints each column's variance inflation.
 
 **The host law's form.** vLLM's features, over four kinds: a decode that replays a graph, an
-eager decode, a step with a prompt, and an idle pass. A replay launches in 1 to 2 ms and the
+eager decode, a step with a prompt, and an idle pass. It has no path column. A replay launches in 1 to 2 ms and the
 next two in about 40, so one vector would price neither.
 
 **Each law's key.** vLLM's rows with SGLang's settings, and these. The environment variables

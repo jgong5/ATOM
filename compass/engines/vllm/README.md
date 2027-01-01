@@ -318,6 +318,26 @@ there, and ends no earlier than its last kernel is launched. A TP1 engine core, 
 runs its worker itself, is held until that launch ends, and takes the output of the
 step before no sooner.
 
+**A decode's launch takes one of two times, not a line in rows**
+([#6941](https://github.com/jgong5/ATOM/issues/6941)). Its `W_launch` has a fourth coefficient, for a step of over
+five tokens, and `fit` leaves its tokens and requests at 0. A law of three is priced as before. Past five tokens
+vLLM's `rocm_unquantized_gemm_impl` leaves its own kernel for torch's `linear`, which takes longer to launch. In one
+run on an MI308X, steps of 4, 5, 6 and 8 rows launch in 18.7, 18.7, 23.1 and 23.3 ms, and no call is added.
+
+- **Not explained:** the products hold 3.2 ms of the rise. The step's other launches take the rest, 1.3 ms, longer
+  too. The coefficient holds both.
+- **What is counted:** the tokens one rank multiplies, so the whole step's on a TP rank and its own on a DP rank. A
+  step that verifies drafted tokens is a `prefill`, and the laws refuse a start that drafts.
+- **Left over:** at the median one row is priced 3.5 to 4.3% high and two rows 1.9 to 3.5% low.
+
+It does not hold where another kernel is picked. A prompt step of five tokens or fewer takes vLLM's kernel, which
+the `prefill` law does not know, and no run has timed one. MI355X has a third kernel from ten rows on. A quantized
+layer does not call that function. By its source, a card with a cache under 192 MB sends Qwen3-8B's MLP to
+`linear` from two rows on.
+
+`fit` lists a launch of over five times its kind's median and leaves the step out: a kernel's first use, 0.3 to 2.7 s
+in the recordings so far.
+
 `W_loop` is the rest of the engine core's loop: from a launch's end to the update from the
 output it then takes, and from that output's hand-over to the next schedule. A law may leave
 it out, as one fitted from an older record does: the run charges 0 s for it
