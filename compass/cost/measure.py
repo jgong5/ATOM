@@ -57,12 +57,33 @@ SIZING = dict(
     )
     for entry in entries.split()
 )
+#: The variables that choose the algorithm and protocol of an all-reduce on one node.
+#: RCCL drops choices of its own where `NCCL_ALGO` or `NCCL_PROTO` is set, even empty.
+CHOOSING = tuple(
+    name
+    for names in (
+        "NCCL_ALGO NCCL_PROTO RCCL_OVERRIDE_ALGO RCCL_OVERRIDE_PROTO",
+        "RCCL_LL128_FORCE_ENABLE",
+        # The tuner: RCCL reads its own table where no tuner or net plugin loads.
+        "NCCL_TUNER_PLUGIN NCCL_TUNER_CONFIG_FILE NCCL_NET_PLUGIN",
+        # The copy engines' all-reduce, and what it needs: init.cc and dev_runtime.cc.
+        "RCCL_CE_ALLREDUCE RCCL_FORCE_CE_ALLREDUCE NCCL_WIN_ENABLE NCCL_LSA_TEAM_SIZE",
+        # The direct all-reduce: the LL, LL128, fabric and MNNVL names are a gfx1250's.
+        "RCCL_DDA_ENABLE RCCL_DDA_THRESHOLD NCCL_LAUNCH_ORDER_IMPLICIT RCCL_DDA_LL128",
+        "RCCL_DDA_LL RCCL_DDA_LL_ONESHOT_THRESHOLD RCCL_DDA_LL_TWOSHOT_THRESHOLD",
+        "RCCL_DDA_LL128_THRESHOLD RCCL_DDA_FABRIC_BUFFER_SIZE NCCL_MNNVL_ENABLE",
+    )
+    for name in names.split()
+)
 
 
-def sizing_env(ranks: int, home: str | None, **image: str) -> dict[str, str]:
+def sizing_env(
+    ranks: int, home: str | None, also: tuple = (), **image: str
+) -> dict[str, str]:
     """The variables of `SIZING` this process's environment, or a configuration
     file of RCCL's, takes off the value they have unset, or off the one the engine
-    or its `image` sets, by name; one that names a file, with its digest.
+    or its `image` sets, by name; one that names a file, with its digest. And those
+    of `also` that are set.
     RCCL looks for the user's configuration file in `home`, and its variables size
     nothing in an engine of one of `ranks`, which connects to none."""
     env = dict(os.environ)
@@ -83,6 +104,7 @@ def sizing_env(ranks: int, home: str | None, **image: str) -> dict[str, str]:
         )
     # RCCL's graph/search.cc skips its preset graphs with one of these set, if empty.
     stated |= {n: "" for n in ("NCCL_RINGS", "RCCL_TREES") if env.get(n) == ""}
+    stated |= {n: env[n] for n in also if n in env}
     for name in sorted(stated.keys() & {"NCCL_TOPO_FILE", "NCCL_GRAPH_FILE"}):
         stated[name] = hashlib.sha256(Path(stated[name]).read_bytes()).hexdigest()
     return stated
