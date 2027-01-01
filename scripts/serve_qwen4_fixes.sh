@@ -4,6 +4,9 @@
 #   GPU=<n> PORT=<http port> NAME=<container> scripts/serve_qwen4_fixes.sh
 # Set ENGINE_PORT too when another server runs on the host.
 # Extra arguments go to docker run, for example -d or --rm.
+# GPU_PINNED_MIN_XFER_SIZE (MiB) keeps HIP from pinning the mapped weight files. A
+# driver without "drm/amdkfd: wait for the queue quiesce in concurrent SVM
+# evictions" can copy a stale page from them, without an error.
 set -eu
 : "${IMAGE:?}" "${MODEL:?}" "${SNAPSHOT:?}" "${GPU:?}" "${PORT:?}" "${NAME:?}"
 # Snapshots link into ../../blobs, so the whole repo directory is mounted.
@@ -14,6 +17,7 @@ exec docker run "$@" --name "$NAME" --network host --ipc host \
   --mount "type=bind,src=$MODEL,dst=/data/models/qwen4repo,readonly" \
   -e HIP_VISIBLE_DEVICES="$GPU" -e HF_HUB_OFFLINE=1 \
   -e HSA_ENABLE_IPC_MODE_LEGACY=1 -e MOONCAKE_DISABLE_HIP_DMABUF=1 \
+  -e GPU_PINNED_MIN_XFER_SIZE=1048576 \
   "$IMAGE" python -m atom.entrypoints.openai_server \
   --model "/data/models/qwen4repo/snapshots/$SNAPSHOT" \
   --served-model-name Qwen/Qwen4-35B-A3B --trust-remote-code \
