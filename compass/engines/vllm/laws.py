@@ -156,7 +156,7 @@ def key(kind: Kind, vllm_config, platform: dict, widths, image: str, model) -> d
         "tensor_parallel_size": widths.tp,
         **memory.environment(memory.STEP_IDLE_ENV),
         # What moves an all-reduce's time; a dense model's DP rank is a group of one.
-        **measure.sizing_env(widths.tp, os.environ.get("HOME")),
+        **measure.sizing_env(widths.tp, os.environ.get("HOME"), measure.CHOOSING),
         **keyed_platform(kind, platform),
     }
     if kind is Kind.HOST_LAWS:

@@ -18,6 +18,8 @@ from compass.cost.work import (
 )
 
 LAYERS = "sglang.srt.layers."
+# What a model that asks `get_rope_wrapper`, as DeepSeek's does, holds but on a gfx1250.
+AITER_ROPE = "aiter.rotary_embedding.RotaryEmbedding"
 TYPES = engines.LayerTypes(
     embedding=LAYERS + "vocab_parallel_embedding.VocabParallelEmbedding",
     lm_head=LAYERS + "vocab_parallel_embedding.ParallelLMHead",
@@ -27,10 +29,13 @@ TYPES = engines.LayerTypes(
     # LongRoPE's class is no subclass of the plain one. It too reads one table row a
     # token, of the long or the short table, whose scale the build multiplied in.
     # For each of Q and K its kernels are 2 mul, neg, cat and add.
-    # DeepSeek's, a subclass of the plain one, never takes aiter's kernel: those and a cast.
+    # SGLang's own for DeepSeek's kind of `rope_scaling`, a subclass of the plain
+    # one, never takes that one's kernel: those. Its add could write the bf16 it then
+    # casts to.
     rotary={
+        AITER_ROPE: lambda rope: 1,
         LAYERS + "rotary_embedding.rope_variant"
-        ".DeepseekScalingRotaryEmbedding": lambda rope: 12,
+        ".DeepseekScalingRotaryEmbedding": lambda rope: 10,
         LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
         LAYERS + "rotary_embedding.rope_variant"
         ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: _turns(rope, 10),
@@ -116,13 +121,13 @@ AROUND = {f"{MODELS}{n}Attention": _norm_copies for n in (*NORMED, "qwen3.Qwen3"
     OLMO2: lambda layer, q, k: (
         [("fused copy",)] * 2 + [("copy", q, q), ("copy", k, k)] * (layer.tp_size > 1)
     ),
-    # The casts of Q and K to fp32, in which it rotates them, and back. A rotation
-    # SGLang compiles could do them: any in a compiled decode, and in an eager step a
-    # plain one's under `--rl-on-policy-target`.
+    # The casts of Q and K to fp32, in which a hand-written kernel rotates them, and back.
+    # One in PyTorch, as any LongRoPE's, could do them with its table held in fp32: its
+    # products then promote Q and K, and its add can write bf16.
     MINICPM: lambda layer, q, k: [
         ("fused launch", *d)
         for d in ((q, 2 * q), (k, 2 * k), (2 * q, q), (2 * k, k))
-        if not getattr(layer.rotary_emb, "_force_native", False)
+        if not getattr(layer.rotary_emb, "_force_native", True)
     ],
     # A scale a token by a helper's div, floor, add, log, mul and add, its cast, and Q times
     # it. At 0.0 all eight are work SGLang could skip.
@@ -412,7 +417,7 @@ def walk(
                     eager, kind = kind.startswith("fused"), kind.split()[-1]
                     own = Module(f"{at}.{kind}", kind, tuple(dims), eager=eager)
                     found.append(dataclasses.replace(own, layer=m.layer, write=m.write))
-            if engines._is(layer, MINICPM) and not native:
+            if engines._is(layer, MINICPM) and not getattr(rope, "_force_native", True):
                 m = dataclasses.replace(m, fmt="fp32", other=m)
             if m.write[0]:
                 norms = [n for n in found if n.name in (f"{at}.q_norm", f"{at}.k_norm")]
@@ -420,13 +425,15 @@ def walk(
                 dims = (sum(n.dims[0] for n in (m, *norms)),)
                 past = 2 * off + (one and _turns(rope, 14) - 1)
                 m = dataclasses.replace(m, dims=dims, launches=(0, past, past))
+            elif engines._is(rope, AITER_ROPE):  # a compiled decode keeps its kernel
+                m = dataclasses.replace(m, launches=(0, 0, 0))
             elif (one or native) and (m.kind, m.kernels) == ("rotary", 1):
                 # An M-RoPE's 4 mul, sub, add and cat for each of Q and K, where no kernel
                 # takes one position a token, or a plain one's, which SGLang compiles.
                 own = tree.get_submodule(m.name)
                 own = _turns(own, 14 if _is_mrope(own) else 2)
                 m = dataclasses.replace(m, kernels=own)
-            elif joined and m.kernels in (1, 12):
+            elif joined and m.kernels in (1, 10):
                 past = m.kernels - 1
                 m = dataclasses.replace(m, kernels=1, launches=(0, past, past))
         if m.kind in ("attention", "latent_attention"):

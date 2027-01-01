@@ -31,6 +31,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.compass.held_ports import local_ports  # noqa: F401  a fixture
+
 TREE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TREE / "scripts" / "compass"))
 MODEL = Path(os.environ.get("INGRESS_MODEL", "/models/dsv41"))
@@ -228,14 +230,6 @@ uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")
 """
 
 
-def _port() -> int:
-    import socket
-
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def _until(predicate, seconds: float, what: str) -> None:
     import time
 
@@ -246,7 +240,7 @@ def _until(predicate, seconds: float, what: str) -> None:
 
 
 def test_a_streamed_chat_goes_through_with_its_ids_and_headers_and_a_hang_up_reaches_the_backend(
-    tmp_path, encoder
+    tmp_path, encoder, local_ports  # noqa: F811
 ):
     """The ingress process forwards a chat request's ids and its headers (a
     simulated run's ``tracestate`` stamp, the request and session ids), relays
@@ -258,7 +252,7 @@ def test_a_streamed_chat_goes_through_with_its_ids_and_headers_and_a_hang_up_rea
     import httpx
 
     _, request, golden = _golden_cases()[0]
-    backend, ingress = _port(), _port()
+    backend, ingress = local_ports(1), local_ports(1)
     out = str(tmp_path / "backend")
     command = [
         sys.executable,

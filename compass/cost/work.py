@@ -342,7 +342,7 @@ class Module:
     tokens, or none: its floor alone, or V4.1's index lists: compression ratio, top k,
     window, bytes an entry on a prefill and on a decode), `copy` (as `launch`, of a slice
     of each token's row: one token's is contiguous, a view), `replay_launch` (as
-    `launch`, on an unsplit prefill), `accept` (a verify's drafts, from the ids its head
+    `launch`, on a prefill), `accept` (a verify's drafts, from the ids its head
     picked), `ratio_stats` and `ratio_draw` (vocabulary, on a verify that draws; a top-k
     or top-p filter's own launches stay uncharged, as the statistics' could do their work),
     `sampler` (vocabulary, of each real row the LM head runs on, then 1 where a verify
@@ -403,7 +403,8 @@ class Module:
     `write` holds the K, V and index key bytes a token a `rotary` that runs its layer's
     `kv_write` (a `norm`, `copy`, `window_write`) too moves on a decode and on a prefill, or a
     V4.1 one its query, else 0.
-    `kernels` counts those launched in turn where no compiler fuses them, each a launch floor.
+    `kernels` counts those launched in turn where no compiler fuses them, each a launch floor,
+    `lone` those on a step of one row, None where as many.
     `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
     does so on, or of a block drafter's pass, the narrowest first (`mono_plan`), None where
     none does, "" where they do not import, a norm's own kind where it launches alone on
@@ -476,6 +477,7 @@ class Module:
     lean: bool | None = None
     write: tuple[float, float] = (0, 0)
     kernels: int = 1
+    lone: int | None = None
     mono: tuple[tuple[int, str], ...] = ()
     steps: tuple[tuple[int, ...], ...] = ()
     parts: tuple[Module, ...] = ()

@@ -1450,8 +1450,9 @@ def _replay_launches(tree, drafted=None) -> list[Module]:
     (`write_context_kv`), and those of a prefill. On a rank with no request: each
     attention's output zeroed, or where a token graph replays a fused attention its fp8
     planes (`_zero_mxfp8`); and the forward's output zeroed again, its bytes counted
-    once (`v41_end_forward`). Of one that replays its decoder: its output zeroed, on
-    every row; and where it finishes a prompt (`DecoderGraph.run`, `QueryRows`,
+    once (`v41_end_forward`). Each half of a split step runs these, the last past its
+    last layer's exchange. Of one that replays its decoder: its output zeroed, on every
+    row; and where it finishes a prompt (`DecoderGraph.run`, `QueryRows`,
     `_replayed`) the gather of the window's rows, the normed ones, in fp8 and its scales
     too where the first mix quantizes them, and the residual copies; at the last row,
     those of the last layer's Q in fp8 and of its residual, then of its position and its
@@ -1466,11 +1467,13 @@ def _replay_launches(tree, drafted=None) -> list[Module]:
     zeros, graph, pads = (False, False, True), (False, True, False), (False, True, True)
     taps = drafted.config.dspark_target_layer_ids if _is(drafted, DSPARK) else ()
     reduced = (copies + width, width)
-    found = [Module("end_forward.zeros", kind, (0, 0), runs=pads)]
+    found = [
+        Module("end_forward.zeros", kind, (0, 0), layer=len(tree.layers), runs=pads)
+    ]
     alone = (True, False, False, False)
     for n, layer in enumerate(tree.layers):
         attn, at = layer.attn, f"layers.{n}"
-        own = [Module(f"{at}.attn.zeros", kind, (0, width), runs=zeros)]
+        own = [Module(f"{at}.attn.zeros", kind, (0, width), layer=n, runs=zeros)]
         if attn.fused_attn and get_current_atom_config().kv_cache_dtype == "fp8":
             # Q's fp8 plane, `q_lora_rank` wide, O's, and the scales, in bf16 elements.
             planes = (0, (config.q_lora_rank + attn.heads * attn.head_dim) * 33 // 64)
@@ -1808,12 +1811,14 @@ def _classify(module, name, parent):
             return found
         if _is(parent, MUSE_MOE):
             found = _muse_experts(found, parent)
-        # Qwen4-Exp's kernels for a lone row pick its experts too: its top k is left out
-        # on every step, a lower bound.
+        topk = Module(f"{name}.topk", "launch")
         own = _is(parent, QWEN_MOE) and parent.fuse_shared
         if own and not parent.use_gfx942_tuned_moe and parent._single_token_supported():
-            return found
-        return Module(f"{name}.topk", "launch"), found, NOTHING
+            # `moe_decode_single_token` takes a lone row, and picks its experts itself
+            # where their weights are normalized.
+            found = dataclasses.replace(found, lone=2)
+            topk = dataclasses.replace(topk, lone=int(not module.renormalize))
+        return topk, found, NOTHING
     if _is(module, OPS + "embed_head.ParallelLMHead"):
         return fmt and Module(name, "lm_head", tuple(weight.shape), fmt, module.tp_size)
     if _is(module, OPS + "embed_head.ReplicatedEmbedding"):

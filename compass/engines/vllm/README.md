@@ -90,7 +90,8 @@ launch floor in every mode, eager too, and is a view where one row is sampled.
 LongRoPE's rotary embedding costs a launch floor a kernel where vLLM runs
 eagerly or its compile backend is `eager`. It joins the rotated Q and K each with the part of
 the head left as it was, which is empty where the whole head rotates. vLLM could skip these
-two joins there, and the read of its table in every layer but one, so none is priced.
+two joins there, and the read of its table in each layer, as a kernel that takes the positions,
+like the plain rotary embedding's, reads it itself. So none is priced.
 Compiled in any mode it costs one where a rank has as many heads of K as of Q, else two, as
 read off the code Inductor generates for MiniCPM3-4B and for MiniCPM4.1-8B.
 Compiled in any mode one kernel turns Q and another K, each with its norm inside, so the
@@ -333,7 +334,10 @@ host law's own and refuses nothing, as is a NUMA binding vLLM took unasked, whic
 run without cards never takes: only a run with `--no-numa-bind` refuses it. The host
 law's key also states `--disable-log-stats`, without which each step counts its
 statistics. Both keys state each variable of `SIZING` (Memory readings, below) off its default:
-RCCL's move a TP rank's all-reduces. The start is eager. Refused too: one law without the
+RCCL's move a TP rank's all-reduces. At a TP width over 1 they also state each variable of
+`CHOOSING` that is set, even to an empty value. A law recorded with one set before its key
+stated it still prices a start without it: record it again.
+The start is eager. Refused too: one law without the
 other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two nodes or
 of none, and a host law of another kind, segment or number of coefficients. A step of a
 kind a law has no vector for ends the run. A start under laws other than by

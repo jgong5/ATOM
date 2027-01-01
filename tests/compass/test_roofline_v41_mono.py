@@ -144,7 +144,9 @@ SPLIT = {"mono_k1.2": K1 | SCORER, "mono_k2.2": K2}
 def test_atoms_plan_places_each_module_in_its_kernel(name, rows, layer, kernels):
     placed, seams = collections.defaultdict(set), itertools.count()
     for m in _walks(name)[0]:
-        if m.layer == layer and not m.draft:
+        if m.kind == "replay_launch":  # a prefill's alone
+            assert not m.mono
+        elif m.layer == layer and not m.draft:
             part = m.name.removeprefix(f"layers.{layer}.")
             part = f"seam {next(seams)}" if m.kind == "mhc" else part
             placed[_at(m, rows)].add(part)

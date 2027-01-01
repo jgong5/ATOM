@@ -100,7 +100,8 @@ def missing(dirs: list[str], store: str, atom_args, arch: str) -> tuple[list, in
             "G, which a pre-warm does not trace: `compass trace ops --population "
             "--symbolic` traces them"
         )
-    shapes = list(dict.fromkeys(population_shapes(dirs, config.enable_tbo, drafts)))
+    ran = population_shapes(dirs, config.enable_tbo, drafts, config.enable_tbo_decode)
+    shapes = list(dict.fromkeys(ran))
     held, source = ArtifactStore(store), traced_source()
 
     def key(shape, draft: bool) -> str:

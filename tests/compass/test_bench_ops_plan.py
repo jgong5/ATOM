@@ -51,6 +51,7 @@ CONFIG = SimpleNamespace(
     max_model_len=262144,
     speculative_config=None,
     enable_tbo=False,
+    enable_tbo_decode=False,
 )
 
 

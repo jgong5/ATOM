@@ -2153,7 +2153,9 @@ def capture(
     if drafts and kv_config_has_producer(config.kv_transfer_config):
         # a P/D producer's decode verifies no draft (`Tracer.trace`)
         shapes = [s._replace(verifies=0) if s.phase == "decode" else s for s in shapes]
-    ran = population_shapes(population, config.enable_tbo, drafts)
+    ran = population_shapes(
+        population, config.enable_tbo, drafts, config.enable_tbo_decode
+    )
     shapes = list(dict.fromkeys([*shapes, *ran]))
     if not shapes:
         raise ValueError(f"{', '.join(population)} hold no step to trace")

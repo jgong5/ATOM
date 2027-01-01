@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import pytest
 import zmq
 from conftest import atom_config_double
-from test_kv_chunked import DONE, REQ, TEMPLATE, UNIT, _at, _forward, _free_ports
+from test_kv_chunked import DONE, REQ, TEMPLATE, UNIT, _at, _forward
 from test_kv_chunked import _half as _chunked_half
 from test_kv_remote_prefill import (
     PROMPT,
@@ -50,6 +50,7 @@ from compass.engines.atom.kv.connector import (
 )
 from compass.engines.atom.kv.transfer import ChunkedSend, chunk_writes
 from compass.engines.atom.topology import prefill_decode_table
+from tests.compass.held_ports import local_ports  # noqa: F401  a fixture
 
 EARLY = prefill_decode_table(
     admission_s=0.54e-3, ipc_s=L, stream_s=L, router_s=L, kv_write_req_s=L,
@@ -352,7 +353,7 @@ def test_a_request_with_state_waits_for_a_slot_no_early_source_pins(early):
 
 @pytest.mark.parametrize("named", [0, 1])
 def test_an_early_write_request_goes_to_the_prefill_its_answer_names(
-    geometry, monkeypatch, seq_factory, named  # noqa: F811
+    geometry, monkeypatch, seq_factory, local_ports, named  # noqa: F811
 ):
     """Behind the router LP, two prefill deployments and one decode: an early
     request reaches decode relayed from its prefill's answer, which names the
@@ -363,7 +364,7 @@ def test_an_early_write_request_goes_to_the_prefill_its_answer_names(
     )  # fmt: skip
     rt = LPRuntime(clock.LpId("engine-D"), table, Script())
     rt.start_run()
-    port = _free_ports(4)  # a write-request and a write-done address a pair
+    port = local_ports(4)  # a write-request and a write-done address a pair
     d = _chunked_half(
         rt, monkeypatch, model_for(geometry, PEAKS[0]), kv_role="kv_consumer",
         k="early-xpyd", **{
