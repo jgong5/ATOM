@@ -846,9 +846,8 @@ class StepRooflineBackend(CostBackend):
         own = m
         if m.kind == "lm_head" and len(m.dims) > 2:  # unsharded, as on the first
             own = dataclasses.replace(m, dims=m.dims[:2])
-        first = (
-            BatchView(rows, moe_routed_rows=view.draft_moe_routed_rows),
-            sum_tokens(rows),
+        first = BatchView(rows, moe_routed_rows=view.draft_moe_routed_rows), sum_tokens(
+            rows
         )
         width = (self.padded and view.draft_bs) or len(rows)
         # Mono takes a first pass whose rows are its verify's of `width` requests, pads
