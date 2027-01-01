@@ -25,6 +25,8 @@ SEGMENTS = ("E", "W_launch", "W_post")
 LOOP = "W_loop"
 #: The part of `W_launch` before the step's first kernel, which a law may leave out.
 GRAPH = "W_graph"
+#: The host law that may price a launch by the engine's path for its tokens.
+PATHED = ("decode", "W_launch")
 #: The seconds an ``http_intake`` term states, as `loop.IntakeTerms` orders them.
 INTAKE_SECONDS = ("fixed_s", "per_byte_s", "idle_s")
 
@@ -56,12 +58,14 @@ def charge(
     return launch_end, max(max(read_end + W_graph, end_before) + D, launch_end)
 
 
-def seconds(host: Mapping, kind: str, tokens: int, rows: int) -> dict[str, float]:
+def seconds(
+    host: Mapping, kind: str, tokens: int, rows: int, path: int = 0
+) -> dict[str, float]:
     """Each segment the host laws `host` price a step of `kind` by, of `tokens` in
-    `rows`."""
+    `rows`, launched by the engine's `path`, which a law of three coefficients skips."""
     if kind not in host:
         raise ValueError(f"the run file's host laws price no {kind} step")
-    x = (1, tokens, rows)
+    x = (1, tokens, rows, path)
     return {s: sum(c * n for c, n in zip(law, x)) for s, law in host[kind].items()}
 
 
@@ -196,11 +200,16 @@ def refuse_key(name: str, theirs: Mapping, ours: Mapping) -> None:
 
 
 def refuse_unfitted(
-    node: Mapping, host: Mapping, kinds: Sequence[str], passes: Sequence[str] = ()
+    node: Mapping,
+    host: Mapping,
+    kinds: Sequence[str],
+    passes: Sequence[str] = (),
+    path: bool = False,
 ) -> None:
     """Raise unless `node`, a step law's, names the one node the host law `host` was
     fitted on too, and `host` prices steps of `kinds` alone, each segment whole, and
-    `LOOP` and `GRAPH` or not; those of `passes`, which launch nothing, by `E` alone."""
+    `LOOP` and `GRAPH` or not; those of `passes`, which launch nothing, by `E` alone. A law
+    of `PATHED` may have a fourth coefficient where the engine has a `path`."""
     if not (node.get("host") and node.get("cards")) or node != host.get("node"):
         raise ValueError(
             f"step_linear.node is {node!r} and host.node {host.get('node')!r}: both "
@@ -214,14 +223,15 @@ def refuse_unfitted(
             != set(SEGMENTS[: 1 if kind in passes else None])
             or not all(
                 isinstance(law, list)
-                and len(law) == 3
+                and len(law) in ((3, 4) if path and (kind, segment) == PATHED else (3,))
                 and all(finite(c) and c >= 0 for c in law)
-                for law in segments.values()
+                for segment, law in segments.items()
             )
         ):
             raise ValueError(
                 f"host.laws.{kind} is {segments!r}: state {' and '.join(kinds)}, "
                 f"each {', '.join(SEGMENTS)} as three finite coefficients of at "
                 "least 0, on the step, its tokens and its rows"
+                + f"; {' '.join(PATHED)} may have a fourth, on its path" * path
                 + (f"; {' and '.join(passes)}, E alone" if passes else "")
             )
