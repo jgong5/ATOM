@@ -969,6 +969,15 @@ def _initialize(
         ({"rt": False}, RuntimeError, "general plugin installed"),
         ({"tp_rank": 1}, RuntimeError, "general plugin installed"),
         ({}, ValueError, "matches no layer of class Mystery at 0"),
+        (
+            {
+                "layer": lambda: nn.Sequential(MLA(), Mystery()),
+                "mla": True,
+                "backends": ("aiter", "aiter"),
+            },
+            ValueError,
+            "matches no layer of class Mystery at 0.1",
+        ),
     ],
 )
 def test_the_runner_refuses_what_it_does_not_simulate(
@@ -1081,11 +1090,9 @@ def test_the_runner_refuses_aiter_for_the_latent_rows_its_kernel_refuses(
 ):
     built = mock.Mock()
     monkeypatch.setattr(runner, "build_backend", built)
-    # The published config's rotary layer is unmatched too: the backend is named first.
-    model = lambda: nn.Sequential(MLA(), Mystery())
     refused = "attention backend aiter: .* only 576-element rows, .* are 288"
     with pytest.raises(ValueError, match=refused):
-        _initialize(runner, monkeypatch, layer=model, mla=True, backends=backends)
+        _initialize(runner, monkeypatch, layer=MLA, mla=True, backends=backends)
     built.assert_not_called()
     _initialize(runner, monkeypatch, layer=_two_attentions, mla=True, backends=backends)
     [m] = built.call_args.args[1].modules
