@@ -700,11 +700,15 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
         loop = pytest.approx(taken + ran[4]["W_loop_before"])
         assert read()["steps"][3]["W_loop"] == loop
     # The next is scheduled before the launch is over, so it waits for the worker: its
-    # `E` is no schedule's, and the rest stands. Behind a long kernel no end is known.
+    # `E` is no schedule's, its launch takes in the worker's turn to it, and the rest
+    # stands. Behind a long kernel no end is known.
     told[2]["launch_end"] = ran[3]["now"] + 1e-6
+    alone = read()["steps"][3]["W_launch"]
+    told[3]["left_before"] = told[3]["launched"] - 1e-4
     write("worker-dp0-0.jsonl", told)
     timed = {"E", "W_launch", "W_post", "W_loop"} & read()["steps"][3].keys()
     assert timed == {"W_launch", "W_post", "W_loop"}
+    assert read()["steps"][3]["W_launch"] == pytest.approx(alone + 1e-4)
     told[0]["elapsed_s"] = 9
     write("worker-dp0-0.jsonl", told)
     assert "W_loop" not in read()["steps"][3]

@@ -403,6 +403,15 @@ def _remapped(pickled: bytes) -> str:
 RCCL = tuple(n for n in (*SIZING, *CHOOSING) if not n.startswith("PYTORCH_"))
 
 
+def account_home() -> str | None:
+    """Where RCCL looks for the user's configuration file: `userHomeDir` of RCCL
+    2.27's misc/param.cc, which does not read HOME."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return None
+
+
 def keyed_env(engine: Mapping = {}) -> dict:
     """This process's performance environment as `keyed` states it: less the
     client's variables and the device selection, each of `READ_OFF_DEFAULT` in
@@ -414,12 +423,7 @@ def keyed_env(engine: Mapping = {}) -> dict:
     held = performance_env() | _off_default() | _switches() | _tables()
     widths = "tensor_parallel_size", "data_parallel_size", "pipeline_parallel_size", PCP
     ranks = math.prod(engine.get(width, 1) for width in widths)
-    try:
-        # `userHomeDir` of RCCL 2.27's misc/param.cc, which does not read HOME.
-        home = pwd.getpwuid(os.getuid()).pw_dir
-    except KeyError:
-        home = None
-    held |= sizing_env(ranks, home, CHOOSING)
+    held |= sizing_env(ranks, account_home(), CHOOSING)
     if ranks > 1:
         held |= {k: v for k, v in os.environ.items() if v and k.startswith(COLLECTIVES)}
     return {

@@ -1059,6 +1059,8 @@ the rule picks the kinds it leaves out.
 load or more. Dropping them gains under a point held out on SGLang: 3.9% against 4.2% on those
 decodes, 40.5% against 41.4% on 234 whole prompt steps of one serve, by span. On vLLM it loses,
 6.6% against 4.2% and on prompts 46.7% against 43.5%, since it drops the slowest.
+*Revised (2027-01-02, #6941):* the host law leaves out an eager launch of over five times its kind's median. That
+is a kernel's first use, which ATOM's fit leaves out too ([#1983](https://github.com/jgong5/ATOM/issues/1983)).
 
 **The longest cached context.** *Added (2026-12-31, #6626).* A vLLM prompt step of few new tokens
 costs what its longest cached context does, and the vectors held only sums: rows of even contexts
@@ -1116,7 +1118,35 @@ steps, held out by span and by load:
   these with #6203's two (14.8%, against 15.1%). It is a property of the card and the model, and no
   code names it. With under two loads of 100 steps it is 0, and the column with it.
 - The slowest tenth reads worse, 8.3% against 3.0%, by the prompts of over 3,072 new tokens behind
-  20,000 cached or more (*#6888*, next). The serves below stay within 3%.
+  20,000 cached or more (*#6888*, below). The serves below stay within 3%.
+
+**A prompt whose attention waits for a compute unit.** *Added (2027-01-02, #7059).* At TP2 one prompt of 321
+to 384 new tokens takes twice its neighbours' time in attention. With 16 heads to a card AITER cuts such a
+prompt into 96 work groups for the MI308X's 80 compute units, and each group needs nearly all of a unit's
+local memory. So 16 groups start only when a first one ends. Timed alone on a card, against a
+[plan posted first](https://github.com/jgong5/ATOM/issues/7059#issuecomment-8287598040), in µs per cached
+token of 36 layers, behind 32,000 cached tokens, each range at its two ends:
+
+| New tokens | The step past its products, TP2 | The kernel, 16 heads | Its work groups | The kernel, 32 heads |
+|---|---|---|---|---|
+| 257 to 320 | 2.68 to 2.94 | 2.74, 2.49 | 80 of 64 query tokens | 4.10, 4.11 |
+| **321 to 384** | **5.16 to 5.46** | **4.92, 4.92** | 96 of 64 | 4.11, 4.00 |
+| 385 to 448 | 3.20 to 3.52 | 3.12, 3.12 | 64 of 128 | 4.10, 4.11 |
+
+- *How it was read.* Each group wrote its begin, end and unit. In every launch 80 groups began at once, each on a
+  unit of its own, and 16 about 1 µs after another ended on theirs. It is the same behind 64,000 cached and behind
+  a step's other kernels. Made to use groups of 128 query tokens, the kernel takes 3.10 and 2.67.
+- *Where else.* Each head cuts each prompt into groups of its own. AITER takes 64 query tokens a group where all
+  the groups of 128 would number under 64, counting every prompt as long as the longest. Such a launch waits where
+  over 80 of its groups have work, counting each prompt at its own length: 16 empty groups beside 80 cost next to
+  nothing, 2.23 ms against 2.21. Timed: three prompts of 128 new tokens at 16 heads and, at 8 heads, as TP4 has,
+  one alone of 641 and of 896. By AITER's rule others wait too, for example one of any length between those, three
+  of 65 to 128 each at 16 heads, or two of 321 to 384 each at 8, which make 48 groups of 128 or 96 of 64.
+  At 32 heads, as TP1, DP2 and the pair have, no launch can.
+- *What it leaves.* No column or ratio prices it, since it is AITER's to avoid (principle 9,
+  [#7090](https://github.com/jgong5/ATOM/issues/7090)). The law prices TP2's steps of this kind behind
+  25,000 or more cached 31% to 38% short, by 50 to 222 ms. They are 21 of the 244 lone prompts of 256 to 3,072
+  new tokens behind such text, and take that kind's held-out p90 from 13.4% to 16.4%.
 
 **A long prompt behind long cached text stays dear.** *Added (2026-12-31, #6888).* On #6903's two
 recordings such a step is priced 8.4% long at the median where the prompt is alone, 17 steps of 114 s,
@@ -1240,7 +1270,7 @@ cell worse by over a point.
 | Decode columns | Fails on |
 |---|---|
 | Without `rows`, or with the longest context | steps of 17 to 32 rows, over 10% off |
-| With a constant from two rows on | 12 to 16 rows past 65,536 tokens at TP2, 3.6%, and small cells at TP1 and DP2 |
+| With a constant from two rows on | 12 to 16 rows past 65,536 tokens at TP2, 3.6%, small cells at TP1 and DP2, and, over a point worse, one row past 65,536 tokens: 1,551 steps at TP1, 536 at TP2, 534 at DP2 |
 | With one-row steps fitted apart, ATOM's nearest form | four cells of 17 to 32 rows at TP1 and DP2, 1.6 to 3.8 points worse |
 | With that constant and the longest context | five such cells, 1.7 to 4.1 points worse |
 
@@ -1288,7 +1318,8 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
   the router's requests counted as on a kept-open connection. Now the pool of connections it keeps to each server,
   by the rule of atomesh's own client, says which open one. A connection is idle again at its response's last byte,
   not at the handler's return, which SGLang delays 2 s. Each pair's figures on the unequal streams move, and SGLang's
-  at 32 streams: vLLM's TTFT p90 (+5.1% to +16.0%) and SGLang's requests/s (+8.1% to +18.6%) read further off.
+  at 32 streams. Under #6941's laws vLLM's TTFT p90 comes within the bar, +26.6% to +5.3%, by errors that cancel
+  (#7097). SGLang's requests/s reads further off, +8.1% to +18.6%.
 - vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
   sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
   mean, 80% past 4. On vLLM the totals held while the decodes with the longest contexts were priced
@@ -1457,6 +1488,11 @@ Graph rungs and padding do not apply to an eager step.
 reused, with the kinds `decode` and `prefill`. A mixed step is `prefill`: every step with a
 prompt row launches both attention kernels. Its launch provider and its other segments read
 ATOM's runner and are left out. Jitter and waits for another request stay out, as in `09`.
+*Revised (2027-01-02, #6941):* a decode's `W_launch` takes a constant and one more past five tokens, in place of its
+tokens and rows. There vLLM leaves its own matrix kernel for torch's, which takes longer to launch. It is a launch
+path as a column, which the engine's provider predicts, as in ATOM's host law
+([#2958](https://github.com/jgong5/ATOM/issues/2958#issuecomment-6729555201)), and the law names no kernel. vLLM's
+README states the measured launches, the part of the rise that is not explained, and where the column does not hold.
 
 **Each law's key.** A run whose settings differ from a law's key is refused, naming the
 field.
@@ -1678,7 +1714,7 @@ and place drawn independently from seeds posted before it:
 The fit prints each column's variance inflation.
 
 **The host law's form.** vLLM's features, over four kinds: a decode that replays a graph, an
-eager decode, a step with a prompt, and an idle pass. A replay launches in 1 to 2 ms and the
+eager decode, a step with a prompt, and an idle pass. It has no path column. A replay launches in 1 to 2 ms and the
 next two in about 40, so one vector would price neither.
 
 **Each law's key.** vLLM's rows with SGLang's settings, and these. The environment variables

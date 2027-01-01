@@ -13,15 +13,26 @@ from compass.cost.artifacts import Kind, keyed_platform
 from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.records import _file_digest
 from compass.engines.vllm import memory
+from compass.pricing.step import serve_laws
 from compass.pricing.step.serve_laws import (  # noqa: F401  # read as this module's
     KINDS,
     LOOP,
     SEGMENTS,
     charge,
     launch,
-    seconds,
     step_kind,
 )
+
+
+def path(tokens: int) -> int:
+    """1 where vLLM gives a step's matrix products to torch's `linear`, 0 where to its own
+    `wvSplitK`, which takes up to five tokens (`utils.rocm_unquantized_gemm_impl`)."""
+    return int(tokens > 5)
+
+
+def seconds(host, kind: str, tokens: int, rows: int) -> dict[str, float]:
+    return serve_laws.seconds(host, kind, tokens, rows, path(tokens))
+
 
 #: The variable that holds, as JSON, what ``vllm serve`` was asked and a worker's
 #: config does not tell (`asked`); `plugin._serve` sets it.

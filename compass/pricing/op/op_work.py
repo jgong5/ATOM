@@ -1034,11 +1034,12 @@ EXTRACTORS = {
         ("aiter.mla:mla_decode_fwd_v4_nm", "aiter_routed.mla_decode_fwd_v4_nm.default"),
         _v4_decode("q", "qrope", "sink", "output"),
     ),
+    # Their output, of Q's shape and dtype, may be in no argument: Q twice.
     f"{V4}paged_decode:_sparse_attn_v4_paged_decode_triton": _v4_decode(
-        "q", "attn_sink"
+        "q", "q", "attn_sink"
     ),
     "aiter.ops.triton.attention.pa_decode_sparse:pa_decode_sparse": _v4_decode(
-        "q", "attn_sink"
+        "q", "q", "attn_sink"
     ),
     FLYDSL + "fused_compress_attn:flydsl_fused_compress_attn": COMPRESS,
     FLYDSL + "fused_compress_attn_hca:flydsl_hca_compress_attn": COMPRESS,
@@ -1226,16 +1227,18 @@ EXTRACTORS |= {
     ),
     f"{V41}index_write:write_index_rows": _only("keys", "plan"),
     f"{V4}indexer_weights:scale_indexer_weights": _only("weights", "q_scale"),
-    # V4.1's sparse attention, bf16's (V4's bf16 prefill attention too) and
-    # gfx1250's FP8 with an FP8 Q.
+    # V4.1's sparse attention, bf16's (V4's bf16 prefill attention too), which
+    # may return its output as the bf16 decodes do, and gfx1250's FP8 with an FP8 Q.
     **dict.fromkeys(
         (
             "aiter.pa_sparse_prefill_opus.default",
             "aiter.ops.triton.attention.pa_prefill_sparse:pa_prefill_sparse",
             f"{V4}paged_2src:_sparse_attn_v4_paged_2src_triton",
-            "aiter.mla_sparse_prefill_v41.default",
         ),
-        _v4_decode("q", "attn_sink", "out", queries=_last),
+        _v4_decode("q", "q", "attn_sink", queries=_last),
+    ),
+    "aiter.mla_sparse_prefill_v41.default": _v4_decode(
+        "q", "attn_sink", "out", queries=_last
     ),
     # gfx950's FP8 attention fused with its Q's RoPE and its output's inverse
     # RoPE and MXFP8 cast: Q comes in bf16, but its products are counted at

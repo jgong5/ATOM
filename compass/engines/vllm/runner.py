@@ -134,7 +134,8 @@ def refuse_unfitted(run, vllm_config, widths, model) -> None:
             if laws.asked()["numa_bind"] is not False:
                 ours["numa_bind_auto"] = theirs.get("numa_bind_auto")
         serve_laws.refuse_key(name, theirs, ours)
-    serve_laws.refuse_unfitted(step.get("node") or {}, host, laws.KINDS)
+    node = step.get("node") or {}
+    serve_laws.refuse_unfitted(node, host, laws.KINDS, path=True)
 
 
 class Worker(WorkerBase):
