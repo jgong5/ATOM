@@ -47,7 +47,7 @@ from test_m31_contention import (  # noqa: F401
     law_at,
     serving,
 )
-from test_m31_kv_serve import ENVS, HOPS, _ports, doc, law_file
+from test_m31_kv_serve import ENVS, HOPS, doc, law_file
 
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
 from atom.model_engine.sequence import SequenceStatus
@@ -66,6 +66,7 @@ from compass.engines.atom.kv.write_tasks import (
     WriteTasks,
 )
 from compass.engines.atom.topology import prefill_decode_table, single_engine_table
+from tests.compass.held_ports import local_ports  # noqa: F401  a fixture
 
 INF = math.inf
 RECEIPT_S = 4e-4
@@ -204,7 +205,7 @@ class Joined(Script):
 
 
 @pytest.fixture
-def half(clean, tmp_path, law_at):  # noqa: F811
+def half(clean, tmp_path, law_at, local_ports):  # noqa: F811
     """``half(lp, tasks)``: the scheduler's half of the connector of LP `lp`, of a
     decode engine at TP 4 or of one of its prefill's two stages, on a `Joined` clock,
     `tasks` the file its `WRITE_TASKS` names, if any. The first stage moves 3.2e6
@@ -221,7 +222,7 @@ def half(clean, tmp_path, law_at):  # noqa: F811
     clean.setattr(connector, "_PRICE_HOOKED", [])
     clean.setattr(stage_stream, "PRICE_HOOKS", [])
     table = prefill_decode_table(**HOPS, prefill_pp=2, serve=True)
-    req, done, sent = _ports(2), _ports(2), []
+    req, done, sent = local_ports(2), local_ports(2), []
 
     def build(lp, tasks=None, serve=SERVE, **kv):
         me, stage = LpId(lp), int(lp[-1]) if lp != "engine-D" else None

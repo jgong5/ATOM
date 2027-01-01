@@ -43,6 +43,7 @@ from compass.engines.atom.kv.connector import (
 )
 from compass.engines.atom.kv.transfer import ChunkedSend, chunk_writes
 from compass.engines.atom.topology import prefill_decode_table
+from tests.compass.held_ports import local_ports  # noqa: F401  a fixture
 
 #: One block a second, half a second of latency a write.
 UNIT = TransferModel(latency_s=0.5, bandwidth_bytes_per_s=1.0, bytes_per_block=1)
@@ -224,26 +225,6 @@ def chunked(geometry, monkeypatch):  # noqa: F811
         p=scheduler_with(p, max_num_batched_tokens=16),
         d=scheduler_with(d),
     )
-
-
-def _free_ports(n):
-    """The first of `n` consecutive free local ports: decode binds a notice
-    socket a stage, at the configured port plus the stage's index, and a socket
-    an earlier test bound stays bound."""
-    import socket
-
-    for _ in range(100):
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
-        try:
-            for k in range(1, n):
-                with socket.socket() as other:
-                    other.bind(("127.0.0.1", port + k))
-        except OSError:
-            continue
-        return port
-    raise RuntimeError(f"no {n} consecutive free ports")
 
 
 def _forward(engine, rt, t):
@@ -537,7 +518,7 @@ def test_an_aborted_send_tells_decode_its_writer_failed(chunked, seq_factory):
 
 
 def test_a_later_stage_writes_its_layers_from_the_relay_and_frees_nothing(
-    geometry, monkeypatch  # noqa: F811
+    geometry, monkeypatch, local_ports  # noqa: F811
 ):
     """Stage 1 of a two-stage prefill: the head's relay opens its send, each
     forward publishes its layers' blocks, and its last forward hands off; the
@@ -552,7 +533,7 @@ def test_a_later_stage_writes_its_layers_from_the_relay_and_frees_nothing(
     for lp in ("engine-D", "engine-P-pp1"):
         rts[lp] = LPRuntime(clock.LpId(lp), table, Script())
         rts[lp].start_run()
-    port = _free_ports(2)
+    port = local_ports(2)
     model = model_for(geometry, PEAKS[0])
     kv = {
         "kv_connector": "compass",
@@ -621,7 +602,7 @@ def test_a_later_stage_writes_its_layers_from_the_relay_and_frees_nothing(
 
 
 def test_the_head_relays_a_send_in_every_metadata_until_its_own_is_done(
-    geometry, monkeypatch  # noqa: F811
+    geometry, monkeypatch, local_ports  # noqa: F811
 ):
     """A chunked send the head admitted rides every connector metadata it
     builds, not the first alone: a request parked for a tier load is admitted
@@ -638,7 +619,7 @@ def test_the_head_relays_a_send_in_every_metadata_until_its_own_is_done(
     for lp in ("engine-D", "engine-P-pp0"):
         rts[lp] = LPRuntime(clock.LpId(lp), table, Script())
         rts[lp].start_run()
-    port = _free_ports(2)
+    port = local_ports(2)
     model = model_for(geometry, PEAKS[0])
     kv = {
         "kv_connector": "compass",
@@ -688,7 +669,7 @@ def test_the_head_relays_a_send_in_every_metadata_until_its_own_is_done(
 
 @pytest.mark.parametrize("named", [0, 1])
 def test_a_chunked_write_request_goes_to_the_prefill_the_router_names(
-    geometry, monkeypatch, seq_factory, named  # noqa: F811
+    geometry, monkeypatch, seq_factory, local_ports, named  # noqa: F811
 ):
     """Behind the router LP, two prefill deployments and one decode: a chunked
     request reaches decode before prefill has named itself, so it carries no
@@ -706,7 +687,7 @@ def test_a_chunked_write_request_goes_to_the_prefill_the_router_names(
     )
     rt = LPRuntime(clock.LpId("engine-D"), table, Script())
     rt.start_run()
-    port = _free_ports(4)  # a write-request and a write-done address a pair
+    port = local_ports(4)  # a write-request and a write-done address a pair
     d = _half(
         rt, monkeypatch, model_for(geometry, PEAKS[0]), kv_role="kv_consumer",
         k="xpyd", **{

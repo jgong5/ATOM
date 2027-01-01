@@ -62,6 +62,7 @@ from compass.engines.atom.kv.transfer import (
 )
 from compass.engines.atom.runner.overrides import LAUNCH_POOL, HostDeviceRecurrence
 from compass.engines.atom.topology import single_engine_table
+from tests.compass.held_ports import local_ports  # noqa: F401  a fixture
 
 INF = math.inf
 CHUNK = 2**23
