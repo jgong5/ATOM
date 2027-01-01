@@ -136,7 +136,9 @@ DeepSeek-V4's modules, each priced and then gone into:
   module). It and the final norm run in `compute_logits` alone, on a step
   whose LM head samples (`Module.logits`). And the launch that writes the KV
   indices its layers read, once a step, or once a half of a split one, after a
-  decode's launch of each row's offset in them.
+  decode's launch of each row's offset in them. Under an fp8 indexer, whose kernel
+  finds a query row's block table by the row's own id, also the copy of each request's
+  table to its rows; the fp4 one reads the tables as they stand.
 - `Block`: two hyper-connection mixes, one per sub-layer, each folding the
   previous sub-layer's output into the widened residual and reducing it to the
   next input; the block's two norms run inside them.
@@ -334,7 +336,9 @@ block norms its two inputs itself, as a V4 block does not, its hidden-state
 norm and `h_proj` on each residual copy of a token; before the LM head it
 reduces its residual copies (`hc_head`, by its own mixing weights) and
 norms the result, on the rows the head samples alone (`Module.head`,
-`DeepseekV4MTPModel._head_input`). Qwen3.5's and Qwen3-Next's all-gather
+`DeepseekV4MTPModel._head_input`). Each pass after its first writes the window
+list it attends, outside the graph it replays (`prepare_mtp_decode`).
+Qwen3.5's and Qwen3-Next's all-gather
 their `fc`'s output over the TP group. MiMo-V2's MTP block attends a sliding
 window, priced over it as the target's windowed layers are. GLM-5-Next's
 MTP layer, a plain residual block with no hyper-connection, runs its indexer
@@ -1764,7 +1768,8 @@ def _classify(module, name, parent):
         if not _is(module, V4_MTP_BLOCK):
             return mix, mix, DESCEND
         head = Module(f"{name}.hc_head", "hc_head", mix.dims, head=True)
-        return mix, mix, head, DESCEND
+        dims = (0, None, module.attn.window_size, 4, 4, 4)
+        return mix, mix, head, Module(f"{name}.index_lists", "launch", dims), DESCEND
     if _is(module, V4 + "DeepseekV4Model"):
         # `compute_logits` reduces its residual copies, in no module.
         dims = (module.hc_mult, module.norm.weight.shape[0])
@@ -1774,8 +1779,16 @@ def _classify(module, name, parent):
         ratio = max((a.compress_ratio for a in attns if not a.indexer), default=0)
         size = 4 * len({a.compress_ratio for a in attns})
         dims = (ratio, None, attns[0].window_size, size, size, 4)
-        lists = Module(f"{name}.index_lists", "launch", dims, launches=(1, 0, 0))
-        return head, dataclasses.replace(lists, layer=0), DESCEND
+        lists = Module(
+            f"{name}.index_lists", "launch", dims, launches=(1, 0, 0), layer=0
+        )
+        if all(a.indexer is None or a.indexer._indexer_fp4 for a in attns):
+            return head, lists, DESCEND
+        from atom.config import get_current_atom_config
+
+        dims = (get_current_atom_config().kv_cache_block_size, None, 0, 4, 4, 4)
+        tables = Module(f"{name}.block_tables", "launch", dims, layer=0)
+        return head, lists, tables, DESCEND
     if _is(module, V41_BLOCK):
         width = module.attn_norm.weight.shape[0]
         mix = Module(name, "mhc", (module.hc_attn_fn.shape[1] // width, width))

@@ -301,6 +301,22 @@ def test_the_targets_index_lists_are_written_once_a_step_by_hand(spec):
     assert _price([lists], view(verify), spec) == {"roofline.launch": decode}
     assert _price([lists], split, spec) == {"roofline.tbo": 2 * half}
 
+    # Of a serial draft's three passes the first reads the step's list, and each later
+    # one writes its one row's.
+    draft = Module("draft", "launch", (0, None, 4, 4, 4, 4), passes=3)
+    step = view(verify, (2, 3, True))
+    [term] = StepRooflineBackend(spec, [draft]).price(step).draft_terms
+    assert term.seconds == 2 * _module(Work({}, 4 * (4 + 3)), spec)
+    idle = dataclasses.replace(view((2, 2, True)), dp_dummy=True, moe_routed_rows=1)
+    assert not StepRooflineBackend(spec, [draft]).price(idle).draft_seconds
+
+    # A table of blocks of 3 tokens is copied to each row of a decode of more than one.
+    tables = Module("tables", "launch", (3, None, 0, 4, 4, 4), layer=0)
+    copy = _module(Work({}, 4 * (8 // 3 + 9 // 3 + 2 // 3 + 3 // 3)), spec)
+    assert _price([tables], step, spec) == {"roofline.launch": copy}
+    for none in view(later, first), view((1, 9, True), (1, 3, True)):
+        assert _price([lists, tables], none, spec) == _price([lists], none, spec)
+
 
 @BOUND
 def test_the_fp4_indexer_scores_at_fp4_by_hand(spec):
@@ -731,11 +747,16 @@ def test_the_v4_pro_indexer_scores_at_the_format_atom_runs_it(cache, index, tmp_
         env={**os.environ, "PYTHONPATH": str(TREE)},
     )
     assert done.returncode == 0, done.stderr[-4000:]
+    walked = json.loads(done.stdout.splitlines()[-1])
     found = collections.Counter(
         (tuple(dims[3:5]), ix)
-        for kind, dims, _, _, ix in json.loads(done.stdout.splitlines()[-1])
+        for kind, dims, _, _, ix in walked
         if kind == "sparse_attention"
     )
+    # An fp8 scorer's rows each read a block table of their own, 256 tokens a block.
+    lists = [dims for kind, dims, *_ in walked if kind == "launch" and len(dims) == 6]
+    tables = [[256, None, 0, 4, 4, 4]] if index == "fp8" else []
+    assert lists == [[128, None, 128, 8, 8, 4], *tables]
     ratios = json.loads(CONFIG.read_text())["compress_ratios"][:61]
 
     assert found == {

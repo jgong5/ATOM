@@ -868,7 +868,8 @@ class StepRooflineBackend(CostBackend):
                 own = m  # the group shards its argmax
             # The first pass always runs eagerly; a later one replays its own graph
             # wherever `m.mailbox` holds its batch: 0 rows with graphs off.
-            at = BatchView(later, graph_rows=width, moe_routed_rows=gathered), width
+            dp = {"moe_routed_rows": gathered, "dp_dummy": view.dp_dummy}
+            at = BatchView(later, graph_rows=width, **dp), width
             runs.append((own, at, width, m.passes - 1))
         return runs
 
