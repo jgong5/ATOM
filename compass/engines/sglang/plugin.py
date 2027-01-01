@@ -283,8 +283,7 @@ def _resolve(orig, server_args) -> None:
 
     # An out-of-tree platform answers one backend for every model, and no Mamba cache.
     model_override_base.current_platform = RocmSRTPlatform()
-    gemma4.current_platform = RocmSRTPlatform()
-    mamba_hook.current_platform = RocmSRTPlatform()
+    gemma4.current_platform = mamba_hook.current_platform = RocmSRTPlatform()
     # It imports `is_hip`, which asks torch, by name: no platform reaches it.
     model_config.is_hip = lambda: True
     declare_resolution(server_args, "compass", device="cuda")
@@ -319,8 +318,11 @@ def _verify_quantization(orig, config) -> None:
 def _with_capability(orig, *args, **kwargs):
     """A function of SGLang's that asks torch itself for the card's capability, answered
     by the run's machine."""
-    capability = _machine().value("device.capability")
-    with mock.patch("torch.cuda.get_device_capability", lambda: capability):
+    # Read only when asked: a machine file may leave the field out.
+    with mock.patch(
+        "torch.cuda.get_device_capability",
+        lambda: _machine().value("device.capability"),
+    ):
         return orig(*args, **kwargs)
 
 

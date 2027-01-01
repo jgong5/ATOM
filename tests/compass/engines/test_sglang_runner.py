@@ -529,7 +529,10 @@ def test_a_deepseeks_rotary_embedding_is_the_gpus_with_and_without_a_scaling(
         ),
         (
             {"model_type": "bailing_hybrid", "layer_group_size": 3, "head_dim": 128}
-            | {"architectures": ["BailingMoeV2_5ForCausalLM"], "num_key_value_heads": 4},
+            | {
+                "architectures": ["BailingMoeV2_5ForCausalLM"],
+                "num_key_value_heads": 4,
+            },
             "BailingGroupRMSNormGate at model.layers.0.attention.g_norm",
         ),
     ],
@@ -544,6 +547,14 @@ def test_a_model_sglang_asks_the_card_about_is_refused_by_its_unpriced_layer(
     with pytest.raises(subprocess.CalledProcessError):
         _under_a_run(tmp_path, STEP, tmp_path, machine="mi455-b0")
     assert layer in capfd.readouterr().err
+
+
+def test_a_machine_without_a_capability_prices_a_model_that_asks_for_none(tmp_path):
+    device = {k: v for k, v in MI308X["device"].items() if k != "capability"}
+    (tmp_path / "no.json").write_text(json.dumps(MI308X | {"device": device}))
+    qwen = os.environ["COMPASS_TEST_QWEN3_8B"]
+    out = _under_a_run(tmp_path, STEP, qwen, machine=tmp_path / "no")
+    assert any(x.startswith("step ") for x in out)
 
 
 def test_the_mi455_b0_readings_are_at_that_machines_platform_alone():
