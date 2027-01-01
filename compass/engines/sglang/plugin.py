@@ -140,7 +140,7 @@ def _install() -> None:
     around(
         "sglang.srt.layers.quantization.compressed_tensors.compressed_tensors"
         ".CompressedTensorsConfig._check_scheme_supported",
-        _check_scheme,
+        _with_capability,
     )
     around("sglang.srt.layers.rotary_embedding.factory.get_rope_wrapper", _rope)
     around("sglang.srt.runtime_context.publish", _publish(run))
@@ -274,21 +274,22 @@ def _resolve(orig, server_args) -> None:
     """SGLang's arguments, resolved as on the GPU a run models: for the device
     "cpu" it picks a CPU server's attention backend and graph sizes, and from
     them another `mem_fraction_static`. The tensors then stay on the host."""
-    from sglang.srt.arg_groups import model_override_base
+    from sglang.srt.arg_groups import mamba_hook, model_override_base
     from sglang.srt.arg_groups.model_overrides import gemma4
     from sglang.srt.arg_groups.overrides import declare_resolution
     from sglang.srt.configs import model_config
     from sglang.srt.platforms.rocm import RocmSRTPlatform
     from sglang.srt.runtime_context import override_platform
 
-    # An out-of-tree platform answers one backend for every model.
+    # An out-of-tree platform answers one backend for every model, and no Mamba cache.
     model_override_base.current_platform = RocmSRTPlatform()
     gemma4.current_platform = RocmSRTPlatform()
+    mamba_hook.current_platform = RocmSRTPlatform()
     # It imports `is_hip`, which asks torch, by name: no platform reaches it.
     model_config.is_hip = lambda: True
     declare_resolution(server_args, "compass", device="cuda")
     with override_platform(is_hip=True):
-        orig(server_args)
+        _with_capability(orig, server_args)
     declare_resolution(server_args, "compass", device="cpu")
 
 
@@ -315,12 +316,12 @@ def _verify_quantization(orig, config) -> None:
     orig(config)
 
 
-def _check_scheme(orig, config, *args, **kwargs) -> bool:
-    """SGLang's check of a compressed-tensors scheme, which asks torch itself for the
-    card's capability, answered by the run's machine."""
+def _with_capability(orig, *args, **kwargs):
+    """A function of SGLang's that asks torch itself for the card's capability, answered
+    by the run's machine."""
     capability = _machine().value("device.capability")
     with mock.patch("torch.cuda.get_device_capability", lambda: capability):
-        return orig(config, *args, **kwargs)
+        return orig(*args, **kwargs)
 
 
 def _rope(orig, *args, device=None, **kwargs):

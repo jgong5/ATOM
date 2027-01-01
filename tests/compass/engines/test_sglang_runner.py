@@ -519,6 +519,33 @@ def test_a_deepseeks_rotary_embedding_is_the_gpus_with_and_without_a_scaling(
     assert scaled == plain if machine == "mi308x-node1" else scaled > plain
 
 
+@pytest.mark.parametrize(
+    "config, layer",
+    [
+        (
+            {"index_topk": 2048, "index_n_heads": 64, "index_head_dim": 128}
+            | {"architectures": ["DeepseekV32ForCausalLM"]},
+            "LayerNorm at model.layers.0.self_attn.indexer.k_norm",
+        ),
+        (
+            {"model_type": "bailing_hybrid", "layer_group_size": 3, "head_dim": 128}
+            | {"architectures": ["BailingMoeV2_5ForCausalLM"], "num_key_value_heads": 4},
+            "BailingGroupRMSNormGate at model.layers.0.attention.g_norm",
+        ),
+    ],
+)
+def test_a_model_sglang_asks_the_card_about_is_refused_by_its_unpriced_layer(
+    tmp_path, capfd, config, layer
+):
+    v3 = json.loads((Path(__file__).parents[1] / "deepseek_v3_config.json").read_text())
+    config = v3 | {"num_hidden_layers": 3} | config
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    # On an MI308X SGLang itself fails at this Bailing's rotary embedding.
+    with pytest.raises(subprocess.CalledProcessError):
+        _under_a_run(tmp_path, STEP, tmp_path, machine="mi455-b0")
+    assert layer in capfd.readouterr().err
+
+
 def test_the_mi455_b0_readings_are_at_that_machines_platform_alone():
     held = json.loads(TP1.with_name("tp1_mi455-b0.json").read_text())
     capacity = {}
