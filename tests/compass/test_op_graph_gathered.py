@@ -14,7 +14,7 @@ import pytest
 import torch
 from test_artifact_store import stanza
 from test_capture_ir import _decoder
-from test_capture_v4_pro import DPA_TP8, EP8, MOE, MORI, _rows, capture, trace
+from test_capture_v4_pro import DPA_TP8, EP8, MOE, MORI, _pars, _rows, capture, trace
 from test_dp_step_max import prefill, runner
 from test_moe_gather_rows import decode
 from test_op_graph import by_name, g
@@ -266,19 +266,28 @@ def test_a_population_names_a_split_step_s_micro_batches(tbo, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "rows,half,mode,shape",
+    "rows,half,mode,shapes",
     [
         # 1024 tokens split 512 and 512, at the bar a 512-token step would
         # split again.
-        ([[1024, 1024, False]], 512, "prefill", "prefill T=512 B=1"),
-        ([[1, 9, True]] * 4, 2, "all", "decode B=2"),
+        ([[1024, 1024, False]], 512, "prefill", ["prefill T=512 B=1 micro-batch"]),
+        ([[1, 9, True]] * 4, 2, "all", ["decode B=2 micro-batch"]),
+        # 4 rows, which ATOM would split again.
+        ([[1, 9, True]] * 8, 4, "all", ["decode B=4 micro-batch"]),
         # A record made under `all`, traced where no decode splits.
-        ([[1, 9, True]] * 4, 2, "prefill", "decode B=4"),
+        ([[1, 9, True]] * 4, 2, "prefill", ["decode B=4"]),
+        # The drafter runs on the whole step, traced as one forward too.
+        (
+            [[2, 9, True]] * 4,
+            4,
+            "all --method mtp --num-speculative-tokens 1",
+            ["decode B=4", "decode B=2 micro-batch"],
+        ),
     ],
-    ids=["prefill", "decode", "decode-whole"],
+    ids=["prefill", "decode", "decode-again", "decode-whole", "drafter"],
 )
 def test_a_population_s_micro_batch_is_traced_as_one_forward(
-    rows, half, mode, shape, monkeypatch, tmp_path_factory
+    rows, half, mode, shapes, monkeypatch, tmp_path_factory
 ):
     monkeypatch.setenv("ATOM_TBO_PREFILL_MIN_TOKENS", "512")
     ranks = [(rows, DP * 2 * half)] * DP
@@ -288,9 +297,22 @@ def test_a_population_s_micro_batch_is_traced_as_one_forward(
     argv = f"--population {record}{DPA_TP8} --enable-tbo {mode}"
     graphs = capture(tmp_path_factory, argv)
 
-    assert list(graphs) == [shape]
-    graph, _ = graphs[shape]
-    assert '"enable_tbo":true' in graph["structure"]
+    found = []
+    for shape, (graph, _) in graphs.items():
+        assert '"enable_tbo":true' in graph["structure"]
+        micro = " micro-batch" in graph["structure"]
+        # ATOM runs a micro-batch's MoE on one stream.
+        assert not (micro and _pars(graph["region"]))
+        found.append(shape + " micro-batch" * micro)
+    assert found == shapes
+
+
+def test_a_decode_no_population_ran_is_refused_above_the_cut(tmp_path):
+    # `--whole` traces a prefill as one forward, not a decode.
+    done = trace(tmp_path, f"--width 4 --whole{DPA_TP8} --enable-tbo all")
+
+    assert done.returncode != 0
+    assert "decode B=4 runs two micro-batches under --enable-tbo" in done.stderr
 
 
 def test_one_rank_s_tbo_population_names_its_split_step_s_micro_batches(tmp_path):
