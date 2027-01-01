@@ -124,11 +124,10 @@ UNDISPATCHED = ("profiler.", "prim.device")
 #: 4-wave MXFP8 GEMM does to write its output and scales in place: an alias,
 #: which runs nothing on a device.
 REBINDS = "aten.set_.source_Storage"
-#: DeepSeek-V4's attention leaves but `V41_ATTENTION`, which it shares: the fp8
-#: KV cache's decode, as aiter's routed operator from ROCm/aiter PR 9206 on, its
-#: asm kernel where that launches alone (a drafter's later pass), the bf16 one's,
-#: the persistent kernel, and the fp8 cache's prefill, gfx1250's asm kernel last;
-#: and its indexer's score and top-k.
+#: DeepSeek-V4's attention leaves: decode over the fp8 KV cache, as aiter's routed
+#: operator from ROCm/aiter PR 9206 on, its asm kernel where that launches alone
+#: (a drafter's later pass), the bf16 one's and the persistent kernel; the fp8
+#: cache's prefill and gfx1250's for it; and its indexer's score and top-k.
 V4_ATTENTIONS = (
     "aiter.mla:mla_decode_fwd_v4_nm",
     "aiter_routed.mla_decode_fwd_v4_nm.default",
@@ -1654,8 +1653,8 @@ def _v4_attention(v4, recorder):
     one leaf: its FP4 kernels launch through aiter's own launcher, which no
     patch here intercepts.
 
-    The attention leaves (`V4_ATTENTIONS`, and the bf16 cache's prefill,
-    whose operator is V4.1's, `V41_ATTENTION`) state the layer's
+    The attention leaves (`V4_ATTENTIONS`) and the bf16 cache's prefill attention,
+    whose operator is V4.1's (`V41_ATTENTION`), state the layer's
     `window_size`, `compress_ratio` and `index_topk` (None when it has no
     indexer), and the indexer's and the fused QK-norms (`V4_QKNS`) its
     `compress_ratio`, none of which they are passed: read off the layer

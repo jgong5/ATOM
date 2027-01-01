@@ -566,6 +566,13 @@ def _v4_decode(q, *slots, out=None, queries=_pass, products=None):
     return extract
 
 
+# V4's prefill attention over the fp8 KV cache. The chunk's own keys count among
+# the entries read.
+_v4_prefill = _v4_decode(
+    "q_nope", "q_rope", "attn_sink", out="torch.bfloat16", queries=_last
+)
+
+
 def _indexer(op, view, tp, kv) -> Work:
     """V4's indexer score and top-k: its boundary, and each new query scored
     against every compressed entry before it at the ratio the leaf states, as
@@ -1016,17 +1023,7 @@ EXTRACTORS = {
     ),
     "aiter.batched_gemm_a8w8_mxscale.default": _batched_gemm,
     "aiter.indexer_score_topk.default": _indexer,
-    # V4's prefill attention over the fp8 KV cache, and gfx1250's kernel for it.
-    # As in V4.1's below, the chunk's own keys count among the entries read.
-    **dict.fromkeys(
-        (
-            "aiter.pa_sparse_prefill_fp8_opus.default",
-            "aiter.mla_sparse_prefill_fp8_asm.default",
-        ),
-        _v4_decode(
-            "q_nope", "q_rope", "attn_sink", out="torch.bfloat16", queries=_last
-        ),
-    ),
+    "aiter.pa_sparse_prefill_fp8_opus.default": _v4_prefill,
     "aiter.mla_decode_v4_ps_asm.default": _v4_decode("Q", "qrope", "sink", "output"),
     "aiter.mla_decode_v4_asm.default": _v4_decode("Q", "qrope", "sink", "output"),
     # aiter from ROCm/aiter PR 9206 on calls the same decode as a routed operator.
@@ -1041,6 +1038,7 @@ EXTRACTORS = {
     FLYDSL + "fused_compress_attn_hca:flydsl_hca_compress_attn": COMPRESS,
     # gfx1250's kernels for the same work, at the same arguments.
     "aiter.batched_gemm_a8w8_mxscale_bpreshuffle.default": _batched_gemm,
+    "aiter.mla_sparse_prefill_fp8_asm.default": _v4_prefill,
     FLYDSL + "fused_compress_attn_gfx1250:flydsl_fused_compress_attn_gfx1250": COMPRESS,
     FLYDSL
     + "fused_compress_attn_hca_gfx1250:flydsl_hca_compress_attn_gfx1250": COMPRESS,
