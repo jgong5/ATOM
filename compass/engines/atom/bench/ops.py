@@ -5032,7 +5032,13 @@ def parts(names, config) -> list:
 
     spec, steps = getattr(config, "speculative_config", None), []
     drafts = spec.num_speculative_tokens if spec else 0
-    held = population_steps(names, config.enable_tbo, drafters=True, run_drafts=drafts)
+    held = population_steps(
+        names,
+        config.enable_tbo,
+        drafters=True,
+        run_drafts=drafts,
+        tbo_decode=config.enable_tbo_decode,
+    )
     for shape, line in held:
         if steps and line is steps[-1][0]:  # the drafter's own shape, past its step's
             reads = steps[-1][1]

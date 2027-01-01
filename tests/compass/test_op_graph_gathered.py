@@ -213,13 +213,14 @@ def test_two_peer_splits_of_one_gather_price_alike(backend, split):
 # --- trace ops --------------------------------------------------------------------
 
 
-def _record(root, ranks):
-    """A record directory, one line a rank: rank r's rows and gathered rows."""
+def _record(root, ranks, **at):
+    """A record directory, one line a rank: rank r's rows and gathered rows,
+    and what every line states `at` its step."""
     (root / "steps").mkdir(parents=True)
     (root / "run.json").write_text("{}")
     for r, (rows, moe_rows) in enumerate(ranks):
         line = {"step": 1, "is_dummy_run": not rows, "rung": None}
-        line.update(rows=rows or [[1, 1, False]], moe_rows=moe_rows)
+        line.update(rows=rows or [[1, 1, False]], moe_rows=moe_rows, **at)
         (root / "steps" / f"dp{r}.jsonl").write_text(json.dumps(line) + "\n")
     return str(root)
 
@@ -264,18 +265,31 @@ def test_a_population_names_a_split_step_s_micro_batches(tbo, tmp_path):
         assert shapes == ["prefill T=100 B=1 G=9100", "prefill T=9000 B=1 G=9100"]
 
 
+@pytest.mark.parametrize(
+    "rows,half,mode,shape",
+    [
+        # 1024 tokens split 512 and 512, at the bar a 512-token step would
+        # split again.
+        ([[1024, 1024, False]], 512, "prefill", "prefill T=512 B=1"),
+        ([[1, 9, True]] * 4, 2, "all", "decode B=2"),
+        # A record made under `all`, traced where no decode splits.
+        ([[1, 9, True]] * 4, 2, "prefill", "decode B=4"),
+    ],
+    ids=["prefill", "decode", "decode-whole"],
+)
 def test_a_population_s_micro_batch_is_traced_as_one_forward(
-    monkeypatch, tmp_path_factory
+    rows, half, mode, shape, monkeypatch, tmp_path_factory
 ):
-    # Each rank's 1024 tokens split 512 and 512, at the bar a 512-token step
-    # would split again.
     monkeypatch.setenv("ATOM_TBO_PREFILL_MIN_TOKENS", "512")
-    ranks = [([[1024, 1024, False]], DP * 1024)] * DP
-    record = _record(tmp_path_factory.mktemp("record"), ranks)
-    graphs = capture(tmp_path_factory, f"--population {record}{DPA_TP8} --enable-tbo")
+    ranks = [(rows, DP * 2 * half)] * DP
+    record = _record(
+        tmp_path_factory.mktemp("record"), ranks, tbo_tokens=[[half] * DP] * 2
+    )
+    argv = f"--population {record}{DPA_TP8} --enable-tbo {mode}"
+    graphs = capture(tmp_path_factory, argv)
 
-    assert list(graphs) == ["prefill T=512 B=1"]
-    graph, _ = graphs["prefill T=512 B=1"]
+    assert list(graphs) == [shape]
+    graph, _ = graphs[shape]
     assert '"enable_tbo":true' in graph["structure"]
 
 
