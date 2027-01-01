@@ -127,21 +127,28 @@ def test_the_sparse_attention_reads_the_window_and_the_top_compressed_entries():
     assert got == Work({"bf16": 4 * 2 * 8 * entries}, entries * (8 * 2 + 4) + io)
 
 
+@pytest.mark.parametrize("pool, width", [("fp8", 1), ("fp4", 0.5)])
 @pytest.mark.parametrize(
     "name, q_bytes, o_bytes",
     [(V41_FP8_ATTENTION, 1, 2), (V41_FUSED_ATTENTION, 2, 1)],
     ids=["gfx1250", "gfx950_fused"],
 )
-def test_an_fp8_sparse_attention_reads_its_entries_once_in_fp8(name, q_bytes, o_bytes):
+def test_an_fp8_sparse_attention_reads_its_entries_once_at_its_pool_s_width(
+    name, q_bytes, o_bytes, pool, width
+):
     # The same 13 entries as the bf16 kind's, each and its index read once, and two
     # products of width 8 per head and entry at fp8, gfx950's from a bf16 Q
-    # too. Q, sink and O once, each in its own dtype; the scale planes, the
-    # rotary tables, the positions and the scratch left out.
-    got = work(fp8_sparse(name, 2), rows((1, 300), (1, 5)), TP, "fp8")
+    # too. A packed fp4 pool holds two values a byte. Q, sink and O once, each in
+    # its own dtype; the scale planes, the rotary tables, the positions and the
+    # scratch left out.
+    op = fp8_sparse(name, 2)
+    if pool == "fp4":
+        op["args"]["unified_kv"] = t([4096, 4], "torch.uint8", role="KV")
+    got = work(op, rows((1, 300), (1, 5)), TP, pool)
 
     entries = 4 + 3 + 4 + 2
     io = 2 * 2 * 8 * q_bytes + 2 * 4 + 2 * 2 * 8 * o_bytes
-    assert got == Work({"fp8": 4 * 2 * 8 * entries}, entries * (8 + 4) + io)
+    assert got == Work({"fp8": 4 * 2 * 8 * entries}, entries * (8 * width + 4) + io)
 
 
 def test_a_leaf_of_fewer_queries_than_the_step_runs_each_row_s_last_ones():

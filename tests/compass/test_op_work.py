@@ -166,10 +166,14 @@ def test_linear_attention_counts_the_recurrence_and_each_row_s_state():
         ("aiter.replicated_embedding.default", "weight", "x"),
         ("aten.embedding.default", "weight", "indices"),
         ("aten.index.Tensor", "self", "indices"),
+        ("aten.index_select.default", "self", "index"),
+        ("aten.index_select.out", "self", "index"),
     ],
 )
 def test_a_lookup_counts_the_indices_and_the_rows_it_writes(name, table, index):
     args = {table: t([124160, 5120], role="weight"), index: t([64], I32)}
+    # The rows once, where the leaf takes the tensor they go to as well.
+    args |= {"out": t([64, 5120])} if name.endswith(".out") else {}
     op = leaf(name, [[64, 5120]], **args)
 
     assert work(op, ONE, 1, "bf16") == Work({}, 64 * 4 + 64 * 5120 * 2)

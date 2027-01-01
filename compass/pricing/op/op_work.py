@@ -218,13 +218,14 @@ def _linear_attention(op, view, tp, kv) -> Work:
 
 def _gather(table):
     """A lookup of `out`'s rows in the `table` slot: the rows it writes and
-    the indices. The rows it reads are not counted: a masked lookup reads only
-    its shard's ids, and a repeated id reads its row once."""
+    the indices, an `out` argument once. The rows it reads are not counted: a
+    masked lookup reads only its shard's ids, and a repeated id reads its row
+    once."""
 
     def extract(op, view, tp, kv) -> Work:
         args = op["args"]
         rows = sum(math.prod(s) for s in op["out"]) * _size(args[table]["dtype"])
-        rest = [v for slot, v in args.items() if slot != table]
+        rest = [v for slot, v in args.items() if slot not in (table, "out")]
         return Work({}, sum(map(_bytes, _tensors(rest))) + rows)
 
     return extract
@@ -550,11 +551,12 @@ def _v4_decode(q, *slots, out=None, queries=_pass, products=None):
     entries each row reads at the window, compression ratio and top-k its
     leaf states, as the step roofline counts them: two products of `q`'s head
     width per head and entry, at the wider of the `products` format (Q's
-    where unset) and the KV cache's, each entry read once at that width in the
+    where unset) and the KV format, each entry read once at that width in the
     KV format, and an int32 index read per query and entry: a traced prefill's
-    own lists, with nothing cached, hold too few. The rotary part's products
-    and bytes are left out, which only lowers both. The view's rows are as
-    `queries` says `q` runs them."""
+    own lists, with nothing cached, hold too few. The KV format is bf16 where
+    `unified_kv` is, as the rows unpacked from an fp4 cache are, and else the
+    cache's. The rotary part's products and bytes are left out, which only
+    lowers both. The view's rows are as `queries` says `q` runs them."""
     boundary = _only(q, *slots, out=out)
 
     def extract(op, view, tp, kv) -> Work:
@@ -562,6 +564,8 @@ def _v4_decode(q, *slots, out=None, queries=_pass, products=None):
         x = op["args"][q]
         _, heads, dim = x["shape"]
         fmt, rows = products or _fmt(x["dtype"]), queries(view, x)
+        if op["args"].get("unified_kv", {}).get("dtype") == "torch.bfloat16":
+            kv = "bf16"
         work = _sparse_products(rows, heads, dim, fmt, kv, *geometry)
         lists = Work({}, 4 * _sparse_reads(rows, *geometry)[0])
         return boundary(op, view, tp, kv) + work + lists
@@ -1128,6 +1132,8 @@ EXTRACTORS = {
     "aiter.replicated_embedding.default": _gather("weight"),
     "aten.embedding.default": _gather("weight"),
     "aten.index.Tensor": _gather("self"),
+    "aten.index_select.default": _gather("self"),
+    "aten.index_select.out": _gather("self"),
     "aiter.all_reduce_.default": _all_reduce("tensor"),
     # the all-reduce with the residual add after it, `other` read once
     "aiter.all_reduce_add_.default": _all_reduce("tensor"),
