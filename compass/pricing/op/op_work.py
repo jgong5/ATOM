@@ -533,23 +533,6 @@ def _draft_src(op, view, tp, kv) -> Work:
     return Work({}, _bytes(args["positions"]) + rows * each)
 
 
-def _v4_prefill(op, view, tp, kv) -> Work:
-    """V4's prefill attention over the KV entries its index lists name, the
-    cached prefix's and the chunk's own: each query against each of its
-    entries, two products of the head width each, at Q's format. Q, the
-    chunk's KV, the index lists and O cross once; the prefix entries are
-    read from the pool and left out of the bytes."""
-    args = op["args"]
-    pairs = args["kv_indices_prefix"]["shape"][0]
-    pairs += args["kv_indices_extend"]["shape"][0]
-    _, heads, _ = args["q_nope"]["shape"]
-    flops = 4 * heads * op["out"][0][-1] * pairs
-    rest = [v for s, v in args.items() if not s.startswith("unified_kv")]
-    moved = sum(map(_bytes, _tensors(rest)))
-    moved += math.prod(op["out"][0]) * _size("torch.bfloat16")
-    return Work({_fmt(args["q_nope"]["dtype"]): flops}, moved)
-
-
 def _stated(op, *names) -> list:
     """What `op` states beside its arguments under `names`."""
     stated = op.get("stated", {})
@@ -562,7 +545,7 @@ def _stated(op, *names) -> list:
 
 
 def _v4_decode(q, *slots, out=None, queries=_pass, products=None):
-    """V4's decode attention: `_only`'s `q`, `slots` and outputs, and the KV
+    """V4's attention: `_only`'s `q`, `slots` and outputs, and the KV
     entries each row reads at the window, compression ratio and top-k its
     leaf states, as the step roofline counts them: two products of `q`'s head
     width per head and entry, at the wider of the `products` format (Q's
@@ -1033,7 +1016,17 @@ EXTRACTORS = {
     ),
     "aiter.batched_gemm_a8w8_mxscale.default": _batched_gemm,
     "aiter.indexer_score_topk.default": _indexer,
-    "aiter.pa_sparse_prefill_fp8_opus.default": _v4_prefill,
+    # V4's prefill attention over the fp8 KV cache, and gfx1250's kernel for it.
+    # As in V4.1's below, the chunk's own keys count among the entries read.
+    **dict.fromkeys(
+        (
+            "aiter.pa_sparse_prefill_fp8_opus.default",
+            "aiter.mla_sparse_prefill_fp8_asm.default",
+        ),
+        _v4_decode(
+            "q_nope", "q_rope", "attn_sink", out="torch.bfloat16", queries=_last
+        ),
+    ),
     "aiter.mla_decode_v4_ps_asm.default": _v4_decode("Q", "qrope", "sink", "output"),
     "aiter.mla_decode_v4_asm.default": _v4_decode("Q", "qrope", "sink", "output"),
     # aiter from ROCm/aiter PR 9206 on calls the same decode as a routed operator.
@@ -1048,7 +1041,6 @@ EXTRACTORS = {
     FLYDSL + "fused_compress_attn_hca:flydsl_hca_compress_attn": COMPRESS,
     # gfx1250's kernels for the same work, at the same arguments.
     "aiter.batched_gemm_a8w8_mxscale_bpreshuffle.default": _batched_gemm,
-    "aiter.mla_sparse_prefill_fp8_asm.default": _v4_prefill,
     FLYDSL + "fused_compress_attn_gfx1250:flydsl_fused_compress_attn_gfx1250": COMPRESS,
     FLYDSL
     + "fused_compress_attn_hca_gfx1250:flydsl_hca_compress_attn_gfx1250": COMPRESS,

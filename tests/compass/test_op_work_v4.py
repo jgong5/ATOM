@@ -417,13 +417,23 @@ def test_every_v4_pro_leaf_prices(ep, captures):
         assert backend.price(view).seconds > 0
 
 
-def test_a_bf16_prefill_s_later_chunk_reads_its_cached_keys_too(captures):
+@pytest.mark.parametrize(
+    "name, kind, kv, size, rotary",
+    [
+        ("bf16", BF16_PREFILL, "bf16", 2, 0),
+        ("ep_off", "aiter.pa_sparse_prefill_fp8_opus.default", "fp8", 1, 64 * 2),
+    ],
+    ids=["bf16", "fp8"],
+)
+def test_a_prefill_s_later_chunk_reads_its_cached_keys_too(
+    name, kind, kv, size, rotary, captures
+):
     # 512 new tokens that end at 8192, over 128 heads of width 512. Each reads
     # its window of 128 and the compressed entries before it: at ratio 4 1920 or
     # more, past the top 1024; at 128, 60 from 7681 to 7807, 61, 62 and 63 over
     # the next 128 each, and 64 at 8192. The lists of this graph, traced with
     # nothing cached, name a fraction of them.
-    graph, _ = captures["bf16"].result()["prefill T=512 B=1"]
+    graph, _ = captures[name].result()["prefill T=512 B=1"]
     view = replace(rows((512, 8192), decode=False), produces_output=True)
     window = 512 * 128
     keys = {4: window + 512 * 1024}
@@ -432,17 +442,19 @@ def test_a_bf16_prefill_s_later_chunk_reads_its_cached_keys_too(captures):
 
     seen = set()
     for op in (op for layer in _decoder(graph) for op in layer):
-        if op["op"] != BF16_PREFILL:
+        if op["op"] != kind:
             continue
         ratio = op["stated"]["compress_ratio"]
         seen.add(ratio)
-        # Q read and O written, the sink, and the row's entries once, in bf16.
-        moved = 2 * 512 * 128 * 512 * 2 + 128 * 4 + read[ratio] * 512 * 2
-        want = Work({"bf16": 2 * 2 * 128 * 512 * keys[ratio]}, moved)
-        assert work(op, view, 1, "bf16") == want
+        # Q read, and the 64 bf16 rotary values a head has beside an fp8 one, O
+        # written in bf16, the sink, and the row's entries once.
+        moved = 512 * 128 * (512 * size + rotary + 512 * 2)
+        moved += 128 * 4 + read[ratio] * 512 * size
+        want = Work({kv: 2 * 2 * 128 * 512 * keys[ratio]}, moved)
+        assert work(op, view, 1, kv) == want
     assert seen == {4, 128}
 
-    backend = OpGraphBackend(SPEC, lambda *s: graph["region"], kv="bf16")
+    backend = OpGraphBackend(SPEC, lambda *s: graph["region"], kv=kv)
     assert backend.price(view).seconds > 0
 
 
