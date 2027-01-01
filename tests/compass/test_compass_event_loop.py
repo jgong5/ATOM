@@ -44,6 +44,7 @@ from compass.core.loop import (
     HttpChannel,
     Station,
     charge,
+    conn_reads,
     intake_order,
     wrap_decode,
     wrap_encode,
@@ -1587,10 +1588,12 @@ def test_an_intake_jitter_orders_a_burst_as_if_each_body_were_that_much_longer(
     assert [t for _, t in entered] == pytest.approx(at)
 
 
-def _entered_in_turns(run, monkeypatch, tmp_path, sizes, jitters=None, news=()):
+def _entered_in_turns(
+    run, monkeypatch, tmp_path, sizes, jitters=None, news=(), late=lambda seq: seq
+):
     """The (seq, LP time) each request of a same-instant burst of bodies of
-    `sizes` bytes enters the app at, its larger bodies read first on the wall,
-    under an intake of 2 ms + 1 us a byte; and that arrival."""
+    `sizes` bytes enters the app at, read on the wall after ``late(seq)``
+    passes, under an intake of 2 ms + 1 us a byte; and that arrival."""
     _intake_run_file(monkeypatch, tmp_path, (2e-3, 1e-6))
     entered = []
 
@@ -1600,7 +1603,7 @@ def _entered_in_turns(run, monkeypatch, tmp_path, sizes, jitters=None, news=()):
 
     def receives(seq):
         async def receive():
-            for _ in range(seq):  # a later seq's body takes more socket reads
+            for _ in range(late(seq)):
                 await asyncio.sleep(0)
             return {"type": "http.request", "body": b"x" * sizes[seq]}
 
@@ -1696,6 +1699,68 @@ def test_a_new_connection_s_wall_read_order_does_not_move_its_turn(
     assert entered == [0, 1, 2, 3]
 
 
+#: Requests sent at once by 15 streams to an idle server, in bytes as sent.
+STREAMS = [140459, 1924, 10632, 1893, 6197, 301478, 2595, 9973, 12886]
+STREAMS += [2843, 1736, 3835, 3145, 3027, 17044]
+
+
+@pytest.mark.parametrize("wall", ["as sent", "reversed"])
+@pytest.mark.parametrize(
+    "sizes, order",
+    [
+        # What a real server logged: the first body finds the loop idle and is
+        # in first, the 301,478 bytes, three reads, behind the next one.
+        (STREAMS, [0, 1, 2, 3, 4, 6, 5]),
+        # The same behind another request: the 140,459 bytes wait as well.
+        ([4256] + STREAMS, [0, 2, 1, 3, 4, 5, 7, 6]),
+        # Six reads: four of those sent later are in first.
+        ([99, 99, 1_000_000] + [99] * 6, [0, 1, 3, 4, 5, 6, 2]),
+        # No body past the window's second read: as sent.
+        ([99, 65_536, 99, 131_072, 99, 99], [0]),
+    ],
+    ids=["idle", "busy", "1 MB", "two windows"],
+)
+def test_a_body_past_two_windows_is_in_after_those_it_lets_pass(
+    run, monkeypatch, tmp_path, sizes, order, wall
+):
+    n, t, at = len(sizes), 0.0, []
+    entered, arrival = _entered_in_turns(
+        run,
+        monkeypatch,
+        tmp_path,
+        sizes,
+        news=range(n),
+        late=lambda seq: seq if wall == "as sent" else n - seq,
+    )
+    order = order + list(range(len(order), n))
+    for seq in order:
+        t += 2e-3 + 1e-6 * sizes[seq]
+        at.append(arrival + t)
+    assert [seq for seq, _ in entered] == order
+    assert [t for _, t in entered] == pytest.approx(at, rel=1e-12)
+
+
+def test_a_body_is_passed_by_no_more_of_those_that_come_while_it_waits(monkeypatch):
+    # Request 1 takes six reads. 2 and 3 are in before it, then 4, 5 and 6 come:
+    # the loop has gone on by 3's read, so of them only 4 is.
+    monkeypatch.delenv(INTAKE_ORDER_ENV, raising=False)
+    fake = SimpleNamespace(
+        executor=SimpleNamespace(station=None),
+        turns=[],
+        conns={},
+        passes=0,
+        time=lambda: 1.0,
+        _read_first=lambda: CompassEventLoop._read_first(fake),
+    )
+    got = []
+    for seqs, turns in [(range(4), 3), (range(4, 7), 4)]:
+        for seq in seqs:
+            fake.conns[seq, "c"] = [conn_reads(1_000_000 if seq == 1 else 99), None]
+            fake.turns.append(((0.0, 0.0, seq, "c"), seq))
+        got += [CompassEventLoop.next_turn(fake)[1] for _ in range(turns)]
+    assert got == [0, 2, 3, 4, 1, 5, 6]
+
+
 @pytest.mark.parametrize("value", [None, "", "body"])
 def test_body_order_is_the_default_order(run, monkeypatch, tmp_path, value):
     # Unset, empty or ``body``: smallest body first, as with no switch at all.
@@ -1771,7 +1836,10 @@ def _turns_loop(held):
     ]
     heapq.heapify(turns)
     return SimpleNamespace(
-        executor=SimpleNamespace(station=station), turns=turns, time=lambda: 5.0
+        executor=SimpleNamespace(station=station),
+        turns=turns,
+        time=lambda: 5.0,
+        conns={},
     )
 
 

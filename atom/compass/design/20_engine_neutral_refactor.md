@@ -1281,6 +1281,9 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
   empty tile. Before, TTFT p90 read +2.4% on the conversation and +3.2% on the unequal streams. The `fit`
   command keeps every timed step ([Ruling](https://github.com/jgong5/ATOM/pull/6957#issuecomment-8268122643)):
   so fitted it reads +2.8% and **+15.3%**, and the streams' TPOT p90 **+11.5%**, a miss. #5988's row is not graded again.
+- *Revised (2027-01-01, #7034):* a new connection's body of three reads or more is in behind those it lets
+  pass. No row with one scheduler moves, since it takes the swapped bodies in one batch. Both engines' DP2
+  rows do, and vLLM's reads further off (#6970). #5988's was not simulated again: it sends one request at a time.
 - vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
   sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
   mean, 80% past 4. On vLLM the totals held while the decodes with the longest contexts were priced
@@ -1745,7 +1748,7 @@ launches.
 S3's check has V1's bounds. A batch that cannot be held is refused, not priced on trust.
 S5 does V5's work at TP1. [#6180](https://github.com/jgong5/ATOM/issues/6180) does it at TP2, at
 DP2 x TP1 and for each side of a TP1 prefill-decode pair, each on its own recordings. Only TP2
-meets the bar: the pair misses it at 32 streams (#7025), DP2 at 8 and on unequal ones (#7034).
+meets the bar: the pair misses it at 32 streams (#7025), DP2 at 8 and on unequal ones (#7061).
 `scripts/compass/acceptance/README.md` states each one's errors.
 
 **S5's bar.** TTFT p90, TPOT p90 and throughput of the simulated run, each within 10% of a

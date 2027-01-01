@@ -1297,6 +1297,11 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         self.starved = False
         self.giving: asyncio.Task | None = None
         self.turn_over: asyncio.Future | None = None
+        # New connections not taken in yet (`HttpChannel._accept`): (seq,
+        # channel) -> [reads its body takes, the pass that accepted it or None];
+        # and the last pass that accepted or read one to its end.
+        self.conns: dict[tuple[int, str], list] = {}
+        self.passes = 0
         # COMPASS_HTTP_INTAKE_UVLOOP: the requests with reads still to make
         # (`UvRead`), and the task that runs the poll phases (`_polls`).
         self.reads: list = []
@@ -1677,7 +1682,8 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
             self.polling = None
 
     def next_turn(self) -> tuple:
-        """Take the next waiting turn off `turns`: the first in order, or under
+        """Take the next waiting turn off `turns`: the first in order, or the
+        new connection that is in before it (`_read_first`), or under
         ``COMPASS_HTTP_INTAKE_ORDER=lock`` (`INTAKE_ORDER_ENV`), while the
         station's interpreter lock is held at this instant
         (`Station.held_at`), the first as sent, by ``(arrival, seq)``, of those
@@ -1693,13 +1699,41 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
             )
         ):
             sent = [i for i, (order, _) in enumerate(self.turns) if order[0] < math.inf]
-            if sent:
-                i = min(sent, key=lambda j: self.turns[j][0][1:3])
-                got, self.turns[i] = self.turns[i], self.turns[-1]
-                self.turns.pop()
-                heapq.heapify(self.turns)
-                return got
-        return heapq.heappop(self.turns)
+            i = min(sent, key=lambda j: self.turns[j][0][1:3], default=None)
+        else:
+            i = self._read_first() if self.conns else None
+        if i is None:
+            got = heapq.heappop(self.turns)
+        else:
+            got, self.turns[i] = self.turns[i], self.turns[-1]
+            self.turns.pop()
+            heapq.heapify(self.turns)
+        self.conns.pop(got[0][2:], None)
+        return got
+
+    def _read_first(self) -> int | None:
+        """Where in `turns` the new connection is whose body is in first, when
+        the first turn is a new connection's that has waited; None otherwise.
+
+        Each pass of the loop accepts one waiting connection, by ``(arrival,
+        seq)``, and makes one read of each accepted before, so a body of `n`
+        reads (`conn_reads`) is in `n` passes after its accept, behind those
+        sent later that need fewer. One that finds the loop idle, its turn
+        given at its arrival, is read to its end before the next comes."""
+        order, _ = self.turns[0]
+        if order[1] >= self.time() or order[2:] not in self.conns:
+            return None
+        at = {order[2:]: i for i, (order, _) in enumerate(self.turns)}
+        ends = []
+        for key, conn in self.conns.items():  # by (arrival, seq): `_accept`
+            if key in at:
+                if conn[1] is None:
+                    self.passes += 1
+                    conn[1] = self.passes
+                ends.append((sum(conn), conn[1], at[key]))
+        end, _, i = min(ends)
+        self.passes = max(self.passes, end)
+        return i
 
     def handing_over(self) -> bool:
         """Whether a released request waits to be woken: the loop is not idle
@@ -2253,6 +2287,20 @@ UV_READ_BYTES = 256000
 #: a read past it is the connection's last in its poll phase: libuv's up to 32
 #: reads a readable stream gets per poll stop at the pause.
 H11_HIGH_WATER = 65536
+#: What a new connection holds before its server first reads it: half of the
+#: default of Linux's ``tcp_rmem``, 131,072 bytes as read on the node that
+#: served the real runs; no server here sets its own. The kernel grows it once
+#: two windows have been read.
+CONN_WINDOW_BYTES = 65536
+
+
+def conn_reads(nbytes: int) -> int:
+    """The reads a body of `nbytes` takes on a new connection, one a pass of
+    the loop: two of a window (`CONN_WINDOW_BYTES`), then `UV_READ_BYTES`."""
+    rest = nbytes - 2 * CONN_WINDOW_BYTES
+    if rest > 0:
+        return 2 + math.ceil(rest / UV_READ_BYTES)
+    return 1 + (nbytes > CONN_WINDOW_BYTES)
 
 
 def intake_uvloop() -> bool:
@@ -2474,7 +2522,10 @@ class HttpChannel:
     before the next, so such a request's body is in at ``max(its arrival plus
     its relay's service, the previous new connection's) + fixed_s + body bytes
     x per_byte_s``, whatever its jitter; a request on a kept-alive connection
-    is read at once with the others, as above. #752 DeepSeek-V4.1 Cell A v2: on
+    is read at once with the others, as above. One that had to wait and whose
+    body is longer than two receive windows is passed by those sent later that
+    take fewer reads (`CompassEventLoop._read_first`), each still charged its
+    own intake once, at its turn. #752 DeepSeek-V4.1 Cell A v2: on
     a kept-alive connection the real frontend starts reading a 300 s burst's
     body 0.01-0.14 s (p50) after its send, all of them together, and they end
     in about their sizes' order; on a new one 5.2-5.5 s after, the heads
@@ -3094,6 +3145,8 @@ class HttpChannel:
             del self.accepting[ch, seq]
             weighed = self.size_weight * bytes_s(nbytes)
             self.accept_end = max(arrival + service, self.accept_end) + fixed + weighed
+            if self.by_body:
+                loop.conns[seq, ch] = [conn_reads(nbytes), None]
             if not ready.done():
                 ready.set_result(self.accept_end)
 
