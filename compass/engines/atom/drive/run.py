@@ -484,6 +484,7 @@ def op_coverage(backend, steps) -> dict:
             draft_bs=line.get("draft_bs"),
             draft_rows=line.get("draft_rows"),
             target_bs=line.get("target_bs"),
+            decode_tokens=line.get("decode_tokens"),
             produces_output=line["produces_output"],
             micro_batch_tokens=split and tuple(map(tuple, split)),
             dp_rank=split and line.get("dp_rank"),
@@ -522,7 +523,7 @@ def _steps(name: str, store, here: dict, tbo: bool, tbo_decode=False) -> list:
     less DP's dummy runs, each named `<name> dp<r> step <n>`; a rank whose
     engine states other `SHAPING` fields than `here` refuses, naming each.
     Its `tbo_tokens` is, under two-batch overlap (`tbo`, `tbo_decode`: ATOM's
-    `enable_*`), the split `features.step_split` takes off every
+    `enable_tbo`, `enable_tbo_decode`), the split `features.step_split` takes off every
     rank's line at that step, one rank's included, else None; and, in a DP
     group, its `group_max_tokens`, the most tokens a rank's line runs at
     that step (`records.group_peaks`), and its `group_rows`, the rows each

@@ -366,7 +366,7 @@ class BatchView:
     (`ForwardMode.running_tokens`), an idle rank's too, where they are not one of its
     requests' tokens for each of `running_bs`: a peer's verify is longer, its own
     differ, or a token graph packs them. None else, or when the caller did not say.
-    The step roofline alone reads it.
+    The step roofline and the op level read it.
     `draft_blocks` is the fewest blocks a block drafter drafts in a group whose every
     rank decodes: one a request here, and on each peer its scheduled tokens over the
     group's longest query, rounded up. None else, or when the caller did not say. The
