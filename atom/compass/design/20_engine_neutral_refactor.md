@@ -1155,9 +1155,9 @@ recordings hold no eager decode refuses one, as ATOM's does.
 
 **One fit.** Each vector is solved once, all its columns together, by the engine's `fit`.
 `products` has a coefficient of 1, and a law reads nothing else from the operators file: a
-layer's products times the layers, or for vLLM's decodes the whole step's back to back. They stay
-timed alone at every row count, since their time jumps with it: 7,000 rows take longer than
-14,000. #6481 fitted `step` and `rows` twice, which moved its vLLM TTFT p90 from +0.1% to +16.7%.
+layer's products times the layers, or for vLLM's decodes the whole step's back to back, each layer
+on weights of its own. They stay timed alone at every row count, since their time jumps with it:
+7,000 rows take longer than 14,000. #6481 fitted `step` and `rows` twice, which moved its vLLM TTFT p90 from +0.1% to +16.7%.
 
 **What was split and no longer is.** vLLM's decodes at 5 rows, where its small product kernel
 ends: within a point held out (3.2% split, 4.2% not), and the products hold that change. Also
@@ -1217,6 +1217,32 @@ For the other steps no column passed the
 [rule posted first](https://github.com/jgong5/ATOM/issues/6910#issuecomment-8250768338), a fall of over
 one point of p90 over all prompt steps. The best it allows, the largest N_Q·cached of one row, takes them from 11.8%
 to 11.1%, and this kind from 8.9% to 5.6%.
+
+**A decode step of 12 rows or more on vLLM.** *Added (2027-01-01, #6962).* On the recordings a law is
+fitted on, such steps were priced up to 10% high at TP2 and 18% on the prefill-decode pair, for two causes:
+
+- *How the products were timed, mended.* One layer's weights stood in for all 36. At TP2 they are 192 MB, less than
+  the card's 256 MB cache, so 6 to 16 rows read 0.64 to 0.71 ms short and 17 to 32 rows 0.4, and `rows` took the
+  difference. At TP1's widths nothing moves by over 0.08 ms. Each layer now has its own weights.
+- *vLLM's own copies, left.* On ROCm `rms_norm` in vLLM's `kernels/vllm_c.py` reshapes each layer's queries and keys.
+  Those are a slice of a wider tensor, contiguous at one row alone, so from two rows on PyTorch copies them: 72
+  launches, 0.39 ms at any row count. That is most of the 0.5 ms a step gains from one row to two, and 56% of the
+  0.7 ms it gains under the pair's attention kernel. `rows` takes it and overshoots at many. By reading, the norm's
+  kernel needs no copy, so this is a defect of vLLM ([#7066](https://github.com/jgong5/ATOM/issues/7066)).
+
+So the columns stay, by the [Ruling](https://github.com/jgong5/ATOM/pull/7054#issuecomment-8284163587), and no term
+prices the copies. The pair's steps of 17 to 32 rows stay up to 18% high; TP2's are within 3.5%.
+
+Nor does a form tried pass the [rule posted first](https://github.com/jgong5/ATOM/issues/6962#issuecomment-8279709485):
+fitted on one recording and graded on the other, each of #6962's cells of 100 steps or more within 3%, and no other
+cell worse by over a point.
+
+| Decode columns | Fails on |
+|---|---|
+| Without `rows`, or with the longest context | steps of 17 to 32 rows, over 10% off |
+| With a constant from two rows on | 12 to 16 rows past 65,536 tokens at TP2, 3.6%, and small cells at TP1 and DP2 |
+| With one-row steps fitted apart, ATOM's nearest form | four cells of 17 to 32 rows at TP1 and DP2, 1.6 to 3.8 points worse |
+| With that constant and the longest context | five such cells, 1.7 to 4.1 points worse |
 
 On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 
@@ -1565,7 +1591,7 @@ joined as time outside steps.
 V5 fits Qwen3-8B at TP1, and #6031 at TP2, at DP2 x TP1 and for each side of a TP1
 prefill-decode pair: these differ in key, so each has its own recordings and its own two laws.
 Only TP2 meets the bar on 16 unequal streams, one real serve a layout; DP2 (#6970) and the pair
-(#6962) miss it. `scripts/compass/acceptance/README.md` states each one's errors.
+(#6941, #6961) miss it. `scripts/compass/acceptance/README.md` states each one's errors.
 
 ### SGLang's step law and host law
 

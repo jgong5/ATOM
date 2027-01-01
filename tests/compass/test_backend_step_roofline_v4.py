@@ -61,8 +61,9 @@ EAGER = {"graph_rows": None, "target_bs": 4}
 LINK = 1.0e12 * 0.80
 
 
-def machine(bf16):
+def machine(bf16, latency=2e-6):
     document = copy.deepcopy(ROOFLINE)
+    document["interconnect"]["intra_node"]["link_latency_s"] = latency
     document["device"]["kernel_floor_s"] = 1e-15
     document["device"]["memory"]["bandwidth_curve"] = [[1, 1e9], [2**40, 1e9]]
     document["device"]["compute"].update(bf16_flops=bf16, fp8_flops=2 * bf16)
@@ -281,6 +282,26 @@ def test_sparse_attention_over_an_fp8_q_reads_its_lists_by_hand(
     )
 
 
+@pytest.mark.parametrize("spec", [machine(1e18), MachineSpec.from_mapping(ROOFLINE)])
+def test_the_targets_index_lists_are_written_once_a_step_by_hand(spec):
+    # Window 4 in two lists, one also with every third token's compressed entry.
+    dims = (3, None, 4, 8, 8, 4)
+    lists = Module("lists", "launch", dims, launches=(1, 0, 0), layer=0)
+    later, first, verify = (3, 10, False), (2, 2, False), (2, 9, True)
+    # A prefill shares its new rows' 6 + 3 keys between the lists, and repeats the 6
+    # cached ones. A decode repeats every key, after a launch for its rows' offsets.
+    prefill = _module(Work({}, 4 * (6 + 3 + 2 * 6 + 2 + 3 + 3)), spec)
+    decode = _module(Work({}, 4 * (2 * 8 + 2 + 3), launches=1), spec)
+    half = _module(Work({}, 4 * 3), spec)
+    split = view(first, first, tbo=((2, 2), (2, 2)))
+
+    assert _price([lists], view(later, first), spec) == {"roofline.launch": prefill}
+    dealt = _price([dataclasses.replace(lists, pcp=2)], view(later, first), spec)
+    assert dealt["roofline.launch"] == _module(Work({}, 4 * 29 / 2), spec)
+    assert _price([lists], view(verify), spec) == {"roofline.launch": decode}
+    assert _price([lists], split, spec) == {"roofline.tbo": 2 * half}
+
+
 @BOUND
 def test_the_fp4_indexer_scores_at_fp4_by_hand(spec):
     # Window 4, every 3 tokens compressed, the indexer keeping the top 2; Q and
@@ -304,7 +325,11 @@ def test_the_fp4_indexer_scores_at_fp4_by_hand(spec):
     )
 
 
-@BOUND
+@pytest.mark.parametrize(
+    "spec",
+    [machine(1e18), machine(1e6), machine(1e18, 2e-5)],
+    ids=["memory-bound", "compute-bound", "exchange-bound"],
+)
 @pytest.mark.parametrize(
     "kind, logits, at",
     [("embedding", False, 0), ("norm", False, 2), ("norm", True, None)],
@@ -313,11 +338,11 @@ def test_the_fp4_indexer_scores_at_fp4_by_hand(spec):
 def test_a_split_step_lays_each_layers_micro_batches_on_two_streams(
     spec, kind, logits, at
 ):
-    layers = []
-    for i in range(2):
+    # Layers 0, 2 and 4 have no experts.
+    layers = [Module(f"layers.{i}.proj", "gemm", (32, 32), layer=i) for i in range(5)]
+    for i in 1, 3:
         layers += [
             Module(f"layers.{i}.attn", "attention", (4, 1, 8), layer=i),
-            Module(f"layers.{i}.proj", "gemm", (32, 32), layer=i),
             Module(f"layers.{i}.experts", "moe", EP_OFF, "fp4", ranks=2, layer=i),
         ]
     head = Module("head", "lm_head", (64, 32))
@@ -327,17 +352,19 @@ def test_a_split_step_lays_each_layers_micro_batches_on_two_streams(
     # peer splits 5 and 5, so the halves gather 8 and 9 rows.
     step = view((4, 4, False), (3, 10, False), tbo=((3, 5), (4, 5)))
     halves = [([3], [3], 8), ([1, 3], [4, 10], 9)]
-    segments = []
+    segments, dense = [], []
     for q, kv, rows in halves:
         hit = activated_experts(8, 2, rows)
         experts = Work({"bf16": 2 * 2 * rows * (32 + 16) * 32}, hit * 816 + rows * 144)
         compute = _module(attention(q, kv, 4, 8, 1), spec)
-        compute += _module(gemm(sum(q), 32, 32), spec)
+        dense.append(_module(gemm(sum(q), 32, 32), spec))
+        # A layer with experts has the one before it in its turn.
+        compute += 2 * dense[-1]
         gather = bounds(allgather(2, rows * 40 * 2), spec)["comm"]
         scatter = bounds(allgather(2, rows * 32 * 2), spec)["comm"]
         segments.append([compute, gather, _module(experts, spec), scatter])
     layer = [list(pair) for pair in zip(*segments)]
-    run = [copy.deepcopy(layer), layer, [[0, 0] for _ in range(4)]]
+    run = [copy.deepcopy(layer), layer, [dense, [0, 0], [0, 0], [0, 0]]]
     once = {"roofline.lm_head": _module(gemm(2, 64, 32), spec)}
     # It reads and writes a bf16 row once.
     if at is None:  # on both halves' joined rows
@@ -440,8 +467,6 @@ def test_a_rank_s_view_names_its_own_slot_of_the_split():
         (3 * [1], True, (2, 2), EAGER | {"moe_tokens": 7}, [([1, 1], 4), ([1], 3)]),
         # A second micro-batch all padding.
         ([1], True, (2, 2), {"moe_tokens": 5}, [([1], 3), ([1], 1)]),
-        # The same where every row verifies a draft: a pad row runs two tokens too.
-        ([2], True, (4, 4), {"moe_tokens": 10}, [([2], 5), ([2], 2)]),
         # Beside a peer's verifies of 4, it runs their length, its real row its own.
         ([2], True, (8, 8), {"moe_tokens": 18}, [([2], 9), ([4], 2)]),
         # A full rank beside a peer of one: its own rows are among the real ones.
@@ -461,7 +486,6 @@ def test_a_rank_s_view_names_its_own_slot_of_the_split():
     ids=[
         "short",
         "one-side",
-        "one-side-verify",
         "one-side-ragged",
         "full",
         "alone",
@@ -671,6 +695,9 @@ def test_the_v4_pro_dpa_tp8_build_classifies_every_module(ep, tmp_path):
     # So does wo_a, which gfx950 runs as an fp8 batched GEMM.
     assert found[("gemm", (16384, 4096), "fp8", "fp8")] == 61
     assert found[("act", (3072,), "bf16", "bf16")] == 61
+    # Two ratios' lists, once a step, without the picks the ratio of 4 writes itself.
+    lists = [[dims, layer] for *_, dims, _, _, layer in walked if len(dims) == 6]
+    assert lists == [[[128, None, 128, 8, 8, 4], 0]]
     assert found[("norm", (7168,), "bf16", "bf16")] == 1
     # The target's head input: its four residual copies reduced, then normed.
     assert [w for w in walked if w[0] == "hc_head"] == [

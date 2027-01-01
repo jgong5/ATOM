@@ -242,9 +242,16 @@ def test_a_compressor_state_update_counts_no_kv_or_score_row():
     assert work(op, rows((4096, 4096), decode=False), 1, "fp8") == Work({}, moved)
 
 
-def test_a_bf16_cache_s_decode_reads_the_same_entries_at_its_width():
-    op = leaf(
+@pytest.mark.parametrize(
+    "kind",
+    [
         V4 + "paged_decode:_sparse_attn_v4_paged_decode_triton",
+        "aiter.ops.triton.attention.pa_decode_sparse:pa_decode_sparse",
+    ],
+)
+def test_a_bf16_cache_s_decode_reads_the_same_entries_at_its_width(kind):
+    op = leaf(
+        kind,
         [],
         q=t([2, 4, 16]),
         unified_kv=t([POOL, 16], role="kv"),
@@ -261,6 +268,29 @@ def test_a_bf16_cache_s_decode_reads_the_same_entries_at_its_width():
     assert work(op, rows((1, 9), (1, 300)), 1, "bf16") == Work(
         {"bf16": 4 * 4 * 16 * entries}, moved
     )
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "aiter.ops.triton.attention.pa_prefill_sparse:pa_prefill_sparse",
+        V4 + "paged_2src:_sparse_attn_v4_paged_2src_triton",
+    ],
+)
+def test_a_bf16_cache_s_triton_prefill_prices_as_the_one_it_replaces(kind):
+    args = {
+        "q": t([3, 2, 16]),
+        "attn_sink": t([2], F32, role="weight"),
+        "out": t([3, 2, 16]),
+    }
+    stated = {"stated": {"window_size": 4, "compress_ratio": 4, "index_topk": 1}}
+    view = rows((3, 9), decode=False)
+    triton, opus = (
+        work(leaf(k, [], **args) | stated, view, 1, "bf16")
+        for k in (kind, "aiter.pa_sparse_prefill_opus.default")
+    )
+
+    assert triton == opus
 
 
 FLYDSL = "aiter.ops.flydsl.kernels."

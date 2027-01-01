@@ -148,7 +148,7 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(
     step, rows = _decode(requests, query), requests * query
     walks, held = _walks(name), collections.defaultdict(list)
     for m in walks["off"]:
-        if m.layer < 0:
+        if m.layer < 0 or m.name.endswith(".index_lists"):
             continue
         m, moe = dataclasses.replace(m, quantized=()), m.kind == "moe"
         half = "k2" if moe or ".ffn." in m.name else "k1"
@@ -169,6 +169,11 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(
     own = {term: s for term, s in served.items() if ".mono_" in term}
     assert own == pytest.approx(dict(price))
     assert sum(served.values()) < sum(off.values())
+    # Its metadata's launch, in place of the two that write the lists.
+    lists = [m for m in walks["served"] if m.name.endswith(".index_lists")]
+    floor = _machine().value("device.kernel_floor_s")
+    assert _seconds(lists, step) == {"roofline.launch": floor}
+    assert _seconds(_native(lists), step) == {"roofline.launch": 2 * floor}
 
 
 @pytest.mark.parametrize("rows", [1, 4])

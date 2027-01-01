@@ -28,7 +28,8 @@ container.
 
 When `jgong5/<engine>` has a branch `compass`, the Python files that branch
 changes since the engine's release tag are copied over the installed engine
-package, so a framework change reaches the MVP runs. Any other change on the
+package, so a framework change reaches the MVP runs. A change under the fork's
+root `test/` (SGLang) or `tests/` (vLLM) is skipped. Any other change on the
 branch (a file that is not Python, outside the package, or deleted) stops the
 script before a container starts, naming the file. Without the branch the
 engine is the image's own.
@@ -407,14 +408,18 @@ the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 a
 
 **On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout; DP2's other is void.
 The simulated runs state `http_intake` and take a burst in as a real server does: as sent, but for a body of three reads
-or more ([#7034](https://github.com/jgong5/ATOM/issues/7034)), which swaps two of the unequal streams. With that swap
-DP2 reads further off, +43.8%, +64.0% and +12.2%; without it, +16.8%, -31.6% and +9.2%. No DP2 result counts as met.
+or more ([#7034](https://github.com/jgong5/ATOM/issues/7034)), which swaps two of the unequal streams. The laws are
+fitted again on the same recordings with each layer of a decode step's products timed on weights of its own
+([#6962](https://github.com/jgong5/ATOM/issues/6962)). The laws before gave the unequal streams +15.6% on TPOT p90 and
+-11.4% on requests/s on the pair, +43.8%, +64.0% and +12.2% at DP2, and the rest of this table the same. Without the swap
+DP2 is less far off, +16.8%, -31.6% and +9.2% under either laws. No DP2 result counts as met. The TP1 table above is
+under the laws before; under these, serve 1's unequal streams read +3.2%, +2.6% and +3.4%.
 
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
 | TP2 | -0.8%, +1.9% | +0.8%, +3.7% | -1.4%, +1.2% |
-| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **+43.8%** | -2.6%, **+64.0%** | +0.6%, **+12.2%** |
-| prefill-decode ([#6962](https://github.com/jgong5/ATOM/issues/6962)) | +0.3%, +5.1% | +6.6%, **+15.6%** | -3.6%, **-11.4%** |
+| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **-41.7%** | -2.6%, **+65.0%** | +0.6%, **-17.2%** |
+| prefill-decode ([#6941](https://github.com/jgong5/ATOM/issues/6941), [#6961](https://github.com/jgong5/ATOM/issues/6961)) | +0.3%, +5.1% | +6.6%, **+16.3%** | -3.6%, **-11.8%** |
 
 ## `sglang_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|stamped|split]...`
 

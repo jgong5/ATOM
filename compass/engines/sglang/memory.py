@@ -165,15 +165,15 @@ def off_default(server_args, idle: Collection[str] = IDLE) -> dict:
     return given
 
 
-def sizing(server_args) -> dict[str, str]:
-    """`measure.sizing_env` off what SGLang's ROCm image or launch sets."""
+def sizing(server_args, also: tuple = ()) -> dict[str, str]:
+    """`measure.sizing_env` with `also`, off what SGLang's ROCm image or launch sets."""
     try:
         # `userHomeDir` of RCCL 2.27's misc/param.cc, which does not read HOME.
         home = pwd.getpwuid(os.getuid()).pw_dir
     except KeyError:
         home = None
     return measure.sizing_env(
-        server_args.tp_size, home, NCCL_MIN_NCHANNELS="112", NCCL_CUMEM_ENABLE="0"
+        server_args.tp_size, home, also, NCCL_MIN_NCHANNELS="112", NCCL_CUMEM_ENABLE="0"
     )
 
 

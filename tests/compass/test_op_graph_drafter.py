@@ -65,6 +65,8 @@ ARGMAX = "aiter.ops.flydsl.topk.topk_per_row_argmax:topk_per_row_argmax"
 MOE = "aiter.rocm_aiter_fused_moe.default"
 #: Two rows, each verifying one draft and its bonus token.
 VERIFY = view((2, 90, True), (2, 9, True), rung=2)
+#: Two that verify one draft and none, each padded to the longest.
+UNLIKE = replace(view((1, 90, True), (2, 9, True)), decode_tokens=4)
 #: A prefill of 64 tokens in one sequence, and a middle chunk of it.
 PREFILL, PREFILL_AT = ("--prefill", "64", "1"), "prefill T=64 B=1"
 CHUNK = BatchView((RequestShape(64, 64, False),), produces_output=False)
@@ -262,10 +264,13 @@ FINAL = BatchView((RequestShape(9, 9, False),), produces_output=True)
     "batch,shape",
     [
         (VERIFY, ("decode", 2, 2, True)),
+        (UNLIKE, ("decode", 2, 2, True)),
+        # A token graph of 6 rows holds the 4, and no verify is of 3.
+        (replace(VERIFY, decode_tokens=6), ("decode", 2, 2, True)),
         (FINAL, ("prefill", 9, 1, True)),
         (MIDDLE, ("prefill", 9, 1, False)),
     ],
-    ids=["verify", "final-chunk", "middle-chunk"],
+    ids=["verify", "unlike", "packed", "final-chunk", "middle-chunk"],
 )
 def test_a_step_reads_its_drafter_s_graph_as_draft_terms(batch, shape):
     asked = []
@@ -291,9 +296,15 @@ def test_a_step_reads_its_drafter_s_graph_as_draft_terms(batch, shape):
             g(1, 8, 8),
             "a step that decodes a row of other than 2",
         ),
+        # On a token graph of 4 rows at rung 4: packed, not padded to 2 a row.
+        (
+            replace(view(*[(q, 9, True) for q in (2, 1, 1)], rung=4), decode_tokens=4),
+            g(1, 8, 8),
+            "a step that decodes a row of other than 2",
+        ),
         (VERIFY, None, "over 2 sequences for its drafter"),
     ],
-    ids=["unverified-row", "uncaptured-drafter"],
+    ids=["unverified-row", "token-graph", "uncaptured-drafter"],
 )
 def test_a_step_under_a_drafter_with_no_draft_to_price_is_refused_by_name(
     batch, drafted, named
@@ -743,8 +754,21 @@ def _decodes(*held, query=1, **at):
         (_decodes(1, 3, query=2, target_bs=4), 1),
         # Rows of one token verify no draft.
         (_decodes(4, 4), 1),
+        # Rank 0's second micro-batch, all of one token, runs at the first's two.
+        (
+            [
+                own | {"rows": [[q, 9, True] for q in rows], "moe_tokens": 14}
+                for own, rows in zip(
+                    _decodes(4, 4, query=2, decode_tokens=8), [(2, 2, 1, 1), [2] * 4]
+                )
+            ],
+            1,
+        ),
     ],
-    ids=["prefill", "padded", "rung", "pad", "idle", "verify", "pad-verify", "one"],
+    ids=[
+        *("prefill", "padded", "rung", "pad", "idle", "verify", "pad-verify", "one"),
+        "unlike",
+    ],
 )
 def test_a_split_step_s_listed_shapes_are_the_graphs_it_is_priced_from(
     ranks, drafts, tmp_path, monkeypatch

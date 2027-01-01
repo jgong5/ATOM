@@ -330,6 +330,13 @@ class Runner(model_runner.ModelRunner):
             get_exec().kernel.fp8_gemm_runner_backend,
             get_exec().kernel.enable_fused_qk_norm_rope,
         )
+        unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
+        if unmatched:
+            raise ValueError(
+                "the step roofline matches no layer of class "
+                + ", ".join(unmatched)
+                + "; the SGLang runner refuses the run"
+            )
         # A P/D decode server prefills nothing.
         aiter = prefill == "aiter" and get_disagg().disaggregation_mode != "decode"
         for m in modules:
@@ -345,13 +352,6 @@ class Runner(model_runner.ModelRunner):
                     f"{type(self.model).__name__}: attention backend aiter has no "
                     "kernel for its prefills; set --prefill-attention-backend triton"
                 )
-        unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
-        if unmatched:
-            raise ValueError(
-                "the step roofline matches no layer of class "
-                + ", ".join(unmatched)
-                + "; the SGLang runner refuses the run"
-            )
         self.modules, self.backend = modules, self._backend(modules)
         self.decode_cuda_graph_runner = None
         self.attn_backend = None

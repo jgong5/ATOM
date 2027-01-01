@@ -355,6 +355,9 @@ def v4_kernels(tree, drafted, found: list) -> list:
     def placed(m):
         if m.layer < 0:
             return m
+        if m.name.endswith(".index_lists"):  # its metadata's launch, in their place
+            mono = tuple((n, m.kind) for n, _ in halves)
+            return replace(m, mono=mono, steps=steps, live=True, apart=(OPENS,))
         name = m.name.partition(f"layers.{m.layer}.")[2]
         moe = name.startswith("ffn.") or m.kind == "mhc" and m.layer in seams
         if m.kind == "mhc":
