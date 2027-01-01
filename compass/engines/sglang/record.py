@@ -121,6 +121,7 @@ class Recorder:
         }
         for name, line in ("engine-dp0", allowed), ("worker-dp0-0", head):
             self.out.append(Path(told["out"], f"{name}.jsonl").open("w", buffering=1))
+            line = {"pid": os.getpid(), **line}
             self.out[-1].write(json.dumps(line, default=str) + "\n")
         self.steps, self.since = collections.deque(), KINDS.index("free")
         self.count, self.idled = 0, float("-inf")
