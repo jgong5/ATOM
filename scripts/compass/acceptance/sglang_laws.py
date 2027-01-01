@@ -304,13 +304,17 @@ def _calls(rng: random.Random) -> tuple[list[list[int]], list[tuple]]:
     for count in [*range(1, len(SLOTS) + 1)] * 6:
         rows = [(*row, 1) for row in _contexts(rng, cuts, count)]
         calls.append(([], rows, rng.randint(4, 9)))
-    # Wider graphs, and past the widest: eager. Rows share a slot.
-    wide = (35, 512, (4, 9), 14), (513, 600, (12, 23), 16)
+    # Wider graphs, and past the widest: eager. Rows share a slot, and one row's length
+    # is drawn apart: so the rows, the mean context and the longest vary each by itself.
+    wide = (35, 512, (4, 9), 14), (513, 900, (9, 13), 32)
     for low, high, answers, batches in wide:
         for _ in range(batches):
-            top = _spread(rng, 200, 6000)
+            top, longest = _spread(rng, 200, 6000), _spread(rng, 1000, 12000)
             slots = rng.choices(range(len(SLOTS)), k=rng.randint(low, high))
             rows = [(slot, _short(rng, cuts[slot], top), 1) for slot in slots]
+            slot = rng.randrange(len(SLOTS))
+            cut = max(c for c in cuts[slot] if c <= longest)
+            rows[rng.randrange(len(rows))] = slot, cut, 1
             calls.append(([], rows, rng.randint(*answers)))
     for i in range(216):
         count = rng.choice((1, 1, 2, 3, 4, 6, 8, 12, 16, 24))
