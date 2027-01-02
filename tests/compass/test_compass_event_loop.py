@@ -1852,7 +1852,7 @@ def _turns_loop(held):
         ((1.0, 0.3, 0, "c"), "a"),  # smallest body, sent last
         ((2.0, 0.1, 1, "c"), "b"),
         ((3.0, 0.2, 2, "c"), "c"),
-        ((math.inf, 0.0, 3, "c"), "cancel"),  # a cancel: after every other
+        ((-math.inf, -math.inf, 3, "c"), "cancel"),  # a cancel: before every other
     ]
     heapq.heapify(turns)
     return SimpleNamespace(
@@ -1865,7 +1865,7 @@ def _turns_loop(held):
 
 @pytest.mark.parametrize(
     "held, want",
-    [(False, ["a", "b", "c", "cancel"]), (True, ["b", "c", "a", "cancel"])],
+    [(False, ["cancel", "a", "b", "c"]), (True, ["cancel", "b", "c", "a"])],
     ids=["lock free", "lock held"],
 )
 def test_next_turn_takes_the_first_sent_while_the_lock_is_held(monkeypatch, held, want):
@@ -1879,11 +1879,82 @@ def test_next_turn_is_the_heap_s_first_outside_lock_order(monkeypatch):
     monkeypatch.delenv(INTAKE_ORDER_ENV, raising=False)
     fake = _turns_loop(True)
     assert [CompassEventLoop.next_turn(fake)[1] for _ in range(4)] == [
+        "cancel",
         "a",
         "b",
         "c",
-        "cancel",
     ]
+
+
+@pytest.mark.parametrize(
+    "switch, sends, cancelled, cancel, turns",
+    [
+        (switch, *case)
+        for switch in (
+            "COMPASS_HTTP_INTAKE_ORDER=body",
+            "COMPASS_HTTP_INTAKE_ORDER=send",
+            "COMPASS_HTTP_INTAKE_ORDER=lock",
+            "COMPASS_HTTP_INTAKE_READ=ps",
+            "COMPASS_ROUTER_POOL=1",
+            "COMPASS_HTTP_INTAKE_UVLOOP=1",
+        )
+        for case in (
+            # 1 is in flight as five others come with its hang-up.
+            ([0.0, 0.1] + [1.0] * 6, 1, 2, 0),
+            # The first of five, hung up as it comes.
+            ([1.0] * 6, 0, 5, 1),
+            # Hung up a second before it comes, as a router's queue can have it.
+            ([1.0, 2.0], 1, 0, 0),
+            # Hung up once it has ended.
+            ([0.0, 6.0], 0, 1, 0),
+        )
+        # its poll phases: `test_router_pool`
+        if "UVLOOP" not in switch or len(case[0]) == 2
+    ],
+)
+def test_a_cancel_waits_for_its_own_request_s_turn_alone(
+    monkeypatch, tmp_path, switch, sends, cancelled, cancel, turns
+):
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 0.0))
+    monkeypatch.setenv(*switch.split("="))
+    monkeypatch.setenv("COMPASS_TOKENIZER_GIL", "1")  # `lock` reads it
+    monkeypatch.setattr(Station, "held_at", lambda station, t: True)
+    serve, seen, channels = HttpChannel.__call__, {}, []
+
+    async def served(channel, scope, receive, send):
+        channels.append(channel)
+
+        async def sent(message):
+            if "status" in message:
+                hangup = channel.hangups.get(cancelled)
+                hung_up = hangup is not None and hangup.is_set()
+                seen[message["status"]] = hung_up, loop.time()
+            await send(message)
+
+        loop = asyncio.get_running_loop()
+        await serve(channel, scope, receive, sent)
+
+    monkeypatch.setattr(HttpChannel, "__call__", served)
+
+    def bodies(k, arrival):
+        entry = {"kv_transfer_params": {"compass": f"a:{arrival!r};s:{k}"}}
+        return json.dumps(
+            {"compass_cancel": cancelled} | entry if k == cancel else entry
+        ).encode()
+
+    async def answer(seq, send):
+        if seq == cancelled:
+            await asyncio.sleep(5)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+
+    _, lookahead = _relayed_to_decode(
+        sends, bodies, None, "router->frontend-P:http", None, answer
+    )
+    at = sends[cancel] + lookahead + turns * 2e-3
+    in_time = sends[cancel] < sends[cancelled] + 5
+    assert seen[204] == (in_time, pytest.approx(at, abs=1e-9))
+    assert seen[200][0] == in_time
+    assert not channels[0].untaken and not channels[0].hangups
 
 
 def test_a_station_lock_is_held_inside_its_sections_only():
