@@ -1600,9 +1600,11 @@ serves all of them, and a per-rank walk compiles nothing more.
   covered by any rank's prefill step of t tokens that TBO did not split, since a split
   step runs its halves, not t. A round TBO would split leaves one rank without a row
   ([Ruling on #2689](https://github.com/jgong5/ATOM/issues/2689#issuecomment-6595541171)),
-  which no longer keeps it whole: ATOM counts an idle rank as able to split
-  (`atom/utils/tbo/ubatching.py::sync_dp_metadata`), and only a decoding rank prevents it
-  ([#7145](https://github.com/jgong5/ATOM/issues/7145)). On #975's cell a
+  because the plan still counts on an idle rank to keep the round whole. ATOM splits it
+  all the same: an idle rank counts as able to split
+  (`atom/utils/tbo/ubatching.py::sync_dp_metadata`), and only a decoding rank prevents it.
+  The round's token counts then run as halves, and stay uncovered until
+  [#7145](https://github.com/jgong5/ATOM/issues/7145). On #975's cell a
   round past `ATOM_TBO_PREFILL_MIN_TOKENS` carries seven counts, not eight.
   With no decode running the delayer fires for whichever
   ranks have arrived and the rest follow a few steps later (`FIRE (nodecode)`): 1 to 3

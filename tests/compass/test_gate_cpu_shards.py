@@ -14,6 +14,7 @@ Nothing needs a driver.
 """
 
 import re
+import time
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -441,7 +442,9 @@ def test_regen_prices_each_group_of_a_split_file_s_tests(tmp_path):
             "'module'", "'module', autouse=True"
         )
     )
+    start = time.perf_counter()
     out = _run(root, "scripts/compass/regen_cpu_gate_durations.sh")
+    elapsed = time.perf_counter() - start
     assert out.returncode == 0, out.stdout + out.stderr
     table = (root / "scripts" / "compass" / "cpu_gate_durations.txt").read_text()
     rows = {
@@ -450,6 +453,7 @@ def test_regen_prices_each_group_of_a_split_file_s_tests(tmp_path):
         if s != "#" and "::" in units[0]
     }
     cheap = re.search(r"setup (\S+) \S+/test_s.py::test_a tests::cheap", out.stdout)
+    assert float(cheap[1]) < elapsed, cheap[0]
     if float(cheap[1]) >= 0.05:  # load made it a fixture worth sharing
         assert not rows, table
         return
