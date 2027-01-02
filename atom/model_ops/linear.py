@@ -59,6 +59,66 @@ from atom.utils.decorators import mark_trace
 logger = logging.getLogger("atom")
 
 
+_OPUS_A16W16 = None
+_OPUS_A16W16_CHECKED = False
+
+
+def _opus_a16w16():
+    global _OPUS_A16W16, _OPUS_A16W16_CHECKED
+    if not _OPUS_A16W16_CHECKED:
+        _OPUS_A16W16_CHECKED = True
+        try:
+            from aiter.ops.opus import gemm_a16w16_opus
+
+            _OPUS_A16W16 = gemm_a16w16_opus
+        except ImportError:
+            _OPUS_A16W16 = None
+    return _OPUS_A16W16
+
+
+def _opus_bf16_shape(m: int, n: int, k: int) -> bool:
+    """Shapes where gfx942 OPUS a16w16 beats the default hipBLASLt choice."""
+    if (n, k) == (8192, 256):  # Qwen4 hyper-connection up projection
+        return m == 1 or 3 <= m <= 64
+    if (n, k) == (2048, 4096):  # Qwen4 QSA o_proj / GDN out_proj, TP1
+        return m in (3, 6, 12, 24, 48, 64)
+    if (n, k) == (2048, 2048):  # Qwen4 QSA o_proj / GDN out_proj, TP2
+        return m == 24
+    if (n, k) == (257, 2048):  # Qwen4 MoE router gate (256 experts + shared)
+        return 1 <= m <= 128
+    return False
+
+
+def opus_bf16_gemm(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    bias: torch.Tensor | None = None,
+    otype: torch.dtype | None = None,
+    out: torch.Tensor | None = None,
+) -> torch.Tensor | None:
+    """Run a matched BF16 unquantised linear through OPUS, else return None."""
+    if (
+        bias is not None
+        or x.ndim != 2
+        or x.dtype != torch.bfloat16
+        or weight.dtype != torch.bfloat16
+        or not x.is_contiguous()
+        or not weight.is_contiguous()
+        or getattr(weight, "is_shuffled", False)
+        or not _opus_bf16_shape(x.shape[0], weight.shape[0], weight.shape[1])
+    ):
+        return None
+    fn = _opus_a16w16()
+    if fn is None:
+        return None
+    return fn(
+        x,
+        weight,
+        dtype=otype if otype is not None else x.dtype,
+        out=out,
+    )
+
+
 def use_triton_gemm() -> bool:
     return envs.ATOM_USE_TRITON_GEMM
 
@@ -1737,6 +1797,9 @@ class LinearBase(nn.Module):
         elif self.quant_type.value == QuantType.No.value:
             # The AITER wheel used by RTP-LLM rejects an explicit out=None;
             # omit the keyword when no output buffer was requested.
+            y = opus_bf16_gemm(x, self.weight, self.bias, otype, out)
+            if y is not None:
+                return y
             if out is None:
                 y = tgemm.mm(x, self.weight, self.bias, otype=otype)
             else:

@@ -359,11 +359,7 @@ def _kv_splits_heuristic(
     base_ctas = max(1, T * kv_heads)
     if base_ctas >= target_wg:
         return 1
-    # Small grids (one sequence, or a TP shard with one KV head) need the
-    # largest split count; for the wider decode grids a 16-way split is
-    # already enough parallelism and its reduction is cheaper than 32-way.
-    split_cap = max_kv_splits if base_ctas <= 8 else min(max_kv_splits, 16)
-    return _prev_pow2(min(target_wg // base_ctas, split_cap))
+    return _prev_pow2(min(target_wg // base_ctas, max_kv_splits))
 
 
 def _kernel_config(

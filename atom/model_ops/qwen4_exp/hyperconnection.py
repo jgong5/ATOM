@@ -26,7 +26,7 @@ import torch
 from aiter.tuned_gemm import tgemm
 from torch import nn
 
-from atom.model_ops.linear import ReplicatedLinear
+from atom.model_ops.linear import ReplicatedLinear, opus_bf16_gemm
 from atom.model_ops.qwen4_exp.ops.gated import (
     combine_inject,
     mix_gated_mean,
@@ -274,7 +274,9 @@ class Qwen4ExpHyperConnection(nn.Module):
         rank = self.fused_rank
         d = tgemm.mm(normed, self.fused_w_cat, otype=normed.dtype)
         gate = scaled_silu(d[:, :rank], self.hc_count)
-        up = tgemm.mm(gate, w_up, otype=gate.dtype)
+        up = opus_bf16_gemm(gate, w_up, None, gate.dtype)
+        if up is None:
+            up = tgemm.mm(gate, w_up, otype=gate.dtype)
         quantized = None
         if quant_dtype is None:
             mixed = hc_gated_mean(normed, up, self.hc_count, out=mixed_out)

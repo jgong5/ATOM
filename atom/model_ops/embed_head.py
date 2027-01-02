@@ -268,6 +268,24 @@ class ParallelLMHead(VocabParallelEmbedding):
         self.dp_shards_vocab = not is_plugin_mode() and dp_shards_vocab(
             self.tp_size, self.num_embeddings
         )
+        self._weight_t = None
+
+    def process_weights_after_loading(self):
+        """Keep a transposed copy of the TP vocab shard for the multi-row head.
+
+        ``x @ W.T`` streams the shard through a different hipBLASLt kernel than
+        ``F.linear(x, W)`` and is 1.2-1.5x faster for the 124160x2048 shard and
+        for the 48/64-row verify batches. The original layout stays for the
+        embedding lookup and the single-row split-K path.
+        """
+        self._weight_t = None
+        if (
+            self.bias is None
+            and self.weight.dtype == torch.bfloat16
+            and self.weight.is_contiguous()
+            and tuple(self.weight.shape) in ((124160, 2048), (248320, 2048))
+        ):
+            self._weight_t = self.weight.detach().t().contiguous()
 
     def forward(self, x: torch.Tensor):
         if not is_plugin_mode():
@@ -362,6 +380,36 @@ class ParallelLMHead(VocabParallelEmbedding):
                     (1, self.weight.shape[0]), dtype=x.dtype, device=x.device
                 )
             wvSpltK(self.weight, x, out, 1, get_cu_num())
+            return out
+        weight_t = getattr(self, "_weight_t", None)
+        if (
+            weight_t is not None
+            and x.shape[0] > 1
+            and x.dtype == weight_t.dtype == torch.bfloat16
+            and self.bias is None
+            and x.is_contiguous()
+            and (
+                (self.weight.shape[0] == 124160 and x.shape[0] <= 2048)
+                or (
+                    self.weight.shape[0] == 248320
+                    and x.shape[0] in (12, 16, 48, 64, 96)
+                )
+            )
+            and (
+                out is None
+                or (
+                    out.dtype == x.dtype
+                    and out.shape == (x.shape[0], self.weight.shape[0])
+                )
+            )
+        ):
+            if out is None:
+                out = torch.empty(
+                    (x.shape[0], self.weight.shape[0]),
+                    dtype=x.dtype,
+                    device=x.device,
+                )
+            torch.mm(x, weight_t, out=out)
             return out
         return tgemm.mm(x, self.weight, self.bias, out=out)
 
