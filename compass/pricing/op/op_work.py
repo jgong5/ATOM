@@ -899,6 +899,16 @@ def _fused_route(op, view, tp, kv) -> Work:
     return _boundary(op, outs=["torch.float32", "torch.int32"])
 
 
+def _grouped_topk(op, view, tp, kv) -> Work:
+    """ATOM's grouped top-k (`topK.rocm_aiter_grouped_topk`): each tensor
+    argument read once, and each row's `topk` weights and ids written, fp32 and
+    int32. `out` is wider where shared experts are fused: the kernel leaves
+    their columns, filled once at the start, alone."""
+    args = op["args"]
+    picks = args["gating_output"]["shape"][0] * args["topk"]
+    return _boundary(op, outs=[]) + Work({}, picks * (4 + 4))
+
+
 def _peer_stream_state(op, view, tp, kv) -> Work:
     """V4.1 DSpark's draft block state with its anchors read off the peers'
     vocab shards (`mhc.write_peer_stream_state`): the stream state, the ids and
@@ -1095,6 +1105,8 @@ EXTRACTORS = {
     ),
     "aiter.topk_gating_fwd.default": _in_place(),
     "aiter_routed.topk_gating.default": _in_place(),
+    "aiter.rocm_aiter_biased_grouped_topk_impl.default": _grouped_topk,
+    "aiter.rocm_aiter_grouped_topk_impl.default": _grouped_topk,
     "atom.model_ops.triton_hash_topk:hash_topk_triton": _gather("tid2eid"),
     "aiter.fused_moe_.default": _fused_moe,
     "aiter.rocm_aiter_fused_moe.default": _fused_moe,

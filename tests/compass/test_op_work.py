@@ -252,6 +252,33 @@ def test_the_lm_head_pick_reads_its_logits_and_writes_a_packed_fp32_pair_a_row()
     assert work(op, ONE, 8, "bf16") == Work({}, 3 * 16160 * 2 + 3 * 2 * 4)
 
 
+@pytest.mark.parametrize(
+    "kind, tokens, bias, moved",
+    [
+        # 4,096 B of logits, 512 of bias, the row count's 4, 256 each of weights and ids
+        ("biased_grouped_topk", 8, {"correction_bias": t([256])}, 5_124),
+        ("biased_grouped_topk", 1024, {"correction_bias": t([256])}, 590_340),
+        ("grouped_topk", 8, {}, 4_612),
+    ],
+    ids=["decode", "prefill", "no-bias"],
+)
+def test_a_grouped_top_k_writes_each_row_s_picks_but_not_its_shared_expert(
+    kind, tokens, bias, moved
+):
+    # DeepSeek-V3's: 8 of 256 experts a row, its shared expert in a ninth column.
+    op = leaf(
+        f"aiter.rocm_aiter_{kind}_impl.default",
+        [[tokens, 9], [tokens, 9]],
+        gating_output=t([tokens, 256]),
+        **bias,
+        topk=8,
+        num_fused_shared_experts=1,
+        num_valid_rows=t([1], I32, role="metadata"),
+    )
+
+    assert work(op, ONE, 2, "bf16") == Work({}, moved)
+
+
 def test_the_verify_head_s_pick_reads_its_logits_and_writes_a_packed_fp32_pair_a_row():
     draw = {"object": "atom.model_ops.verify_ids:HeadDraw", "state": [["rq", 3]]}
     op = leaf(
