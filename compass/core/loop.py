@@ -1285,8 +1285,9 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # Called by `hand_over` before it orders the released requests, each
         # an `HttpChannel` hook that resolves when its requests' bodies are in:
         # new connections in their seqs' order (`HttpChannel._accept`), and
-        # under COMPASS_HTTP_INTAKE_READ=ps or COMPASS_ROUTER_POOL the bodies
-        # read together (`_accept_ps`) or the router pool's takes (`_take_pool`).
+        # under COMPASS_HTTP_INTAKE_READ=ps the bodies read together
+        # (`_accept_ps`); a router pool's takes (`_take_pool`) and, by its
+        # marks, their requests (`_settle_marked`).
         self.accepts: list = []
         # Requests woken and waiting for their turn, a heap of (order, turn);
         # `_give_turns` gives one turn at a time, and the request holds it
@@ -1998,12 +1999,14 @@ def intake_read() -> str:
     return read
 
 
-#: ``1``: each HTTP channel a router feeds keeps that router's connection pool
-#: to this instance (`RouterPool`) on the LP clock and marks each stamped
-#: request as sent on a new or an established connection (`HttpChannel`), in
-#: the simulated intake stamps as ``conn`` (the ``stamp_router_conn`` part).
-#: A diagnostic until the frontend loop's accept model reads the marks: it
-#: charges nothing, and unset nothing changes.
+#: A channel a router feeds keeps that router's connection pool to this
+#: instance (`RouterPool`) on the LP clock and marks each stamped request as
+#: sent on a new or an established connection (`HttpChannel`), in the simulated
+#: intake stamps as ``conn`` (the ``stamp_router_conn`` part). ``1`` does so
+#: under ``COMPASS_HTTP_INTAKE_UVLOOP=1`` and ``COMPASS_HTTP_INTAKE_READ=ps``
+#: too, and for a channel no router feeds, where the mark is a stamp alone.
+#: Unset, empty or ``0`` turns the pool off in those cases only: without either
+#: intake, a channel a router feeds keeps it whatever this says.
 ROUTER_POOL_ENV = "COMPASS_ROUTER_POOL"
 #: atomesh's client to its workers (atom/mesh/src/app_context.rs
 #: `with_client`): an idle connection is dropped after 50 s (`pool_idle_timeout`),
@@ -2022,10 +2025,12 @@ def router_pool() -> bool:
 #: before the point's first send, replayed through `RouterPool`'s rule), the
 #: record and point named by `ROUTER_POOL_SEED_RECORD_ENV` and
 #: `ROUTER_POOL_SEED_POINT_ENV`; workload history from the record itself, as a
-#: warm cache would be. It seeds the HTTP channel's pool (``COMPASS_ROUTER_POOL=1``'s,
-#: else the uvloop intake's own) at its first request; a relayed channel's pool
-#: is not seeded. Unset, empty or ``0``: an empty pool, as before. For a 1P
-#: record's points that do not simulate the traffic before them themselves.
+#: warm cache would be. It seeds the HTTP channel's pool at its first request:
+#: the one `ROUTER_POOL_ENV` describes, kept under ``COMPASS_ROUTER_POOL=1`` and,
+#: whatever that says, for a channel a router feeds without the uvloop or ``ps``
+#: intake; else the uvloop intake's own. A relayed channel's pool is not seeded.
+#: Unset, empty or ``0``: an empty pool, as before. For a 1P record's points that
+#: do not simulate the traffic before them themselves.
 ROUTER_POOL_SEED_ENV = "COMPASS_ROUTER_POOL_SEED"
 ROUTER_POOL_SEED_RECORD_ENV = "COMPASS_ROUTER_POOL_SEED_RECORD"
 ROUTER_POOL_SEED_POINT_ENV = "COMPASS_ROUTER_POOL_SEED_POINT"
@@ -2522,10 +2527,16 @@ class HttpChannel:
     before the next, so such a request's body is in at ``max(its arrival plus
     its relay's service, the previous new connection's) + fixed_s + body bytes
     x per_byte_s``, whatever its jitter; a request on a kept-alive connection
-    is read at once with the others, as above. One that had to wait and whose
+    is read at once with the others, as above. A router states no such entry
+    to its servers: a request it sends is on a new connection where its pool
+    to this one holds none idle (`RouterPool`). One that had to wait and whose
     body is longer than two receive windows is passed by those sent later that
     take fewer reads (`CompassEventLoop._read_first`), each still charged its
-    own intake once, at its turn. #752 DeepSeek-V4.1 Cell A v2: on
+    own intake once, at its turn. The pool connects requests as the router
+    sends them, and leaves out the router's threads that first read a large body
+    whole and parse it: a real router connects such a request later, so the real
+    servers of a prefill-decode pair took the two largest bodies of a burst in
+    behind more of the others than here. #752 DeepSeek-V4.1 Cell A v2: on
     a kept-alive connection the real frontend starts reading a 300 s burst's
     body 0.01-0.14 s (p50) after its send, all of them together, and they end
     in about their sizes' order; on a new one 5.2-5.5 s after, the heads
@@ -2723,12 +2734,12 @@ class HttpChannel:
         # http seq -> its hang-up, for each stamped request the app is serving
         self.hangups: dict[int, asyncio.Event] = {}
         self.cancel_s: float | None = None  # a relayed cancel's (`_cancel_s`)
-        # COMPASS_ROUTER_POOL=1: the router's pool to this instance, the requests
+        # The router's pool to this instance (`ROUTER_POOL_ENV`), the requests
         # not yet given a connection ((channel, seq) -> (arrival, body read)),
         # the releases not yet applied ((t, seq, conn)) and each one's mark.
         self.pool = (
             RouterPool(min(ROUTER_POOL_IDLE_S, part("server_keep_alive")()))
-            if router_pool()
+            if router_pool() or not (self.uvloop or self.shared)
             else None
         )
         # COMPASS_ROUTER_POOL_SEED=auto: the record's pool state at this point's
@@ -2737,12 +2748,23 @@ class HttpChannel:
         self.pool_takes: dict[tuple[str, int], tuple] = {}
         self.pool_gives: list[tuple[float, int, int]] = []
         self.pool_marks: dict[tuple[str, int], tuple[bool, int]] = {}
+        # Each request whose mark says how it is taken in (`_settle_marked`).
+        self.unmarked: dict[tuple[str, int], tuple] = {}
 
     async def __call__(self, scope, receive, send):
         rt = clock.installed()
         relay_in = relay_out = hangup = route = None
         uv = False  # COMPASS_HTTP_INTAKE_UVLOOP: an HTTP request's reads, not a turn
         taken = [0]  # the request's body bytes, once taken in
+        request, sent = None, send  # its channel and seq, once stamped
+
+        async def send(message):
+            await sent(message)
+            last = message["type"] == "http.response.body"
+            last = last and not message.get("more_body")
+            if last and not (hangup is not None and hangup.is_set()):
+                self._idle(request)
+
         if rt is not None and scope["type"] == "http":
             relay_in = _relay(rt.table.channels_into(rt.me))
             relay_out = _relay(rt.table.channels_from(rt.me))
@@ -2790,12 +2812,14 @@ class HttpChannel:
                 if c.name.endswith(":http")
             )
             arrival, seq = got
+            request = ch, seq
             rt.check_arrival(ch, arrival, seq)
             trigger = _TRIGGER.set((ch, seq))
             jitter = 0.0 if relay_in is not None else _intake_jitter(scope)
             wake, ready = loop.create_future(), loop.create_future()
             # Its body leaves the socket as it comes, not at its turn.
             reading = asyncio.ensure_future(_body_messages(receive))
+            routed = self.pool is not None and ch.startswith("router->")
             if self.shared and self.by_body and relay_in is None:
                 if self._accept_ps not in loop.accepts:
                     loop.accepts.append(self._accept_ps)
@@ -2811,14 +2835,17 @@ class HttpChannel:
                 self.accepting[ch, seq] = [arrival, service, ready, None]
                 reading.add_done_callback(partial(self._read_new, (ch, seq)))
             else:
-                reading.add_done_callback(
-                    partial(self._ready, ready, arrival, jitter, service, extra)
-                )
+                settle = partial(self._ready, ready, arrival, jitter, service, extra)
+                if not routed or self.shared or self.uvloop:
+                    reading.add_done_callback(settle)
+                else:
+                    new = [arrival, service, ready, None]
+                    self.unmarked[ch, seq] = reading, settle, new, extra
             loop.held[ch, seq] = (arrival, wake, ready)
             uv = self.uvloop and relay_in is None
-            if self.pool is not None:
+            if routed or (self.pool is not None and router_pool()):
                 if self._take_pool not in loop.accepts:
-                    loop.accepts.append(self._take_pool)
+                    loop.accepts += self._take_pool, self._settle_marked
                 self.pool_takes[ch, seq] = (arrival, reading)
                 if relay_in is not None:
                     self.seed_done = True  # a relayed channel's pool is not seeded
@@ -2930,21 +2957,24 @@ class HttpChannel:
         finally:
             if hangup is not None:
                 del self.hangups[seq]
-            if uv and (ch, seq) in self.uv_conns:  # the router read its response
-                self.uv_pool.give(self.uv_conns.pop((ch, seq)), loop.time())
-            if (
-                self.pool is not None
-                and got is not None
-                and (ch, seq) in self.pool_marks
-            ):
-                # The router reads the response's end, and the connection is idle.
-                self.pool_gives.append(
-                    (loop.time(), seq, self.pool_marks.pop((ch, seq))[1])
-                )
+            # Failed or hung up before its response's end: that closes its
+            # connection, so the router never has it idle.
+            self.uv_conns.pop(request, None)
+            self.pool_marks.pop(request, None)
             if got is not None and rt is not None and rt.loop is not None:
                 rt.loop.settle((ch, seq))
                 for key in rt.loop.cancel_waits.pop(seq, ()):
                     rt.loop.settle(key)
+
+    def _idle(self, key: tuple[str, int] | None) -> None:
+        """The router has read the end of request `key`'s response, and its
+        connection is idle, whatever background task the app still runs."""
+        if key in self.uv_conns:
+            self.uv_pool.give(self.uv_conns.pop(key), asyncio.get_running_loop().time())
+        if key in self.pool_marks:
+            conn = self.pool_marks.pop(key)[1]
+            now = asyncio.get_running_loop().time()
+            self.pool_gives.append((now, key[1], conn))
 
     def _connection(self, arrival: float, key: tuple[str, int]) -> bool:
         """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: whether request `key`,
@@ -3011,7 +3041,7 @@ class HttpChannel:
         self.intake_end = loop.time()
 
     def _take_pool(self, loop: "CompassEventLoop") -> None:
-        """``COMPASS_ROUTER_POOL=1``: as the loop hands requests over, once
+        """A router's pool (`ROUTER_POOL_ENV`): as the loop hands requests over, once
         every released request's body is read, give each (a cancel, which the
         traffic LP posts to this instance directly, takes none) its connection
         from the router's pool, after every release up to its arrival, in LP
@@ -3056,6 +3086,18 @@ class HttpChannel:
         for arrival, seq, key in sorted(takes, key=lambda x: x[:2]):
             new, conn = self.pool_marks[key] = marks[key]
             stamp_router_conn(stamped.get(key, arrival), new, conn)
+
+    def _settle_marked(self, loop: "CompassEventLoop") -> None:
+        """Take in each request `_take_pool` has been through: one it marked as on
+        a new connection as `_accept` does, any other as `_ready` does."""
+        for key in [k for k in self.unmarked if k not in self.pool_takes]:
+            reading, settle, new, extra = self.unmarked.pop(key)
+            if key in self.pool_marks and self.pool_marks[key][0]:
+                self.accepting[key] = new
+                self._read_new(key, reading, extra)
+            else:
+                settle(reading)
+        self._accept(loop)
 
     def _cancel_s(self, rt, relay_in: str) -> float:
         """The seconds a cancel relayed on `relay_in` charges the loop before
@@ -3102,7 +3144,7 @@ class HttpChannel:
             weighed = self.size_weight * bytes_s(nbytes + jitter)
             ready.set_result(arrival + service + fixed + weighed)
 
-    def _read_new(self, key: tuple[str, int], reading) -> None:
+    def _read_new(self, key: tuple[str, int], reading, extra: int = 0) -> None:
         """A request on a new connection has its body read: note its bytes for
         `_accept`; one never read, or a cancel, is in at its arrival, as
         `_ready` has it."""
@@ -3120,7 +3162,7 @@ class HttpChannel:
             if not entry[2].done():
                 entry[2].set_result(math.inf)
             return
-        entry[3] = sum(len(m.get("body", b"")) for m in body)
+        entry[3] = sum(len(m.get("body", b"")) for m in body) + extra
 
     def _accept(self, loop: "CompassEventLoop") -> None:
         """Take in the released requests on new connections one at a time, in

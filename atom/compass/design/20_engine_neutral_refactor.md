@@ -1314,6 +1314,12 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 - *Revised (2027-01-01, #7034):* a new connection's body of three reads or more is in behind those it lets
   pass. No row with one scheduler moves, since it takes the swapped bodies in one batch. Both engines' DP2
   rows do, and vLLM's reads further off (#6970). #5988's was not simulated again: it sends one request at a time.
+- *Revised (2027-01-02, #7060):* a pair's servers take a burst in so too. Before, each of
+  the router's requests counted as on a kept-open connection. Now the pool of connections it keeps to each server,
+  by the rule of atomesh's own client, says which open one. A connection is idle again at its response's last byte,
+  not at the handler's return, which SGLang delays 2 s. Each pair's figures on the unequal streams move, and SGLang's
+  at 32 streams. Under #6941's laws vLLM's TTFT p90 comes within the bar, +26.6% to +5.3%, by errors that cancel
+  (#7097). SGLang's requests/s reads further off, +8.1% to +18.6%.
 - vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
   sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
   mean, 80% past 4. On vLLM the totals held while the decodes with the longest contexts were priced

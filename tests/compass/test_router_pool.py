@@ -1,10 +1,21 @@
 """COMPASS_ROUTER_POOL=1 (#3720 item 52): atomesh's router -> instance connection pool on the LP clock
-(`compass.core.loop.RouterPool`, `HttpChannel`), new vs established connections; a diagnostic that charges nothing.
+(`compass.core.loop.RouterPool`, `HttpChannel`), new vs established connections, and the order a burst over either is
+taken in.
 """
 
+import asyncio
+import json
 import sys
 
+import pytest
+from test_compass_event_loop import _intake_run_file, _relayed_to_decode
+
+from compass.core.clock.channels import ChannelTable
+from compass.core.clock.identity import LpId
+from compass.core.clock.pd import prefill_decode_rows
+from compass.core.clock.registry import LpRegistry
 from compass.core.loop import (
+    INTAKE_UVLOOP_ENV,
     ROUTER_POOL_ENV,
     ROUTER_POOL_IDLE_S,
     ROUTER_POOL_MAX_IDLE,
@@ -103,7 +114,8 @@ def test_server_keep_alive_is_the_last_flag_or_atoms_default():
     assert server_keep_alive(["x", "--timeout-keep-alive=30"]) == 30.0
 
 
-def test_the_pool_is_off_unless_set(monkeypatch):
+def test_under_uvloop_the_pool_is_off_unless_set(monkeypatch):
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.delenv(ROUTER_POOL_ENV, raising=False)
     assert not router_pool()
     assert HttpChannel(lambda *a: None, lambda scope: None).pool is None
@@ -221,3 +233,122 @@ def test_the_channel_marks_none_until_every_released_request_is_read():
     loop.close()
     assert ch.pool_marks == {("c:http", 1): (False, 0), ("c:http", 2): (True, 2)}
     assert ch.pool_takes == {} and ch.pool_gives == []
+
+
+#: The body of each of sixteen streams, in bytes: stream 0 is sent 10 ms before
+#: the rest, over the one connection an earlier request left idle.
+STREAMS = [4656, 154864, 2167, 11802, 2132, 6914, 331846, 2978]
+STREAMS += [10971, 14347, 3186, 2003, 4254, 3451, 3397, 18713]
+
+
+def _dual_table():
+    """The router's paths with a request sent to both servers at once."""
+    hops = {"admission_s": 0.25, "stream_s": 0.5, "router_s": 2.0, "router_in_s": 0.5}
+    rows, _ = prefill_decode_rows(dual=True, kv=[], kv_write_req_s=0.125, **hops)
+    registry = LpRegistry()
+    for lp in ("traffic", "frontend-P", "frontend-D", "router"):
+        registry.register(LpId(lp))
+    table = ChannelTable(registry)
+    for src, dst, kind, lookahead_s, receive in rows:
+        ends = LpId(src), LpId(dst)
+        table.declare(f"{src}->{dst}:{kind}", *ends, lookahead_s, receive)
+    return table
+
+
+async def _streamed(seq, send, fails=()):
+    """An answer of two body messages, 1 s and 2 s on, with a background task of
+    4 s after it. One of `fails` ends after the first."""
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await asyncio.sleep(1.0)
+    await send({"type": "http.response.body", "body": b"", "more_body": True})
+    if seq in fails:
+        return
+    await asyncio.sleep(1.0)
+    await send({"type": "http.response.body", "body": b""})
+    await asyncio.sleep(4.0)
+
+
+def _taken_in(channel, table=None):
+    """The ``(stream, seconds after its burst's first arrival)`` each stream's
+    body is taken in at, of two bursts of `STREAMS` on `channel`, 4 s apart,
+    each request answered as `_streamed` does. A last request leaves the second
+    burst's connections idle, which no other server's requests may take."""
+    sends = [0.0, 3.0] + [3.01] * 15 + [7.0] * 16 + [11.0]
+
+    def bodies(k, arrival):
+        body = {"kv_transfer_params": {"compass": f"a:{arrival!r};s:{k}"}, "pad": ""}
+        short = ([99] + STREAMS * 2 + [99])[k] - len(json.dumps(body))
+        return json.dumps(body | {"pad": "x" * max(short, 0)}).encode()
+
+    entered, lookahead = _relayed_to_decode(
+        sends, bodies, None, channel, table, _streamed
+    )
+    got = [(k - 1, t - lookahead) for k, t in entered[1:-1]]
+    return [(k, t - 3.0) for k, t in got[:16]], [(k - 16, t - 7.0) for k, t in got[16:]]
+
+
+@pytest.fixture
+def intake(monkeypatch, tmp_path):
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 1e-6))
+
+
+def test_each_server_takes_a_burst_in_as_its_router_s_connections_come(intake):
+    # Stream 1 finds the loop idle and is read to its end; 6, three reads, is in
+    # behind 7. Four seconds on, every stream's connection to either server is
+    # idle again: the bodies are read at once, and the smallest is in first.
+    first = [0, 1, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+    smallest = sorted(range(16), key=STREAMS.__getitem__)
+    for channel, table in (
+        ("router->frontend-P:http", None),
+        ("router->frontend-D:relay", None),
+        ("router->frontend-P:http", _dual_table()),
+        ("router->frontend-D:http", _dual_table()),
+    ):
+        new, again = _taken_in(channel, table)
+        at, t = [], 0.01
+        for k in first[1:]:
+            t += 2e-3 + 1e-6 * STREAMS[k]
+            at.append(t)
+        assert [k for k, _ in new] == first, channel
+        assert [t for _, t in new[1:]] == pytest.approx(at, abs=1e-9), channel
+        assert [k for k, _ in again] == smallest, channel
+
+
+def test_a_request_the_pool_serves_is_taken_in_as_on_a_kept_alive_connection(
+    intake, monkeypatch
+):
+    _, again = _taken_in("router->frontend-P:http")
+    monkeypatch.setattr(RouterPool, "take", lambda self, t: (False, 0))
+    _, kept = _taken_in("router->frontend-P:http")
+    assert again == kept
+
+
+def test_a_connection_is_idle_once_at_its_response_s_end_and_never_if_cut_short(
+    intake, monkeypatch
+):
+    take, new = RouterPool.take, []
+
+    def taken(pool, t):
+        mark = take(pool, t)
+        new.append(mark[0])
+        return mark
+
+    monkeypatch.setattr(RouterPool, "take", taken)
+    sends = [0.0, 1.5]  # the second between the first's two body messages
+    sends += [5.0] * 3  # both connections idle, each once
+    sends += [8.0] + [9.5] * 3  # request 5 fails at 9: two of three are left
+    sends += [12.0, 13.5] + [14.5] * 3  # request 10, a cancel, hangs request 9 up
+
+    def bodies(k, arrival):
+        cancel = '"compass_cancel": 9, ' if k == 10 else ""
+        entry = f'"kv_transfer_params": {{"compass": "a:{arrival!r};s:{k}"}}'
+        return f"{{{cancel}{entry}}}".encode()
+
+    async def answer(seq, send):
+        await _streamed(seq, send, fails=[5])
+
+    _relayed_to_decode(sends, bodies, answer=answer)
+    assert new[:2] == [True, True]
+    assert new[2:5] == [False, False, True]
+    assert new[5:9] == [False, False, False, True]
+    assert new[9:] == [False, False, False, True]

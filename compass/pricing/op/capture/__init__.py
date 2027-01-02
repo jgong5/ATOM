@@ -184,7 +184,7 @@ def _gathering(shape: Shape) -> Shape:
 
 def population_shapes(names, tbo=False, run_drafts=0, tbo_decode=False):
     """The shape of each step the record directories `names` hold, a DP
-    rank's dummy forward at a step its group prefills among them; under
+    rank's dummy forward at a step its group prefills or splits among them; under
     two-batch overlap (`tbo`) a split step's two
     micro-batches' (`population_steps`), and its whole step's under a drafter
     of `run_drafts` tokens; each drafter's too."""
@@ -232,7 +232,8 @@ def population_steps(
     (`Shape.verifies`). A dummy forward of a rank of a DP group, its
     line holding a prefill row, is one row of one token that samples, at no
     padded width, as the op-level backend prices that rank
-    (`step_linear.dummy_view`); any other dummy forward is no step."""
+    (`step_linear.dummy_view`); one at a decode step its group splits is its two
+    micro-batches, as a peer's are; any other dummy forward is no step."""
     from compass.cost.features import provider
     from compass.cost.records import (
         group_draft_widths,
@@ -267,10 +268,13 @@ def population_steps(
         for rank, line in ((r, s) for r, lines in enumerate(ranks) for s in lines):
             if line["is_dummy_run"]:
                 held = line.get("rows")
-                if dp < 2 or not held or held[0][2]:
+                if dp < 2 or not held:
                     continue
-                line = line | {"rows": [[1, 1, False]], "produces_output": True}
-                line |= {"draft_bs": None, "target_bs": None}
+                if not held[0][2]:
+                    line = line | {"rows": [[1, 1, False]], "produces_output": True}
+                    line |= {"draft_bs": None, "target_bs": None}
+                elif not (tbo_decode and line.get("tbo_tokens")):
+                    continue
             line["group_dummies"] = dummies[line["step"]]
             if dp > 1:
                 line["group_max_tokens"] = peaks[line["step"]]
