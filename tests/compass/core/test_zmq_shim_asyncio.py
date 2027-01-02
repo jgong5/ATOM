@@ -9,6 +9,7 @@ import asyncio
 import fcntl
 import math
 import os
+import pickle
 import signal
 import threading
 import time
@@ -20,9 +21,11 @@ import zmq
 import zmq.asyncio
 
 from compass.core import clock_transport, zmq_shim
+from compass.core import loop as compass_loop
 from compass.core import runtime as clock
-from compass.core.clock import ChannelTable, ClockAuthority, LpId, LpRegistry
+from compass.core.clock import TAR, ChannelTable, ClockAuthority, LpId, LpRegistry
 from compass.core.loop import CompassEventLoop
+from compass.core.step_table import StepTable
 from tests.compass.clock.test_lp_runtime import FakeConn
 
 FRONTEND, ENGINE = LpId("frontend"), LpId("engine")
@@ -213,7 +216,8 @@ def test_a_closed_asyncio_socket_leaves_no_wakeup_for_a_release(monkeypatch):
         pull.close(linger=0)
         pull.close(linger=0)
         assert pull not in rt.wakes
-        await asyncio.sleep(0)  # the loop closes the eventfd
+        for _ in range(2):  # the loop closes the eventfd
+            await asyncio.sleep(0)
         with pytest.raises(OSError):
             os.fstat(fd)
         rt.next_event(math.inf)  # releases the frame on OUT
@@ -266,6 +270,7 @@ def test_a_descriptor_opened_after_a_close_under_a_pending_read_is_watched(
                 await asyncio.sleep(0)
             assert not read.done()
             pull.close(linger=0)
+            await asyncio.sleep(0)  # pyzmq unwatches the eventfd in the one after
             at_once, later = await fires(), await fires()
             assert at_once > old == later
             assert read.cancelled()
@@ -363,3 +368,115 @@ def test_a_send_whose_only_peer_closed_raises_at_once(ended):
         assert time.monotonic() - start < 4
 
     _pushing(case)
+
+
+# Exact in binary: the intake's and a token's charge, and when the requests come.
+INTAKE, TOKEN, STARTS = 2.0**-10, 2.0**-19, (2.0**-6, 2.0**-5)
+
+
+class _Grants:
+    """A clock authority that grants a charge in full and a wait up to the next of
+    `frames`, ``(seq, arrival)`` each, releasing those due; `table` has its steps."""
+
+    def __init__(self, frames):
+        self.frames, self.table, self.now = frames, StepTable("frontend"), 0.0
+        self.released = lambda: None
+
+    def send(self, msg):
+        self.kind, self.t = msg[:2]
+
+    def recv(self):
+        arrivals = [a for _, a in self.frames if self.kind != TAR]
+        upto = min([self.t, *arrivals])
+        due = [f for f in self.frames if f[1] <= upto]
+        self.frames = [f for f in self.frames if f[1] > upto]
+        self.table.record(FRONTEND, self.now, upto, "step")
+        self.now = upto
+        if due:
+            self.released()
+        return upto, {OUT: due} if due else {}
+
+
+def _steps(monkeypatch, bytes_come: str) -> str:
+    """The step table of a frontend that takes in two requests, `INTAKE` each, while
+    an output arrives in each, charged `TOKEN` as it is read. After each intake a
+    timer is set at each of eight loop iterations, as a request's tokenizer job is
+    timed from the one that submits it. `bytes_come`: when, on the wall, both
+    outputs' bytes reach the socket, or each's, its arrival time the same."""
+    monkeypatch.setattr(compass_loop, "_parts", {})
+    parts = dict.fromkeys(compass_loop.PARTS, lambda: None)
+    compass_loop.register(**parts | {"daemon_timers": frozenset()})
+    registry = LpRegistry()
+    for lp in (FRONTEND, ENGINE):
+        registry.register(lp)
+    table = ChannelTable(registry)
+    table.declare(OUT, ENGINE, FRONTEND, 0.001, "inline")
+    stamps = [(0, STARTS[0] + INTAKE / 2), (1, STARTS[1] + INTAKE / 2)]
+    grants, unsent = _Grants(stamps), iter(stamps)
+    rt = clock.LPRuntime(FRONTEND, table, grants)
+    monkeypatch.setattr(clock, "_installed", rt)
+    ctx, addr = zmq.Context(), f"inproc://{uuid.uuid4().hex}"
+    loop = CompassEventLoop()
+
+    async def frontend():
+        pull, push = zmq.asyncio.Context(ctx).socket(zmq.PULL), ctx.socket(zmq.PUSH)
+        pull.bind(addr)
+        push.connect(addr)
+        rx = clock.AsyncWrappedSocket(rt, pull, OUT)
+
+        def send():
+            seq, arrival = next(unsent)
+            push.send_multipart([pickle.dumps((OUT, arrival, seq)), b"token"])
+
+        async def read():
+            for _ in stamps:
+                await rx.recv()
+                compass_loop.charge(TOKEN)
+
+        async def request():
+            if bytes_come == "as the intake is about to start":
+                send()
+            await asyncio.sleep(0)
+            compass_loop.charge(INTAKE)
+            for job in range(1, 9):
+                await asyncio.sleep(0)
+                loop.call_later(job * TOKEN * 8, lambda: None)
+
+        reader = asyncio.ensure_future(read())
+        for _ in range(4):  # it waits since before the run, as a server's does
+            await asyncio.sleep(0)
+        rt.start_run()
+        if bytes_come == "before the intake":
+            send()
+            send()
+        elif bytes_come == "once released":
+            grants.released = send
+        for start in STARTS:
+            loop.call_at(start, lambda: loop.create_task(request()))
+        await reader
+        rx.close(linger=0)
+        push.close(linger=0)
+
+    try:
+        loop.run_until_complete(frontend())
+        loop.run_forever()  # the finish grants +inf and stops the loop
+    finally:
+        loop.close()
+        ctx.term()
+    return grants.table.text()
+
+
+def test_when_an_outputs_bytes_come_on_the_wall_moves_no_step(monkeypatch):
+    early, racing, late = (
+        _steps(monkeypatch, when)
+        for when in (
+            "before the intake",
+            "as the intake is about to start",
+            "once released",
+        )
+    )
+    for start in STARTS:  # each output is charged once its arrival's intake ends
+        taken = start + INTAKE
+        assert f"frontend {taken!r} {taken + TOKEN!r} step" in late
+    assert early == late
+    assert racing == late

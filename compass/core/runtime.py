@@ -447,6 +447,10 @@ class LPRuntime:
 
     def start_run(self) -> None:
         self.in_run = self.started = True
+        with self.lock:  # a wait begun before the run watches the socket itself
+            for sock, w in self.wakes.items():
+                if isinstance(sock, AsyncWrappedSocket):
+                    w.set()
         self.notify(START)
 
     def end_run(self) -> None:
@@ -1538,6 +1542,7 @@ class AsyncWrappedSocket(WrappedSocket):
         super().__init__(rt, zmq.Socket.shadow(aio), ch, *more)
         self.aio, self.wake = aio, _Wakeup()
         self.reading = None  # the last blocking read's future
+        self.waiting = None  # the last poll's wait, which a close ends
         self.wake.channels = frozenset(self.into)
         with rt.lock:
             rt.wakes[self] = self.wake
@@ -1545,10 +1550,10 @@ class AsyncWrappedSocket(WrappedSocket):
     def close(self, linger: int | None = None) -> None:
         """`WrappedSocket.close`, and its wakeup's eventfd closed: taken out of
         `rt.wakes` first, under the lock a release sets them under, so no
-        release writes to a closed fd. In a running loop the eventfd closes in
-        the next iteration, after pyzmq has unwatched its number for a pending
-        read: closed sooner, a new descriptor could take the number and lose
-        its own watch. Closing again does nothing."""
+        release writes to a closed fd. In a running loop a pending read is
+        cancelled, and the eventfd closes two iterations on, after pyzmq has
+        unwatched its number: closed sooner, a new descriptor could take the
+        number and lose its own watch. Closing again does nothing."""
         import asyncio  # here, not at the top: an import there would move `atom_digest`
 
         with self.rt.lock:
@@ -1556,7 +1561,10 @@ class AsyncWrappedSocket(WrappedSocket):
         super().close(linger)
         if mine:
             try:
-                asyncio.get_running_loop().call_soon(os.close, self.wake.fd)
+                loop = asyncio.get_running_loop()
+                if self.waiting is not None:
+                    self.waiting.cancel()
+                loop.call_soon(loop.call_soon, os.close, self.wake.fd)
             except RuntimeError:  # no running loop
                 os.close(self.wake.fd)
 
@@ -1638,12 +1646,20 @@ class AsyncWrappedPoller(WrappedPoller):
             if ready or (end is not None and loop.time() >= end):
                 return [(s, zmq.POLLIN) for s in ready]
             poller = zmq.asyncio.Poller()
-            for w in waits:
-                poller.register(w, zmq.POLLIN)
+            for s, w in zip(self.socks, waits):
+                # In the run a release makes a channel's frame readable, and sets
+                # `wake`. Its bytes come before or after that as the wall has it: a
+                # wait they also end would take the frame loop iterations sooner or
+                # later, before or after what another callback does at that LP time.
+                if s not in wrapped or not self.rt.in_run:
+                    poller.register(w, zmq.POLLIN)
             for s in wrapped:  # a release of one of its channels
                 poller.register(s.wake.fd, zmq.POLLIN)
             left = None if end is None else (end - loop.time()) * 1e3
-            polled = [w for w, _ in await poller.poll(left)]
+            wait = poller.poll(left)
+            for s in wrapped:
+                s.waiting = wait
+            polled = [w for w, _ in await wait]
 
 
 class RelayQueue:
