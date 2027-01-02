@@ -171,6 +171,8 @@ def test_a_law_is_keyed_by_what_moves_its_time(monkeypatch, start, case, step, h
         ("RCCL_OVERRIDE_ALGO", "Tree", []),
         ("RCCL_OVERRIDE_PROTO", "LL", []),
         ("RCCL_DIRECT_ALLGATHER_THRESHOLD", "-1", []),
+        ("TORCH_NCCL_NAN_CHECK", "1", []),
+        ("NCCL_USE_TENSOR_REGISTER_ALLOCATOR_HOOK", "1", []),
         *((name, "7", [f"engine_config.{name}"]) for name in BUFFERS),
     ],
 )
@@ -203,6 +205,18 @@ def test_a_key_states_what_moves_an_all_reduce_where_a_rank_has_a_peer(
             said = f"law is another engine's: {name} {there!r}, this run's {here!r}"
             with pytest.raises(ValueError, match=f"^{re.escape(said)}$"):
                 refuse_key("law", theirs, ours)
+
+
+@pytest.mark.parametrize("name", ["NCCL_NET_DISABLE_INTRA", "RCCL_P2P_NET_DISABLE"])
+def test_a_start_over_the_network_cards_is_refused_where_a_rank_has_a_peer(
+    monkeypatch, start, name
+):
+    monkeypatch.setenv(name, "1")  # its default
+    assert name not in key(STEP, start(), widths="tp2")
+    monkeypatch.setenv(name, "0")
+    assert name not in key(STEP, start())
+    with pytest.raises(ValueError, match=f"^{name}: sends .* a key cannot state;"):
+        key(STEP, start(), widths="tp2")
 
 
 @pytest.mark.parametrize("empty", [False, True])
