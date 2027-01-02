@@ -41,6 +41,10 @@ drafter's pass that does not run the step's tokens the view of its own rows.
 DeepSeek-V4.1's sparse attention and indexer scorers read their entries at the
 geometry their leaf states, over the queries the leaf holds (`_last`): a
 replayed prefill's decoder layers run each finishing request's last rows.
+
+An MLA attention leaf and a sparse MLA's indexer count as the step roofline's
+modules they state, over the view's rows, in kernels of one leaf: each launch's
+floor, and one maximum of their summed compute and memory.
 """
 
 from __future__ import annotations
@@ -59,6 +63,7 @@ from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView
 from compass.cost.work import (
     ELEMENT_BYTES,
+    UNCLASSIFIED,
     Collective,
     Module,
     Work,
@@ -189,9 +194,18 @@ def _attention(op, view, tp, kv) -> Work:
     """Causal attention over the pass's rows (`_pass`): Q read and O written,
     each row's K and V over its context read once in the KV cache's format
     `kv`, the new tokens' among them. F and M take heads times head dim only,
-    so each side counts as one head of its width."""
+    so each side counts as one head of its width. An MLA layer's leaf is passed
+    the latent Q and KV, and runs its query, value and output projections too:
+    it counts as the modules it states (`_modules`)."""
     q, k = op["args"]["q"], op["args"]["k"]
     rows = _pass(view, q)
+    if op["args"].get("use_mla"):
+        ran = q["shape"][0]
+        if rows is not view.requests:  # a drafter's later pass is a decode
+            later = tuple(replace(r, decode=True) for r in rows)
+            view = BatchView(later, graph_rows=ran)
+        works = _modules(op, view, ran)
+        return sum(works, Work(launches=len(works) - 1))
     return attention(
         [r.query_tokens for r in rows],
         [r.context_tokens for r in rows],
@@ -201,6 +215,29 @@ def _attention(op, view, tp, kv) -> Work:
         _fmt(q["dtype"]),
         kv,
     )
+
+
+def _modules(op, view, tokens) -> list[Work]:
+    """The work, as the step roofline counts it, of each module `op` states that
+    runs on a step of `view`'s rows, `tokens` with its pads."""
+    (stated,) = _stated(op, "modules")
+    modules = [
+        Module(**{k: tuple(v) if isinstance(v, list) else v for k, v in m})
+        for m in stated
+    ]
+    if lacking := [m.name for m in modules if m.kind == UNCLASSIFIED]:
+        raise _Unpriced(f"the step roofline has no class for {', '.join(lacking)}")
+    return [w for m in modules if (w := module_work(m, view, tokens, 0))]
+
+
+def _sparse_indexer(op, view, tp, kv) -> Work:
+    """A sparse MLA's indexer: its scoring and, on a prefill that runs sparse, its
+    top k (`_modules`), over the keys the view's rows hold, not its buffers, which
+    the deployment's longest rows size. The kernel that rotates and quantizes Q and
+    writes the new keys launches before the scoring, alone on a dense prefill."""
+    works = _modules(op, view, op["args"]["q_input"]["shape"][0])
+    scores = any(w.flops_by_format for w in works)
+    return sum(works, Work(launches=len(works) - 1 + scores))
 
 
 def _linear_attention(op, view, tp, kv) -> Work:
@@ -1173,6 +1210,7 @@ EXTRACTORS = {
     V4_INDICES + "prefill_indices:write_v4_paged_prefill_indices": _launch,
     FLYDSL + "mqa_logits.pa_mqa_logits_fp4_prefill:compute_prefill_schedule": _launch,
     "aiter.unified_attention_with_output_base.default": _attention,
+    "aiter.sparse_attn_indexer.default": _sparse_indexer,
     "aiter.linear_attention_with_output_base.default": _linear_attention,
     "aiter.silu_and_mul.default": _in_place(),
     # The same activation with its output quantized in the launch: an fp8
@@ -1201,6 +1239,10 @@ EXTRACTORS = {
     # the all-reduce with the residual add and RMSNorm after it
     "aiter.fused_allreduce_rmsnorm_.default": _all_reduce("inp"),
     "aiter.fused_allreduce_rmsnorm_quant_per_group_.default": _all_reduce(
+        "inp", QUANTIZED
+    ),
+    # the same, with the normed rows before the quantization as one more output
+    "aiter.fused_allreduce_rmsnorm_quant_per_group_emit_bf16_.default": _all_reduce(
         "inp", QUANTIZED
     ),
     "aiter._fused_rms_fp8_quant.default": _mla_norm,

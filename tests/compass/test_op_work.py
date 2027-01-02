@@ -6,10 +6,13 @@ shape, their arguments as the Qwen3.8-27B capture records them; each other
 extractor matches a hand count on one shape; a dtype view launches nothing,
 though a cast of the same tensor copies; a kind with no extractor, or a
 dtype with no operand format, is refused by name; and every leaf of the
-27B's captures at TP1 and TP2 has work that `price` prices.
+27B's captures at TP1 and TP2, and of a DeepSeek-V3.2's of two layers, has
+work that `price` prices.
 """
 
+import json
 import math
+import pathlib
 
 import pytest
 from test_capture_ir import WIDTH_2, _ops, capture
@@ -620,3 +623,149 @@ def test_every_leaf_of_the_27b_captures_has_work_that_prices(
 
     assert {"aiter.gemm_a16w16.default", "aten.mul.Tensor"} <= priced
     assert len(priced) < len(kinds)  # views among them launch no kernel
+
+
+V3_2_SHAPES = "--width 8 --prefill 1024 1 --prefill 3000 1 --arch gfx950"
+INDEXER = "aiter.sparse_attn_indexer.default"
+NORM = "aiter.fused_allreduce_rmsnorm_quant_per_group_emit_bf16_.default"
+
+
+@pytest.fixture(scope="module")
+def v3_2(tmp_path_factory):
+    """The leaves of a DeepSeek-V3.2 of a dense and a MoE layer at TP2, by shape."""
+    config = json.loads(
+        pathlib.Path(__file__).with_name("deepseek_v3_2_config.json").read_text()
+    )
+    config["num_hidden_layers"], config["first_k_dense_replace"] = 2, 1
+    path = tmp_path_factory.mktemp("config") / "v3_2.json"
+    path.write_text(json.dumps(config))
+    graphs = capture(2, V3_2_SHAPES, tmp_path_factory, path)
+    return {
+        k: [op for op, _ in leaves(g["region"]).values()]
+        for k, (g, _) in graphs.items()
+    }
+
+
+#: MLA's leaf a layer, its projections fp8: the query's [12288, 1536], V's and K's of
+#: [128, 512] a head over 64 heads, and the output's [7168, 8192]. A decode's 8 rows:
+PROJECTIONS = 2 * 8 * (12288 * 1536 + 2 * 64 * 128 * 512 + 7168 * 8192)
+#: the projections' weights and rows, the rope, and the attention's Q and output
+MOVED = 19_083_264 + 9_371_648 + 58_966_016 + 2_048 + 8 * 64 * (576 + 512) * 2
+#: a key's flops over the heads in bf16: scored at 512 + 64, its 512 summed
+KEY = 64 * 2 * (576 + 512)
+PAIRS = 1024 * 1025 // 2
+MLA = Work({"fp8": PROJECTIONS, "bf16": 720 * KEY}, MOVED + 720 * 576 * 2, launches=7)
+
+
+@pytest.mark.parametrize(
+    "shape, kind, view, counted",
+    [
+        ("decode B=8", ATTENTION, rows(*[(1, 90)] * 8), MLA),
+        # A row attends its top 2,048 keys.
+        (
+            "decode B=8",
+            ATTENTION,
+            rows(*[(1, 5000)] * 8),
+            Work(
+                {"fp8": PROJECTIONS, "bf16": 8 * 2048 * KEY},
+                MOVED + 8 * 2048 * 576 * 2,
+                launches=7,
+            ),
+        ),
+        # A drafter's pass after its first decodes one token a row.
+        ("decode B=8", ATTENTION, rows(*[(90, 90)] * 8, decode=False), MLA),
+        # No more keys than the top k: every one, over K and V of 192 + 128 a head.
+        (
+            "prefill T=1024 B=1",
+            ATTENTION,
+            rows((1024, 1024), decode=False),
+            Work(
+                {"fp8": 128 * PROJECTIONS, "bf16": PAIRS * 64 * 2 * 320},
+                45_613_056 + 42_991_616 + 90_177_536 + 262_144 + 75_628_544,
+                launches=8,
+            ),
+        ),
+        # Q, the new keys read and written, and the cached keys: the rows' 720, not
+        # the buffer's 8,064.
+        (
+            "decode B=8",
+            INDEXER,
+            rows(*[(1, 90)] * 8),
+            Work({"fp8": 720 * 2 * 64 * 128}, 131_072 + 3_072 + 712 * 128, launches=1),
+        ),
+        # A dense prefill writes its keys and scores none.
+        (
+            "prefill T=1024 B=1",
+            INDEXER,
+            rows((1024, 1024), decode=False),
+            Work({}, 1024 * (16_384 + 384)),
+        ),
+        # One past the top k: the scores, 4 B each, written and read, and 2,048 ids
+        # of 4 B a row.
+        (
+            "prefill T=3000 B=1",
+            INDEXER,
+            rows((3000, 3000), decode=False),
+            Work(
+                {"fp8": 4_501_500 * 2 * 64 * 128},
+                3000 * (16_384 + 384) + 2 * 4 * 4_501_500 + 3000 * 2048 * 4,
+                launches=2,
+            ),
+        ),
+        # bf16 rows, residual and weight, then the rows in fp8 with 56 fp32 scales,
+        # the residual and the normed rows in bf16.
+        (
+            "decode B=8",
+            NORM,
+            rows(*[(1, 90)] * 8),
+            Work(
+                {},
+                2 * 114_688 + 14_336 + 57_344 + 1_792 + 2 * 114_688,
+                (Collective(2, 114_688),),
+            ),
+        ),
+    ],
+    ids=[
+        "mla",
+        "mla-past-top-k",
+        "mla-later-pass",
+        "mla-prefill",
+        "indexer",
+        "indexer-dense-prefill",
+        "indexer-prefill",
+        "norm",
+    ],
+)
+def test_a_deepseek_v3_2_s_fused_leaves_match_hand_counts(
+    v3_2, shape, kind, view, counted
+):
+    found = [op for op in v3_2[shape] if op["op"] == kind]
+
+    assert found
+    for op in found:
+        assert work(op, view, 2, "bf16") == counted
+
+
+def test_every_leaf_of_a_deepseek_v3_2_has_work_that_prices(v3_2):
+    for shape, ops in v3_2.items():
+        for op in ops:
+            w = work(op, _view(shape), 2, "bf16")
+            assert w is None or price(w, SPEC) > 0
+
+
+@pytest.mark.parametrize(
+    "stated, refusal",
+    [
+        ({}, "states no modules .* trace its graph again"),
+        (
+            {"modules": [[["name", "q_b_proj (Odd)"], ["kind", "unclassified"]]]},
+            r"no class for q_b_proj \(Odd\)",
+        ),
+    ],
+    ids=["unstated", "unclassified"],
+)
+def test_an_mla_leaf_lacking_a_module_is_refused_by_name(v3_2, stated, refusal):
+    [op, *_] = [op for op in v3_2["decode B=8"] if op["op"] == ATTENTION]
+
+    with pytest.raises(CostRefused, match=refusal):
+        work(op | {"stated": stated}, DECODE, 2, "bf16")
