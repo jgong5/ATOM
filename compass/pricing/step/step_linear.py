@@ -15,7 +15,7 @@ a law of the mixed form, whose vectors are over `engine_columns`, as `engine_cou
 counts them:
 
     `prefill`:       [1, Sum N_Q, n, slot(N_Q^2), slot(N_Q.cached), slot(cached),
-                     max cached, products], the max `longest_excess` in SGLang's order
+                     max cached, products], `longest_excess` after the max in SGLang's order
     `PREFILL_ONES`:  the same, its one-token rows weighing 0 in the slots and the max,
                      and `ones_context`, their Sum cached, before the products
     `GRAPH`, `EAGER`: [1, n, Sum N_KV, n.max N_KV - Sum N_KV, slot(N_KV), products]
@@ -435,9 +435,9 @@ SCHEDULED, BY_TOKENS = "scheduled", "query_tokens"
 
 def engine_columns(key: str, order: str | None) -> tuple[str, ...]:
     """The features of the mixed form's vector `key` whose rows are in `order`; none for
-    a key without one. `SCHEDULED` has `longest_excess` for `longest_cached`."""
-    named = {"longest_cached": "longest_excess"} if order == SCHEDULED else {}
-    return tuple(named.get(f, f) for f in ENGINE_COLUMNS.get(key, ()))
+    a key without one. `SCHEDULED` has `longest_excess` after `longest_cached`."""
+    after = {"longest_cached": ("longest_excess",)} if order == SCHEDULED else {}
+    return tuple(c for f in ENGINE_COLUMNS.get(key, ()) for c in (f, *after.get(f, ())))
 
 
 #: The prefill vector's optional features, in the order they follow `PREFILL`.
@@ -1135,9 +1135,12 @@ def engine_counts(
     """`view`'s count of each feature of its `engine_key`'s vector, at `slot(k)`. A
     ValueError refuses a step of more rows than `operators` time.
 
-    `at_once` query tokens fill the card. Under them it is partly idle, and the step
-    lasts one pass over its longest cached context: `longest_excess` is what that is
-    over Sum N_Q.cached / `at_once`, at least 0, and 0 at an `at_once` of 0."""
+    In `SCHEDULED` two columns hold a step's longest cached context. It passes over
+    that once, however much work it has: `longest_cached`. And until `at_once` query
+    tokens fill the card it takes as long as its longest prompt, not as its work:
+    `longest_excess` is what that context is over Sum N_Q.cached / `at_once`, at least
+    0, and 0 at an `at_once` of 0. Without the first, `query_cached` takes on its
+    seconds, and charges them once a query token."""
     key, rows = engine_key(view, order), view.requests
     if not view.prefill:
         contexts = [r.context_tokens for r in rows]
@@ -1154,9 +1157,9 @@ def engine_counts(
     cached = [r.cached_tokens for r in rows]
     history = [c if q else 0 for q, c in zip(weighs, cached)]
     work, longest = [q * c for q, c in zip(weighs, cached)], max(history)
-    if order == SCHEDULED:
-        longest = max(longest - sum(work) / at_once, 0) if at_once else 0
     counts = slot([q * q for q in weighs], k), slot(work, k), slot(history, k), longest
+    if order == SCHEDULED:
+        counts += (max(longest - sum(work) / at_once, 0) if at_once else 0,)
     if key == PREFILL_ONES:
         counts += (sum(c for q, c in zip(weighs, cached) if not q),)
     tokens = sum_tokens(rows)
