@@ -432,7 +432,8 @@ No DP2 result counts as met. The simulated runs state `http_intake`.
   p90 reads -10.6%.
 - **Their TPOT p90 read +15.3% while one constant and slopes priced every decode,** set by the steps of few requests,
   most of a recording. The real serve's decodes of 15 and 16 requests, 74.3 ms at the mean, were priced 9.3% high, and
-  are 1.4% high by their own count's. Why a decode's seconds are no one line in its requests is not measured.
+  are 1.4% high by their own count's. Why a decode's seconds are no one line in its requests is not known
+  ([#7122](https://github.com/jgong5/ATOM/issues/7122)).
 - **A KV read of the pair** is priced too short ([#6961](https://github.com/jgong5/ATOM/issues/6961)). Its part in these errors
   is not measured.
 

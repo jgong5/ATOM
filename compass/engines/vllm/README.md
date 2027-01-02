@@ -244,8 +244,8 @@ With both laws the run takes no step roofline. `step_linear` is a step law of th
 mixed form (`compass/pricing/step/step_linear.py`) and gives a step's device seconds.
 It holds `operators`: the layers, one layer's matrix products' seconds at each row count,
 and those of all the products of a step without a prompt at each request count, launched
-back to back, each timed alone on the card. One of three vectors prices a step: `decode`
-one without a prompt, `prefill` one of prompts alone, and `prefill_ones` one where a prompt
+back to back, each timed alone on the card. One vector prices a step: one of `decode`'s where
+it has no prompt, `prefill` where it has prompts alone, and `prefill_ones` where a prompt
 runs beside a request of one token. `decode` holds `eager`, fitted on every decode, and a vector
 of the same columns for each request count that has more recorded steps than columns, under that
 count; `eager` prices the other counts. The law adds the products to that vector's fitted terms:
@@ -302,9 +302,15 @@ median, held out, on an MI308X with Qwen3-8B:
 | TP1, TP2 and DP2, 15 and 16 requests, cells of 100 steps or more | 2.9 to 6.2% | 0.4 to 1.2% |
 | A third recording of the pair, in no fit, 15 and 16 requests | 4.6 to 11.1% | 0.8 to 2.9% |
 
-Why a decode's seconds are no one line in its requests is not measured. So record each request count the simulated
-serve reaches, in more than six steps, and over its contexts: a count's vector knows those of its own steps alone. Every
-fourth step is held, and only held steps count.
+In the pair's law `eager` prices 5 recorded decodes, one each of 9, 17, 19, 21 and 22 requests, 4.2% high at the
+median. In `fit`'s held-out report it prices 15, 11.8% high: those five, 4.4%, and ten of 31 requests, 14.0%. That
+count has a vector in the law, but too few steps for one with a span held out. At TP1, TP2 and DP2 it prices 4 to 15
+in either, within 2.5%.
+
+Why a decode's seconds are no one line in its requests is not known ([#7122](https://github.com/jgong5/ATOM/issues/7122)).
+So record each request count the simulated serve reaches, in more than six steps, and over its contexts: a count's
+vector knows those of its own steps alone, and prices a step outside them too, at times worse than `eager` would
+([#7123](https://github.com/jgong5/ATOM/issues/7123)). Every fourth step is held, and only held steps count.
 
 **Keep a prompt with cached text from running beside a longer prompt.** vLLM's prefill kernel
 makes the step take up to 8 times its own time, for no result
@@ -315,8 +321,7 @@ makes the step take up to 8 times its own time, for no result
 **No term holds vLLM's copies ahead of each Q and K norm,** a defect of vLLM
 ([#7066](https://github.com/jgong5/ATOM/issues/7066)). From two rows on a decode step runs 72 of them, 0.39 ms
 on an MI308X for Qwen3-8B. A count's own vector holds them in its constant. `eager`'s `rows` takes them and overshoots
-at many: on a pair's decode side, the 15 steps of the counts without a vector of their own are priced 12% high at the
-median.
+at many.
 
 `fit` prints, under `vif`, how far the other columns already hold each fitted column of a
 vector: 1 where they say nothing of it, 1e15 or more where they give it exactly. It
