@@ -146,6 +146,14 @@ def _split(context) -> tuple:
     return tuple(context) if isinstance(context, (tuple, list)) else (context, None)
 
 
+def at_rest(point) -> bool:
+    """Whether a decode `point` stands for an idle rank's dummy forward, whose
+    row holds no context past the tokens it decodes: a busy rank's always does,
+    so its price is read from no such point."""
+    rows = point["shape"].startswith("decode") and point.get("rows")
+    return bool(rows) and _split(point["context"])[0] <= rows[0][0]
+
+
 def _specs(args):
     """Each tensor argument in `args`, by its slot path."""
     return [(p, v) for p, v in _values(args) if isinstance(v, dict) and "role" in v]
@@ -285,7 +293,9 @@ def exchange_at(op: dict, ex: list, gathered, largest=None) -> list:
     times that sender's rows: `largest` where the caller states them, a
     run's step its DP group's most tokens, but never under this rank's; else
     the most `peers.split` gives a rank of G, as the capture splits it. `ex`
-    for any other leaf or shape."""
+    for any other leaf or shape, and where `largest` of every rank make up G,
+    as the ranks' padded rows of a micro-batch do: they send alike, as at a
+    shape stating none."""
     if gathered is None or not op["op"].startswith(MORI):
         return ex
     from compass.pricing.op.capture.peers import split
@@ -293,6 +303,8 @@ def exchange_at(op: dict, ex: list, gathered, largest=None) -> list:
     rows, ep, most = _mori_counts(op)
     if largest is None:  # the peers split the rest evenly
         largest = max(split(gathered, rows, gathered * ep // most))
+    elif largest * ep == most:
+        return ex
     fam, nbytes = json.loads(ex[0])[1], ex[1] // most * ep * max(largest, rows)
     return [json.dumps(["exchange G", fam], sort_keys=True), nbytes]
 
@@ -307,12 +319,12 @@ def _dependent(records) -> dict:
     cached tokens moves with its rows, its points there compared by their
     leaves as their family reads them (`fit.ops.prefill_leaf`): ATOM's runner
     sizes a kernel's metadata from the rows, so one family's leaves differ by
-    B."""
+    B. An idle rank's points (`at_rest`) judge no kind."""
     from compass.pricing.op.fit.ops import prefill_leaf, shape_counts
 
     by = defaultdict(list)
     for r in records:
-        if "refused" in r:
+        if "refused" in r or at_rest(r):
             continue
         if r["shape"].startswith("decode"):
             by[r["op"], r["shape"], r["leaf"]].append(r)

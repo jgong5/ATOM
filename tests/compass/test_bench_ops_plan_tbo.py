@@ -19,6 +19,7 @@ from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_bench_ops import KEY, _graph, _leaf, _measuring, _t
 from test_bench_ops_plan import CONFIG, _bench, _plan, bench  # noqa: F401  a fixture
 from test_bench_ops_real_rows import FUSED, _Asked
+from test_fit_ops_mori_gathered import DISPATCH
 from test_work import SPEC
 
 from compass.cost.artifacts import ArtifactRefusal, Rule
@@ -256,30 +257,46 @@ class _Noted(_Asked):
         return self.refuse("asked")
 
 
-def _us(leaf, real):
+def _us(leaf, real, context):
     """A MoE's microseconds, on a curve no two points' line reads a third of:
-    the square of its `real` rows, all where None, and one; any other leaf's one."""
+    the square of its `real` rows, all where None, and one; a dispatch's by the rows
+    a rank receives; an attention's its longest row's `context`; any other's one."""
+    if leaf["op"] == "aiter.attn":
+        return 1 + (context or 0)
+    if leaf["op"] == DISPATCH:
+        return leaf["out"][0][0]
     if leaf["op"] != FUSED:
         return 1
     return 1 + (leaf["args"]["topk_ids"]["shape"][0] if real is None else real) ** 2
 
 
-def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # noqa
+def _padded(
+    bench,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    steps,
+    query,
+    sizes,
+    pads="rung",
+    drafts=None,
+):
     """The plan's records over decode `steps` of `query` tokens a row, the rows
     each rank holds to the `pads` all pad to and cut at half of, and what
-    `OpGraphBackend` asks its price list of them: a MoE, a GEMM, an all-reduce,
+    `OpGraphBackend` asks its price list of them: a MoE, its dispatch, a GEMM that
+    holds a table of 8 rows and one of a row past its own, an all-reduce,
     an attention, an argument of which changes at each second row, and the head of
     a micro-batch of one row, which no whole step runs. A rank that holds 0 is idle: its
     line holds its dummy forward's row, which the group's tokens leave out. A step
     to None pads and cuts none, and its ranks past the first prefill the tokens
-    they hold."""
+    they hold. A drafter drafts what a row's tokens verify, or `drafts`."""
     (tmp_path / "pad" / "steps").mkdir(parents=True)
     (tmp_path / "pad" / "run.json").write_text("{}")
-    drafts, lines = query - 1, []
+    drafts, lines = query - 1 if drafts is None else drafts, []
     for step, (held, bs) in enumerate(steps.items()):
         dp = len(held)
         line = {"step": step, "is_dummy_run": False, "rung": None, pads: bs}
-        real, full = query * sum(held), bs and bs * query * dp
+        each, full = query if bs else 1, bs and bs * query * dp
+        real = query * held[0] + each * sum(held[1:])
         line |= {"moe_rows": full or real, "moe_tokens": real, "produces_output": True}
         line |= {"tbo_tokens": [[bs // 2 * query] * dp] * 2} if bs else {}
         for r, n in enumerate(held):
@@ -300,20 +317,33 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
             ("topk_ids", _t([rows, 2], "activation", dtype="torch.int32")),
             ("w1", _t([8, 8, 8], "weight")),
         )
-        gemm = _leaf("aiter.gemm", ("x", _t([shape.tokens, 8], "activation")))
+        x, table = _t([shape.tokens, 8], "activation"), _t([8, 4], "metadata")
+        ends = _t([shape.tokens + 1], "activation")
+        gemm = _leaf("aiter.gemm", ("x", x), ("table", table), ("ends", ends))
+        sent = _t([shape.tokens * each, 8], "activation")
+        send = [(k, sent) for k in ("input", "weights", "indices")]
+        send = *send, ("scales", None), ("num_ep_ranks", dp)
         reduce = _leaf(REDUCE, ("tensor", _t([3 * shape.tokens, 8], "activation")))
         head = [_leaf("aiter.gemm", ("head", _t([1, 8], "activation")))]
         head = head if shape.micro_batch and shape.tokens == 1 else []
+        head += [ir.Op(DISPATCH, "opaque_leaf", send, ((rows, 8),))] if dp > 1 else []
         return _graph(attn, gemm, reduce, moe, *head, layers=2)
 
     def measured(fn, config, todo, llc):
         got = _switching(fn, config, todo, llc)
         for r in got:
             r |= {"routing": {"seed": 0}} if r["op"] == FUSED else {}
-            real = ops._shape(r["shape"]).real
+            real, context = ops._shape(r["shape"]).real, ops._split(r["context"])[0]
             leaf = json.loads(r["leaf"])
-            r["cold_ns"] = 1e3 * _us(leaf, real)
-            r |= {"exchange": exchange(leaf)} if r["op"] == REDUCE else {}
+            r["cold_ns"] = 1e3 * _us(leaf, real, context)
+            if moved := exchange(leaf):
+                r |= {"exchange": moved, "kernels": ["moves"]}
+            if r["shape"].startswith("decode"):  # a row's first, as `point_rows`'
+                r["rows"] = [[query, query + context - 1, True]]
+                if (
+                    context == 1 and r["op"] == "aiter.attn"
+                ):  # an idle rank's own kernels
+                    r["kernels"] = ["rests"]
         return got
 
     spec = SimpleNamespace(num_speculative_tokens=drafts, use_dspark=lambda: False)
@@ -332,12 +362,22 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
 
     noted = _Noted()
     backend = OpGraphBackend(
-        SPEC, region, kv="bf16", dp=dp, drafts=drafts, price_list=noted
+        SPEC, region, kv="bf16", dp=dp, ep=dp, drafts=drafts, price_list=noted
     )
     # a run without `enable_tbo_decode` cuts no decode
     cut = {} if CONFIG.enable_tbo_decode else {"tbo_tokens": None}
     op_coverage(backend, [("", own | cut) for own in lines])
     return records, noted.bounds
+
+
+def _priced(records, asked):
+    """Each asked leaf is priced at what its stand-in takes."""
+    held_out(params := fit(records))
+    listed = PriceList(params)
+    for leaf, bound, work in asked:
+        got = listed.price((leaf, bound, work))
+        us = _us(leaf, bound[6], bound[4])
+        assert getattr(got, "seconds", got) == pytest.approx(us * 1e-6)
 
 
 @pytest.mark.parametrize(
@@ -359,9 +399,12 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
         ({(7, 7): 8}, 2, [1, 2, 4, 8]),
         # a micro-batch of one row at three G, its head one leaf at one context
         ({(3, 0): 4, (5, 0): 8, (9, 0): 16}, 1, [1, 2, 4, 8, 16]),
+        # a drafter's leaves at 3 rows, beside a micro-batch of as many
+        ({(3, 37): None, (7, 7): 8}, 2, [1, 2, 4, 8]),
     ],
     ids=["3", "3-beside-1", "2-alone", "5", "6", "2-and-3-verify"]
-    + ["3-beside-idle", "3-beside-idle-verify", "7", "7-verify", "one-row-at-3-G"],
+    + ["3-beside-idle", "3-beside-idle-verify", "7", "7-verify", "one-row-at-3-G"]
+    + ["3-beside-a-prefill-then-7-verify"],
 )
 def test_a_split_decode_is_measured_at_each_leaf_and_real_rows_a_run_asks(
     bench, tmp_path, monkeypatch, steps, query, sizes  # noqa: F811
@@ -371,32 +414,36 @@ def test_a_split_decode_is_measured_at_each_leaf_and_real_rows_a_run_asks(
 
     records, asked = _padded(bench, tmp_path, monkeypatch, steps, query, sizes)
 
-    assert all(r.get("micro_batch") for r in records if " G=" in r["shape"])
-    held_out(params := fit(records))
-    listed = PriceList(params)
-    assert {leaf["op"] for leaf, *_ in asked} == {
+    gathered = [
+        r for r in records if r["shape"].startswith("decode") if " G=" in r["shape"]
+    ]
+    assert all(r.get("micro_batch") for r in gathered) or None in steps.values()
+    # each rank sends half a rung's rows, as at the rungs
+    assert DISPATCH not in {r["op"] for r in gathered if r.get("micro_batch")}
+    assert {leaf["op"] for leaf, *_ in asked} - {DISPATCH} == {
         "aiter.attn",
         "aiter.gemm",
         REDUCE,
         FUSED,
     }
-    for leaf, bound, work in asked:
-        got = listed.price((leaf, bound, work))
-        us = _us(leaf, bound[6])
-        assert getattr(got, "seconds", got) == pytest.approx(us * 1e-6)
+    _priced(records, asked)
 
 
 @pytest.mark.parametrize(
     "pads, step, real",
     [
+        ("rung", {(1, 0): 1}, {"decode B=1 R=1"}),
         ("rung", {(3, 3): 4}, {"decode B=4 R=1", "decode B=4 R=6"}),
         ("target_bs", {(3, 3): 4}, {"decode B=4 R=1", "decode B=4 R=6"}),
         ("target_bs", {(3,): 4}, {"decode B=4 R=1", "decode B=4 R=3"}),
         ("rung", {(3, 0): 4}, {"decode B=4 R=1", "decode B=4 R=3"}),
         # beside a rank that prefills 37 tokens: G=40, every row real
         ("rung", {(3, 37): None}, set()),
+        # past the ladder's top, which pads none
+        ("target_bs", {(5, 5): 5, (5, 37): None}, set()),
     ],
-    ids=["rung", "target_bs", "target_bs-alone", "beside-idle", "beside-a-prefill"],
+    ids=["1-beside-idle", "rung", "target_bs", "target_bs-alone"]
+    + ["beside-idle", "beside-a-prefill", "past-the-ladder"],
 )
 def test_a_decode_no_split_cuts_plans_its_rung_s_real_rows_alone(
     bench, tmp_path, monkeypatch, pads, step, real  # noqa: F811
@@ -407,21 +454,66 @@ def test_a_decode_no_split_cuts_plans_its_rung_s_real_rows_alone(
 
     assert {r["shape"] for r in records if " R=" in r["shape"]} == real
     ran = {bound[6] for leaf, bound, _ in asked if leaf["op"] == FUSED}
-    assert not real or {f"decode B=4 R={n}" for n in ran} <= real
-    # an idle rank's own row, of one token of context, is no step's
-    assert 1 not in {r["context"] for r in records}
+    rung, n = next(iter(step.values())), next(iter(step))[0]
+    assert not real or {f"decode B={rung} R={n}" for n in ran} <= real
+    _priced(records, asked)
+    # an idle rank's row, of one token of context, is measured where that rank asks
+    # it, and moves no point or line of a busy rank
+    contexts, rests, busy = set(), set(), []
+    for r in records:
+        shape, context = ops._shape(r["shape"]), ops._split(r["context"])[0]
+        contexts |= {context} if shape.phase == "decode" and context != 1 else set()
+        rests |= {shape.seqs} if context == 1 else set()
+        busy += [r] if context != 1 else []
+    assert rests == {bound[2] for _, bound, _ in asked if bound[4] == 1}
+    assert contexts <= {900, 900 * n // (rung or n)}
+    assert fit(busy)["families"].items() <= fit(records)["families"].items()
 
 
+@pytest.mark.parametrize(
+    "steps, drafts, shape, unread",
+    [
+        ({(7, 7): 8}, 0, "decode B=3", {"aiter.attn"}),
+        # decodes of one token a row under a drafter, then a micro-batch as wide:
+        # its experts run on every rank's rows, a count no rung's B follows
+        ({(3, 37): None, (7, 7): 8}, 1, "decode B=3 V=0", {"aiter.attn", FUSED}),
+    ],
+    ids=["7", "3-beside-a-prefill-then-7-drafted"],
+)
 def test_rows_between_two_rungs_are_measured_at_the_leaves_no_rung_states_alone(
-    bench, tmp_path, monkeypatch  # noqa: F811
+    bench, tmp_path, monkeypatch, steps, drafts, shape, unread  # noqa: F811
 ):
-    """`fit ops` reads the GEMM of 3 rows between its rungs' 2 and 4, an
+    """`fit ops` reads the GEMM of 3 rows, its 4 ends too, between its rungs' 2 and 4, an
     all-reduce over its bytes, and the attention at no other rows: its argument
     is the one at 2 rows, not the one at 4."""
     monkeypatch.setattr(CONFIG, "enable_tbo", True)
     monkeypatch.setattr(CONFIG, "enable_tbo_decode", True)
 
-    steps, sizes = {(7, 7): 8}, [1, 2, 4, 8]
-    records, _ = _padded(bench, tmp_path, monkeypatch, steps, 1, sizes)
+    sizes = [1, 2, 4, 8]
+    records, asked = _padded(
+        bench, tmp_path, monkeypatch, steps, 1, sizes, drafts=drafts
+    )
 
-    assert {r["op"] for r in records if r["shape"] == "decode B=3"} == {"aiter.attn"}
+    assert {r["op"] for r in records if r["shape"] == shape} == unread
+    at_g = {r["op"] for r in records if r["shape"].startswith("decode B=3 G=")}
+    assert at_g == {FUSED, DISPATCH} - (
+        {DISPATCH} if None not in steps.values() else set()
+    )
+    _priced(records, asked)
+
+
+def test_coverage_reads_a_leaf_with_a_fixed_size_of_g_at_its_own_rows(
+    bench, tmp_path, monkeypatch  # noqa: F811
+):
+    """A micro-batch of one row at a G of 8, as many as the GEMM's table has."""
+    monkeypatch.setattr(CONFIG, "enable_tbo", True)
+    monkeypatch.setattr(CONFIG, "enable_tbo_decode", True)
+    steps, sizes = {(5, 0): 8}, [1, 2, 4, 8]
+    records, _ = _padded(bench, tmp_path, monkeypatch, steps, 1, sizes)
+    store, root, _, _ = bench
+
+    report = ops.coverage(
+        store, root, CONFIG, [str(tmp_path / "pad")], records, "gfx942"
+    )
+
+    assert report["share"] == 1

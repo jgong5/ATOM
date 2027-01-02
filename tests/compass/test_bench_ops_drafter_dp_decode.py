@@ -117,17 +117,22 @@ def test_a_dp_drafter_s_later_pass_on_a_decode_is_measured_where_a_run_asks_it(
     }
 
 
-def test_a_drafter_s_later_pass_at_its_rows_beside_a_prefilling_peer_is_a_rung_s(
-    bench, tmp_path, monkeypatch  # noqa: F811
+@pytest.mark.parametrize("rows, peer", [(1, 5), (3, 17)])
+def test_a_drafter_s_later_pass_at_its_rows_beside_a_prefilling_peer_is_a_width_s(
+    bench, tmp_path, monkeypatch, rows, peer  # noqa: F811
 ):
     # One row decoded eagerly beside a peer prefilling 17 tokens over 5 rows,
     # under a drafter with no draft graph: its later pass runs at its row and
     # gathers the widest rank's rows and one, 6, the first pass's gather at
     # its default, so a run asks a leaf leading with the row at rung 1, whose
-    # points of the target's leaves the plan keeps.
-    step = {"rows": [ROW], "moe_rows": 20, "draft_moe_rows": 20, "draft_rows": 6}
+    # points of the target's leaves the plan keeps. Three rows, a count no rung
+    # has, beside one over 17: 18, its default too, at points of 3 rows.
+    moe = 3 * rows + 17
+    step = {"rows": [ROW] * rows, "moe_rows": moe, "draft_moe_rows": moe}
+    step["draft_rows"] = peer + 1
 
     records, report = _plan(bench, tmp_path, monkeypatch, step)
 
-    assert {(r["shape"], r["op"]) for r in records} == RUNGS
+    at_rows = {(f"decode B={rows}", op) for op in DRAFTER}
+    assert {(r["shape"], r["op"]) for r in records} == RUNGS | at_rows
     assert report["by part"]["draft"] == {"steps": 1, "covered": 1}

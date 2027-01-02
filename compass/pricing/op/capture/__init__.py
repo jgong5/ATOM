@@ -232,8 +232,9 @@ def population_steps(
     (`Shape.verifies`). A dummy forward of a rank of a DP group, its
     line holding a prefill row, is one row of one token that samples, at no
     padded width, as the op-level backend prices that rank
-    (`step_linear.dummy_view`); one at a decode step its group splits is its two
-    micro-batches, as a peer's are; any other dummy forward is no step."""
+    (`step_linear.dummy_view`); one at a decode step is a step as a peer's is,
+    its one row padded as its group's are, or the two micro-batches of a split
+    one; one whose line states no row is no step."""
     from compass.cost.features import provider
     from compass.cost.records import (
         group_draft_widths,
@@ -273,8 +274,6 @@ def population_steps(
                 if not held[0][2]:
                     line = line | {"rows": [[1, 1, False]], "produces_output": True}
                     line |= {"draft_bs": None, "target_bs": None}
-                elif not (tbo_decode and line.get("tbo_tokens")):
-                    continue
             line["group_dummies"] = dummies[line["step"]]
             if dp > 1:
                 line["group_max_tokens"] = peaks[line["step"]]

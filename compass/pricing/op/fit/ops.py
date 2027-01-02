@@ -46,6 +46,10 @@ runs on its own rows, as attention does, and its point is keyed as at the
 shape less its G, in one family with the leaf's points at every G and at
 none.
 
+An idle rank's points (`exchange.at_rest`), of a kind that depends on context,
+are families of their own, ``decode idle``: a busy rank's line starts at its own
+least context, as without them.
+
 A family's dimensions are the shape's counts its masked integers follow, a
 decode's B always, at its T where it states one (a drafter's own leaves at the
 rows they ran, the step padded to B), ``G`` among them,
@@ -377,6 +381,15 @@ def holds_g(leaf: dict, gathered: int | None) -> bool:
     return any(type(n) is int and n - gathered in (0, 1) for n in leads)
 
 
+def at_g(family_at, gathered: int | None):
+    """The family of a leaf at `gathered` rows, G, `family_at` that G, or at
+    none (None) where there is none: a leaf the graph stating no G holds
+    unchanged does not run on G, also where a fixed size of it, or its B + 1,
+    equals this one (`holds_g`). One that does run on it finds there at most
+    the leaf of another B, whose default G is this one, and no price at its own."""
+    return family_at(gathered) or family_at(None)
+
+
 def shape_counts(shape: str) -> dict:
     """The counts `shape` states, ``T`` and ``B`` for a prefill, ``B`` for a
     decode, and ``G`` when it states the rows its MoE gathers."""
@@ -448,6 +461,7 @@ def fit(points) -> dict:
         _dependent,
         _launched,
         _split,
+        at_rest,
         exchange,
         exchange_at,
         routed_rows,
@@ -564,6 +578,8 @@ def fit(points) -> dict:
                     dims += ["completes", "past"]
                     at_p["completes"], at_p["past"] = completion(p["rows"], ratio)
             dims += ["context"] if moves else []
+            if moves and at_rest(p):
+                name = name.replace('["decode', '["decode idle', 1)
             if len({tuple(n.get(d) for d in dims) for n in ns}) > 1:
                 left_out.append(
                     {"shape": p["shape"], "op": p["op"], "why": _either(ns)}
@@ -806,7 +822,9 @@ class PriceList(CostSource):
     family of their split's rest (`exchange.rest`), declined, naming them,
     where they state none, and where the bound states its rows unknown. Any other leaf at a step
     stating G is read in a family keyed by G only where it holds G
-    (`holds_g`), else in its family at its own rows; a list fitted without
+    (`holds_g`) and some point was measured so (`at_g`), else in its family at
+    its own rows, and at an idle rank's context in that family's ``decode
+    idle`` (`fit`); a list fitted without
     ``g_held_only`` (`fit`) declines one that holds G, one fitted without
     ``gatherv_path`` an ``all_gatherv``, and one fitted without
     ``split_rest`` a DP exchange its split's rest keys. A leaf asked at the list of
@@ -834,6 +852,15 @@ class PriceList(CostSource):
         self._gaps = functools.cache(self._gaps)
         self._index = functools.cache(self._index)
         self._brackets = functools.cache(self._brackets)
+        # An idle rank's family and its largest context, by the busy ranks' family
+        self._idle = {
+            name.replace('["decode idle', '["decode', 1): (
+                name,
+                max(c[-1] for c, *_ in f["points"]),
+            )
+            for name, f in params["families"].items()
+            if name.startswith('["decode idle')
+        }
         # By leaf object and rows, each entry holding its leaf so its id names it alone
         self._signed: dict[int, tuple] = {}
 
@@ -898,8 +925,9 @@ class PriceList(CostSource):
         else:
             # `_read`'s T, and G, which keys its family where the leaf holds it
             shape = f"{phase} T={bound[1]}" if phase == "prefill" else phase
-            shape += "" if bound[3] is None else f" G={bound[3]}"
-            name, at = self._family(shape, sig), {}
+            name, at = at_g(lambda g: self._family(shape, sig, g), bound[3]), {}
+            idle, rests = self._idle.get(name, (name, 0))
+            name = idle if rests and bound[4] <= rests else name
         if name is None:
             why = "no point of its signature was measured"
             if "rest" in split:
@@ -947,10 +975,12 @@ class PriceList(CostSource):
             got = self._signed[key] = (leaf, ex, None if ex else signature(leaf))
         return got[1:]
 
-    def _family(self, shape: str, sig: str) -> str | None:
-        """The family of a leaf of signature `sig` at `shape`, or None; a list
+    def _family(self, shape: str, sig: str, gathered) -> str | None:
+        """The family of a leaf of signature `sig` at `shape` and `gathered`
+        rows, None where it states none, or None; a list
         fitted before ``multiples`` reads no multiple of T, #5384's too, whose
         ``times`` held positions alone."""
+        shape += "" if gathered is None else f" G={gathered}"
         bare = skeleton(shape, sig)
         at = self.params.get("tokens", {}).get(bare, ())
         times = self.params.get("multiples", {}).get(bare, ())
