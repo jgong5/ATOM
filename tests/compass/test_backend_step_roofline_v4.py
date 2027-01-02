@@ -354,8 +354,12 @@ def test_the_fp4_indexer_scores_at_fp4_by_hand(spec):
 def test_a_split_step_lays_each_layers_micro_batches_on_two_streams(
     spec, kind, logits, at
 ):
-    # Layers 0, 2 and 4 have no experts.
-    layers = [Module(f"layers.{i}.proj", "gemm", (32, 32), layer=i) for i in range(5)]
+    # Layers 0, 2 and 4 have no experts. Each data-parallel rank is two TP ranks, whose
+    # all-reduces stay on the compute stream.
+    proj = Module("", "gemm", (32, 32), ranks=2)
+    layers = [
+        dataclasses.replace(proj, name=f"layers.{i}.proj", layer=i) for i in range(5)
+    ]
     for i in 1, 3:
         layers += [
             Module(f"layers.{i}.attn", "attention", (4, 1, 8), layer=i),
@@ -373,7 +377,8 @@ def test_a_split_step_lays_each_layers_micro_batches_on_two_streams(
         hit = activated_experts(8, 2, rows)
         experts = Work({"bf16": 2 * 2 * rows * (32 + 16) * 32}, hit * 816 + rows * 144)
         compute = _module(attention(q, kv, 4, 8, 1), spec)
-        dense.append(_module(gemm(sum(q), 32, 32), spec))
+        reduce = allreduce(2, sum(q) * 32 * 2)
+        dense.append(_module(gemm(sum(q), 32, 32) + reduce, spec))
         # A layer with experts has the one before it in its turn.
         compute += 2 * dense[-1]
         gather = bounds(allgather(2, rows * 40 * 2), spec)["comm"]
