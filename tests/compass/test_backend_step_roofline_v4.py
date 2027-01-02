@@ -354,8 +354,12 @@ def test_the_fp4_indexer_scores_at_fp4_by_hand(spec):
 def test_a_split_step_lays_each_layers_micro_batches_on_two_streams(
     spec, kind, logits, at
 ):
-    # Layers 0, 2 and 4 have no experts.
-    layers = [Module(f"layers.{i}.proj", "gemm", (32, 32), layer=i) for i in range(5)]
+    # Layers 0, 2 and 4 have no experts. Each data-parallel rank is two TP ranks, whose
+    # all-reduces stay on the compute stream.
+    proj = Module("", "gemm", (32, 32), ranks=2)
+    layers = [
+        dataclasses.replace(proj, name=f"layers.{i}.proj", layer=i) for i in range(5)
+    ]
     for i in 1, 3:
         layers += [
             Module(f"layers.{i}.attn", "attention", (4, 1, 8), layer=i),
@@ -373,7 +377,8 @@ def test_a_split_step_lays_each_layers_micro_batches_on_two_streams(
         hit = activated_experts(8, 2, rows)
         experts = Work({"bf16": 2 * 2 * rows * (32 + 16) * 32}, hit * 816 + rows * 144)
         compute = _module(attention(q, kv, 4, 8, 1), spec)
-        dense.append(_module(gemm(sum(q), 32, 32), spec))
+        reduce = allreduce(2, sum(q) * 32 * 2)
+        dense.append(_module(gemm(sum(q), 32, 32) + reduce, spec))
         # A layer with experts has the one before it in its turn.
         compute += 2 * dense[-1]
         gather = bounds(allgather(2, rows * 40 * 2), spec)["comm"]
@@ -392,6 +397,91 @@ def test_a_split_step_lays_each_layers_micro_batches_on_two_streams(
     assert _price([*layers, head, outer], step, spec) == {
         "roofline.tbo": pytest.approx(overlap(run), rel=1e-12),
         **once,
+    }
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [machine(1e18), machine(1e6), machine(1e18, 2e-5)],
+    ids=["memory-bound", "compute-bound", "exchange-bound"],
+)
+@pytest.mark.parametrize("decodes", [False, True], ids=["prefill", "decode"])
+def test_a_split_step_on_one_data_parallel_rank_reduces_on_the_comm_stream(
+    spec, decodes
+):
+    # As the walk reads them: a layer's norms past its blocks, an attention's output
+    # projection, which all-reduces, before its input's, whose gather is its own.
+    norm = Module("", "norm", (32,))
+    fused = dataclasses.replace(norm, ranks=2, fused=True)
+    down = Module("", "gemm", (32, 64), ranks=2)
+    gate = Module("", "gemm", (8, 32))
+    held = {
+        "attn.out": down,
+        "attn.in": Module("", "gemm", (16, 32), ranks=2, gathers=True),
+        "mlp.experts": Module("", "moe", (*EP_OFF[:6], 1, 0, 816), "fp4", ranks=2),
+        "mlp.gate": gate,
+        "norm_0": norm,
+        "norm_1": fused,
+    }
+    # Layer 0 has no experts; layer 1's output projection leaves its sum to the norm.
+    layers = [
+        {**held, "mlp.experts": down, "norm_1": norm},
+        {**held, "attn.out": dataclasses.replace(down, ranks=1)},
+    ]
+    modules = [
+        dataclasses.replace(m, name=f"layers.{i}.{name}", layer=i)
+        for i, layer in enumerate(layers)
+        for name, m in layer.items()
+    ]
+    rows = [(1, 9, True)] * 7 if decodes else [(4, 4, False), (3, 10, False)]
+
+    def seconds(n):
+        """Of `n` rows: the norm, the product that reduces, the one that gathers, the
+        gate, the experts, and the all-reduce."""
+        experts = Work(
+            {"bf16": 2 * 2 * n * (32 + 16) * 32},
+            activated_experts(8, 2, n) * 816 + n * 144,
+        )
+        works = elementwise(32 * n), gemm(n, 32, 64), gemm(n, 16, 32)
+        works = *works[:2], works[2] + allgather(2, n * 32 * 2), gemm(n, 8, 32), experts
+        reduce = bounds(allreduce(2, n * 32 * 2), spec)["comm"]
+        return *(_module(w, spec) for w in works), reduce
+
+    halves = []
+    for n in 3, 4:
+        norm_s, down_s, in_s, gate_s, experts_s, reduce = seconds(n)
+        attends = norm_s + in_s + down_s
+        routes = norm_s + gate_s + experts_s
+        halves.append(
+            [attends, reduce, norm_s + gate_s + down_s, reduce]
+            + [attends, reduce, routes, reduce]
+        )
+    step = view(*rows, tbo=((3,), (4,)))
+    assert _price(modules, step, spec) == {
+        "roofline.tbo": pytest.approx(overlap([list(zip(*halves))]), rel=1e-12)
+    }
+    # Whole, the step runs the fused launch, no slower than its slower half.
+    norm_s, *_, reduce = seconds(7)
+    whole = _price(modules, view(*rows), spec)["roofline.norm"]
+    assert whole == pytest.approx(3 * norm_s + max(norm_s, reduce))
+
+
+def test_a_v4_layers_second_residual_mix_runs_after_its_attentions_all_reduce():
+    # As the walk reads them: both mixes by the layer's name, ahead of its two blocks.
+    mix = Module("layers.0", "mhc", (4, 16), layer=0)
+    attn = Module("layers.0.attn.wo_b", "gemm", (32, 64), ranks=2, layer=0)
+    ffn = dataclasses.replace(attn, name="layers.0.ffn.w2")
+    spec = machine(1e18, 2e-5)
+    # The all-reduces outlast any compute, so they hide all but what the first half runs
+    # before its first one: one mix and one product of 3 tokens.
+    moved = 2 * 3 * 5 * 16 * 2 + 24 * 4 * 16 * 4
+    first = _module(Work({"bf16": 2 * 3 * 24 * 4 * 16}, moved), spec)
+    first += _module(gemm(3, 32, 64), spec)
+    reduces = [bounds(allreduce(2, n * 32 * 2), spec)["comm"] for n in (3, 4)]
+
+    step = view((4, 4, False), (3, 10, False), tbo=((3,), (4,)))
+    assert _price([mix, mix, attn, ffn], step, spec) == {
+        "roofline.tbo": pytest.approx(first + 2 * sum(reduces), rel=1e-12)
     }
 
 

@@ -237,10 +237,15 @@ def _in_place(*slots):
     return lambda op, view, tp, kv: _boundary(op, slots)
 
 
-def _all_reduce(slot):
+#: What an RMSNorm with the residual add and fp8 quantization after it in its kernel
+#: writes: the quantized rows, the new residual, the scales and, where kept, the normed rows.
+QUANTIZED = "torch.float8_e4m3fn", "torch.bfloat16", "torch.float32", "torch.bfloat16"
+
+
+def _all_reduce(slot, outs=None):
     """An all-reduce of the `slot` tensor over the TP group: its bytes, and
     each tensor read and written once."""
-    return lambda op, view, tp, kv: _boundary(op) + allreduce(
+    return lambda op, view, tp, kv: _boundary(op, outs=outs) + allreduce(
         tp, _bytes(op["args"][slot])
     )
 
@@ -1173,6 +1178,13 @@ EXTRACTORS = {
     "aiter.fused_allreduce_rmsnorm_.default": _all_reduce("inp"),
     # ATOM's TP all-reduce under two-batch overlap
     "aiter.tbo_all_reduce.default": _all_reduce("x"),
+    "aiter.tbo_fused_allreduce_rmsnorm.default": _all_reduce("x"),
+    "aiter.tbo_fused_allreduce_rmsnorm_quant.default": _all_reduce("x", QUANTIZED),
+    # the norms of those two as a micro-batch runs them, after its all-reduce
+    "atom.model_ops.layernorm:add_rms_norm": _in_place(),
+    "atom.model_ops.layernorm:add_rms_norm_fp8_quant": lambda op, view, tp, kv: (
+        _boundary(op, outs=QUANTIZED)
+    ),
     "_c10d_functional.all_gather_into_tensor.default": _all_gather,
     "_c10d_functional.broadcast.default": _broadcast,
     "_c10d_functional.wait_tensor.default": lambda op, view, tp, kv: None,
