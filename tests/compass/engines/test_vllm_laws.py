@@ -12,7 +12,7 @@ import logging
 import os
 import re
 import sys
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, patch
@@ -776,23 +776,22 @@ def test_a_pairs_recording_ends_on_uncached_prompts(monkeypatch, tmp_path, seed)
         return sent.copy()
 
     # One thread, so that the prompts of a call come in its order.
-    monkeypatch.setattr(module, "ThreadPoolExecutor", lambda _: ThreadPoolExecutor(1))
+    monkeypatch.setattr(
+        module, "ThreadPoolExecutor", lambda _, pool=module.ThreadPoolExecutor: pool(1)
+    )
     monkeypatch.setattr(module.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr("sglang_laws.worded", lambda model: lambda prompt: [prompt])
     for name, few in (("CONCURRENCY", ()), ("COUNTS", (2, 3)), ("BESIDE", ())):
         monkeypatch.setattr(module, name, few)
 
-    before = drive("pd", 0)
-    assert before == drive("tp2", 0)
-    rows = drive("pd", long)
-    assert rows[: len(before)] == before
-    new = rows[len(before) :]
+    others, before, rows = drive("tp2", 0), drive("pd", 0), drive("pd", long)
+    assert others == before == rows[: len(before)]
+    new, cached = rows[len(before) :], {tuple(row[:9]) for _, row in before}
     calls = [json.loads(c) for c in re.findall(r"new prompts (.*)", log.read_text())]
     assert [(1, n) for call in calls for n in call] == [(t, len(r)) for t, r in new]
     assert len(calls) == long and {*map(len, calls)} == {*range(1, 13)}
     assert all(2000 <= sum(c) <= 16000 and min(c) >= 100 for c in calls)
     assert sum(max(c) > 2 * min(c) for c in calls) > long / 2
-    cached = {tuple(row[:9]) for _, row in before}
     assert len({tuple(row[:9]) for _, row in new} - cached) == len(new)
 
 
