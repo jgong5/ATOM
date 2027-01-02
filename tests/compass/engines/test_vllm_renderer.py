@@ -341,6 +341,20 @@ def test_a_decode_and_a_tokenized_chat_template_are_charged():
     assert done == pytest.approx([0.003, 0.006, 0.0])
 
 
+def test_an_encode_is_charged_by_its_characters_too():
+    async def template(renderer):
+        conversation = [{"content": "500"}]
+        return await renderer._apply_chat_template_async(
+            None, renderer.tokenizer, conversation
+        )
+
+    term = {**TERM, "encode": {**ENCODE, "chars_per_s": 1e3}}
+    with pytest.MonkeyPatch.context() as mp:
+        done, _ = _fixture(mp, [_prompt("1000"), template], term=term)
+    # 1e-3 + 1000/1e5 and the 4 characters of "1000"; 1e-3 + 500/1e5 and the rendered 500.
+    assert done == pytest.approx([0.015, 0.506])
+
+
 def _update(detokenizer, new_token_ids, stop_terminated=False):
     async def request(renderer):
         detokenizer.update(new_token_ids, stop_terminated)
@@ -434,6 +448,13 @@ def test_without_a_tokenizer_term_the_jobs_run_uncharged():
         ({"key": "k", "tokenizer": {**TERM, "segment": ENCODE}}, "states segment"),
         *(
             (
+                {"key": "k", "tokenizer": {**TERM, kind: {**ENCODE, "chars_per_s": n}}},
+                rf"tokenizer.{kind} is",
+            )
+            for kind, n in (("encode", 0), ("decode", 1e6), ("block_hash", 1e6))
+        ),
+        *(
+            (
                 {"key": "k", "tokenizer": {**TERM, "decode_stream": rate}},
                 "tokenizer.decode_stream is",
             )
@@ -453,6 +474,12 @@ def test_without_a_tokenizer_term_the_jobs_run_uncharged():
 def test_a_host_entry_the_renderer_does_not_charge_is_refused(host, match):
     with pytest.raises((TypeError, ValueError), match=match):
         _term({"engine": "vllm", "host": host})
+
+
+def test_an_engine_that_charges_no_characters_refuses_their_rate():
+    term = {"backend": "fast", "encode": {**ENCODE, "chars_per_s": 1e6}}
+    with pytest.raises(ValueError, match="on vLLM's encode alone"):
+        stated_term({"host": {"key": "k", "tokenizer": term}}, ("encode",), "SGLang")
 
 
 def test_a_term_fitted_on_the_slow_backend_is_refused_as_serving_starts():

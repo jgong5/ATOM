@@ -328,9 +328,10 @@ named alone reads the earlier ones' there:
   term of `OUT/laws/host.json`, which `mvp.sh` carries into the run file: an encode, a whole
   decode and the hash of a prompt's blocks, of the size the law's key states, by their tokens,
   and a streamed answer's detokenization per token. Each call is alone, an encode or a whole
-  decode on vLLM's own pool of tokenizer copies, on the text aiperf makes cc-traces' prompts
-  of, for another text's tokens take another time each. It prints the term's error at each
-  length from 500 to 216,000 tokens. It then states
+  decode on vLLM's own pool of tokenizer copies. The text is the one aiperf makes cc-traces'
+  prompts of, and for an encode also random words, as `pd` sends: a token of theirs has twice the
+  characters, and both texts together tell the characters' time from the tokens'. It prints the
+  term's error at each length from 500 to 216,000 tokens, and for an encode on each text. It then states
   [`http_intake`](../../../compass/engines/vllm/README.md#request-intake). Run it
   again after `fit`, which writes `OUT/laws` anew;
 - `compare` runs `mvp_compare.sh vllm` at the layout under them into `OUT/compare`, and samples the

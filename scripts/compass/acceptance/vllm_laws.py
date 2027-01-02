@@ -12,13 +12,15 @@ card GPUS OUT: writes OUT, until SIGTERM, the state of the rocm-smi GPUs, and be
     host.jsonl, the host's, for the engine core of the container it runs in
 tokenizer MODEL LAWS HOST: states in the host law of LAWS, fitted on HOST, what MODEL's
     tokenizer and vLLM's hash of a prompt's blocks take here, timed alone on the text
-    aiperf makes cc-traces' prompts of, and what its API server takes to take a request in
+    aiperf makes cc-traces' prompts of and, for an encode, on a pair's words, and what its
+    API server takes to take a request in
 split SIM REAL: where the seconds between a simulated run and a real one are,
     and both sides' steps of each load behind it by kind, and requests of no bar
 """
 
 import bisect
 import json
+import math
 import multiprocessing
 import os
 import random
@@ -363,8 +365,8 @@ def host_law(laws: str, at: str) -> tuple[Path, dict]:
 
 def state_term(path: Path, entry: dict, tok, calls: dict, others: dict) -> None:
     """States in the host law `entry` of the file `path` the tokenizer `tok`'s term: a law
-    of each of `calls`, which hold (tokens, seconds) by the length asked for, and `others`.
-    """
+    of each of `calls`, which hold (tokens, seconds) by the length asked for, or (tokens,
+    characters, seconds), and `others`."""
     from compass.cost import json_file
     from compass.pricing.step import serve_record
     from compass.pricing.step import step_linear_fit as fitting
@@ -374,13 +376,17 @@ def state_term(path: Path, entry: dict, tok, calls: dict, others: dict) -> None:
     term |= {"fingerprint": fingerprint(tok)}
     for call, lengths in calls.items():
         rows = [row for some in lengths.values() for row in some]
-        x, y = [(1, n) for n, _ in rows], [s for _, s in rows]
-        (fixed, each), _ = fitting._host_law(x, y, fitting.TOKENIZER_FEATURES[:2])
-        term[call] = {"fixed_s": fixed, "tokens_per_s": 1 / each}
+        x, y = [(1, *row[:-1]) for row in rows], [row[-1] for row in rows]
+        names = fitting.TOKENIZER_FEATURES[: len(x[0])]
+        (fixed, *each), _ = fitting._host_law(x, y, names)
+        rates = zip(names[1:], each)
+        term[call] = {"fixed_s": fixed} | {f"{n}_per_s": 1 / c for n, c in rates if c}
         for tokens, some in lengths.items():
-            off = sorted(100 * ((fixed + each * n) / s - 1) for n, s in some)
+            off = sorted(
+                100 * ((fixed + math.sumprod(each, row)) / s - 1) for *row, s in some
+            )
             print(
-                f"{call} of {tokens:>6} tokens: {1e3 * median(s for _, s in some):7.2f} "
+                f"{call} of {tokens:>6} tokens: {1e3 * median(r[-1] for r in some):7.2f} "
                 f"ms, priced {median(off):+.1f}%, {off[0]:+.1f}% to {off[-1]:+.1f}%"
             )
     term |= others
@@ -495,7 +501,7 @@ def intake_term(model: str, alone: list[int], bursts: list[int]) -> tuple:
 
 def tokenizer(model: str, laws: str, at: str) -> None:
     import vllm
-    from sglang_laws import BURSTS
+    from sglang_laws import BURSTS, worded
     from vllm.config.cache import CacheConfig
     from vllm.config.model import DEFAULT_RENDERER_NUM_WORKERS
     from vllm.tokenizers import get_tokenizer, hf
@@ -508,6 +514,7 @@ def tokenizer(model: str, laws: str, at: str) -> None:
 
     path, entry = host_law(laws, at)
     text, tok, streamed = texts(model), get_tokenizer(model), []
+    words, rng = worded(model), random.Random(SEED)
     calls = defaultdict(lambda: defaultdict(list))
     # As vLLM's renderer calls it: copies of the tokenizer, on a pool of threads.
     hf.maybe_make_thread_pool(tok, DEFAULT_RENDERER_NUM_WORKERS + 1)
@@ -531,9 +538,12 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     init_none_hash(hash_fn)
     hasher = get_request_block_hasher(entry["key"]["block_size"], hash_fn)
     for tokens in TOKENIZED * 8:
-        got, took = timed(encode, text(tokens))
-        ids = got["input_ids"]
-        calls["encode"][tokens].append((len(ids), took))
+        # A pair's prompts are words, about twice the characters a token of code.
+        said = words([rng.randrange(1000, 100000) for _ in range(tokens)])
+        for kind, prompt in (("word", said), ("code", text(tokens))):
+            got, took = timed(encode, prompt)
+            ids = got["input_ids"]
+            calls["encode"][f"{tokens} {kind}"].append((len(ids), len(prompt), took))
         calls["decode"][tokens].append((len(ids), timed(tok.decode, ids)[1]))
         added = Request("", ids, vllm.SamplingParams(), None)
         calls["block_hash"][tokens].append((len(ids), timed(hasher, added)[1]))

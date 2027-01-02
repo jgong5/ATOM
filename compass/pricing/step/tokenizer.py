@@ -33,7 +33,8 @@ def stated_term(run: dict, kinds: tuple[str, ...], engine: str) -> dict | None:
     entry per engine config, a ``host`` key other than ``key`` and
     ``tokenizer``, a term kind not of `kinds`, one of `KIND_FIELDS` with other
     fields than its own, and a kind with no ``fixed_s`` or whose price is no
-    duration: a number not finite or under 0, or a ``tokens_per_s`` of 0. A kind
+    duration: a number not finite or under 0, or a ``tokens_per_s`` or
+    ``chars_per_s`` of 0. Only vLLM's ``encode`` may state ``chars_per_s``. A kind
     a stated term lacks is charged nothing, and warned of."""
     host = run.get("host")
     if host is None:
@@ -66,13 +67,16 @@ def stated_term(run: dict, kinds: tuple[str, ...], engine: str) -> dict | None:
             and (own is None or rate.keys() == own.keys())
             and all(_number(v) for k, v in rate.items() if k != "tokens")
             and rate.get("tokens_per_s", 1) > 0
+            and rate.get("chars_per_s", 1) > 0
+            and ("chars_per_s" not in rate or (engine, kind) == ("vLLM", "encode"))
         ):
             fields = own or {"fixed_s": "the seconds per call"}
             raise ValueError(
                 f"the run file's host tokenizer.{kind} is {rate!r}: state "
                 + ("exactly " if own else "")
                 + "; ".join(f"{name}, {what}" for name, what in fields.items())
-                + ", each a finite number of at least 0 and tokens_per_s above 0"
+                + ", each a finite number of at least 0, tokens_per_s above 0"
+                + " and chars_per_s above 0, on vLLM's encode alone"
             )
     if absent := [f"tokenizer.{k}" for k in kinds if k not in term]:
         warnings.warn(

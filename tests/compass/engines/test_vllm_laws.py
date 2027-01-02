@@ -716,3 +716,25 @@ def test_a_recordings_long_prompts_have_cached_text_before_the_longest_alone(
         assert not any(cached for _, cached in sorted(new)[:-1])
         behind += max(new)[1] > 0
     assert module.LONG / 3 < behind < module.LONG * 2 / 3
+
+
+def test_an_encode_timed_on_two_texts_states_a_characters_rate(monkeypatch, tmp_path):
+    """Timed on one text, its characters in step with its tokens, it has none of its own."""
+    monkeypatch.syspath_prepend(SCRIPTS)
+    from vllm_laws import state_term
+
+    (tmp_path / "tokenizer_host.jsonl").touch()
+    tok = NS(is_fast=True, name_or_path=None)
+    took = {
+        f"{n} at {each}": [(n, each * n, 1e-3 + n / 2e6 + each * n / 4e6)] * 2
+        for n in (500, 8000, 72000)
+        for each in (3, 8)
+    }
+    path = tmp_path / "host.json"
+    state_term(
+        path, {}, tok, {"encode": took, "decode": {5: [(5, 2e-3), (9, 3e-3)] * 2}}, {}
+    )
+    term = json.loads(path.read_text())["tokenizer"]
+    rate = {"fixed_s": 1e-3, "tokens_per_s": 2e6, "chars_per_s": 4e6}
+    assert term["encode"] == pytest.approx(rate)
+    assert set(term["decode"]) == {"fixed_s", "tokens_per_s"}

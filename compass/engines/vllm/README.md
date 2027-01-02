@@ -46,8 +46,8 @@ once every engine core has subscribed to it. The API server's renderer jobs
 (chat template, tokenization, detokenization) run on its loop's executor,
 on the frontend LP's clock, at `renderer_num_workers` servers. Under the run
 file's `host` entry `tokenizer` term, each encode a job runs is charged the
-term's `encode` price over its ids and each decode its `decode` price, after
-the term's backend and `tokenizer.json` fingerprint are checked against the
+term's `encode` price over its ids and, by `chars_per_s`, its text's characters
+([Encode](#encode)), and each decode its `decode` price, after the term's backend and `tokenizer.json` fingerprint are checked against the
 renderer's tokenizer as the server starts serving. The tokens an engine core
 returns are detokenized on the event loop itself, each charged the term's
 `decode_stream` ([Output detokenization](#output-detokenization)). An engine core
@@ -204,7 +204,8 @@ a local DP size below the DP size, several API servers, a MoE model's DP (its ra
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
 offload is priced), the send floor, and a `host` entry it would not charge: a
 list of them, a key other than `key`, `tokenizer`, `http_intake` and, with `laws`, `node`, an `encode_batch` or `segment`
-term, a `decode_stream` that states anything but `fixed_s`, or a kind whose price is not
+term, a `decode_stream` that states anything but `fixed_s`, a `chars_per_s` on a kind other than
+`encode`, or a kind whose price is not
 finite and at least 0.
 
 A request for its prompt's logprobs, by `prompt_logprobs`, `prompt_logprob_token_ids`
@@ -406,6 +407,18 @@ which needs memory readings measured at that length.
 A step law has no term for the GPU work of output logprobs. A run with one refuses a
 request that asks for them with HTTP 400, and the server keeps serving. `fit` refuses a
 record with such a step.
+
+## Encode
+
+    tokenizer: {..., encode: {fixed_s: 6.0e-4, tokens_per_s: 2.5e+6, chars_per_s: 2.5e+6}}  # a placeholder, not a measurement
+
+An encode takes `fixed_s`, its ids over `tokens_per_s` and its text's characters over
+`chars_per_s`. Most of its time goes by the characters: a token of plain words has about 7.6 and
+one of code about 3.5, and takes 1.9 times as long. A term without `chars_per_s`, as one timed on
+a single text states, charges every text at that text's characters a token.
+
+A text that repeats few words is priced too long, for the tokenizer keeps the tokens of a word it
+has seen.
 
 ## Output detokenization
 
