@@ -4704,17 +4704,16 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
 
     # an idle rank's dummy forward (`at_rest`): its contexts, by each row count
     # its graphs run at; every other rank's points stay as without it
-    def resting(line):
-        return all(c <= q for q, c, _ in line["rows"])
-
-    idle = defaultdict(set)
+    idle, busy = defaultdict(set), []
     for line, reads in steps:
-        if resting(line) and reads[0][1].phase == "decode":
+        part, shape = reads[0][:2]
+        if shape.phase == "decode" and all(c <= q for q, c, _ in line["rows"]):
             for _, s, *_ in reads:
                 for rows in {s.tokens, s.seqs, s.width or s.seqs}:
                     idle[rows].update(_rows(line, s.seqs))
+        elif shape.phase == "decode" and not part:
+            busy.append((shape, line))
     steps = [(reads[0][1], line) for line, reads in steps if not reads[0][0]]
-    busy = [(s, ln) for s, ln in steps if s.phase == "decode" and not resting(ln)]
     contexts = [c for s, line in busy for c in _rows(line, s.seqs)]
     if not contexts:
         raise ValueError("the --plan records hold no decode step to read contexts of")
@@ -5041,10 +5040,10 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
         """A leaf's `_family`, at no G where points were measured there alone."""
 
         def family(g):
-            return _family(at._replace(gathered=g), None, op, sig, dependent)
+            found = _family(at._replace(gathered=g), None, op, sig, dependent)
+            return found if g is None or found[0] in axes else None
 
-        held = at_g(lambda g: family(g) if family(g)[0] in axes else None, at.gathered)
-        return held or family(at.gathered)
+        return at_g(family, at.gathered)
 
     @functools.cache
     def families(shape, output, draft, own):

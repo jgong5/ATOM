@@ -852,15 +852,6 @@ class PriceList(CostSource):
         self._gaps = functools.cache(self._gaps)
         self._index = functools.cache(self._index)
         self._brackets = functools.cache(self._brackets)
-        # An idle rank's family and its largest context, by the busy ranks' family
-        self._idle = {
-            name.replace('["decode idle', '["decode', 1): (
-                name,
-                max(c[-1] for c, *_ in f["points"]),
-            )
-            for name, f in params["families"].items()
-            if name.startswith('["decode idle')
-        }
         # By leaf object and rows, each entry holding its leaf so its id names it alone
         self._signed: dict[int, tuple] = {}
 
@@ -926,8 +917,10 @@ class PriceList(CostSource):
             # `_read`'s T, and G, which keys its family where the leaf holds it
             shape = f"{phase} T={bound[1]}" if phase == "prefill" else phase
             name, at = at_g(lambda g: self._family(shape, sig, g), bound[3]), {}
-            idle, rests = self._idle.get(name, (name, 0))
-            name = idle if rests and bound[4] <= rests else name
+            if phase == "decode" and name:  # an idle rank's, up to its most context
+                idle = name.replace('["decode', '["decode idle', 1)
+                if idle in self.params["families"]:
+                    name = idle if bound[4] <= self._table(idle)[1][-1][-1] else name
         if name is None:
             why = "no point of its signature was measured"
             if "rest" in split:
