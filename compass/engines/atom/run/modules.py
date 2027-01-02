@@ -158,7 +158,8 @@ DeepSeek-V4's modules, each priced and then gone into:
   data-parallel group's gather and reduce-scatter, MoRI's dispatch and
   combine under expert parallelism, at the formats MoRI sends, or the
   tensor-parallel all-reduce on one data-parallel rank unless its block
-  leaves that to the next norm (`reduce_results`), as MiniMax-M3's always
+  leaves that to the next norm: by its `reduce_results`, or where it has none
+  by its model file's `ENABLE_ALLREDUCE_RMSNORM_FUSION`; MiniMax-M3's always
   does. Shared experts the
   kernel runs with them (`num_fused_shared_experts`) take every row, or
   under expert parallelism on one data-parallel rank, where aiter's top-k
@@ -2951,8 +2952,11 @@ def _moe(module, name, parent):
         launches = 2 if fmt == "fp4" or get_gfx() == "gfx942" else 3
     if not (config.use_ep and dims[6] > 1):
         # A block that does not reduce its output leaves it to the next
-        # norm's fused all-reduce; MiniMax-M3's always does.
-        leaves = _is(parent, M3 + "MiniMaxM3MoE")
+        # norm's fused all-reduce; MiniMax-M3's always does. One without
+        # `reduce_results` reads its file's switch in its forward.
+        leaves = _is(parent, M3 + "MiniMaxM3MoE") or getattr(
+            inspect.getmodule(type(parent)), "ENABLE_ALLREDUCE_RMSNORM_FUSION", False
+        )
         reduces = dims[6] > 1 or getattr(parent, "reduce_results", not leaves)
         group = ranks // merge if reduces else 1
         wire = (ACT, ACT)

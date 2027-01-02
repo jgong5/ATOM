@@ -304,10 +304,10 @@ def test_each_expert_form_classifies_every_module_and_prices_its_steps(form, tmp
     """Every module of Qwen3-30B-A3B's build at the form is classified; each
     of its 48 MoE layers holds 64 of the 128 experts, with 768 intermediate
     rows an expert and 8 experts a token, over an expert group of 2; at TP 2
-    its output is all-reduced over the TP ranks, and under DP-attention it
-    exchanges with the other DP rank. The roofline prices each view with no
-    refusal, the routed experts among its terms, and a split prefill as the
-    overlap of its micro-batches (`tbo`)."""
+    the next norm all-reduces its output over the TP ranks, and under
+    DP-attention it exchanges with the other DP rank. The roofline prices each
+    view with no refusal, the routed experts among its terms, and a split
+    prefill as the overlap of its micro-batches (`tbo`)."""
     fields, dp, views = EXPERT_FORMS[form]
     fields = {**fields, "enable_expert_parallel": True}
     out = walked(json.loads(CONFIG.read_text()), fields, views, tmp_path)
@@ -318,7 +318,11 @@ def test_each_expert_form_classifies_every_module_and_prices_its_steps(form, tmp
     moe = [m for m in modules if m[1] == "moe"]
     assert len(moe) == 48
     assert {tuple(m[2][:7]) for m in moe} == {(128, 64, 8, 768, 2048, 2, dp)}
-    assert {m[4] for m in moe} == {2}
+    assert {m[4] for m in moe} == {dp}
+    # The norms that all-reduce: one after each attention, one after each MoE.
+    reducing = [m[0] for m in modules if m[1] == "norm" and m[4] == 2]
+    after_moe = [n for n in reducing if not n.endswith("post_attention_layernorm")]
+    assert len(after_moe) == (48 if dp == 1 else 0), reducing
     for name, terms in out["priced"].items():
         assert isinstance(terms, dict), f"{name}: {terms}"
         kind = "roofline.tbo" if name == "split" else "roofline.moe"
