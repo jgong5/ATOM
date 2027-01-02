@@ -435,6 +435,8 @@ def test_a_law_on_a_multiple_of_8_ranks_is_of_one_kind_of_network_card(
         ({"a": AINIC}, {"RCCL_AINIC_ROCE": "no"}, False),  # read as 0
         ({"a": AINIC}, {"RCCL_AINIC_ROCE": ""}, True),  # as unset
         ({"a": AINIC, "b": BNXT}, {"RCCL_AINIC_ROCE": "0x1"}, False),
+        ({"a": AINIC, "b": AINIC, "c": BNXT}, {"RCCL_AINIC_ROCE": "0x1"}, True),
+        ({"a": AINIC, "b": BNXT}, {"RCCL_AINIC_ROCE": "4294967297"}, True),  # not 1
         ({"a": AINIC, "bx": MLX}, {"NCCL_IB_HCA": "^c,b:1"}, True),
         ({"a": AINIC, "bx": MLX}, {"NCCL_IB_HCA": "=b"}, False),
         ({"ax": AINIC, "b": MLX}, {"NCCL_IB_HCA": "a:1"}, True),
