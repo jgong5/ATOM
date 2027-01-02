@@ -12,12 +12,12 @@ the matrix products alone, which the step law adds to a price of the batch's row
 LAWS is a new directory, given two files, each the run file's entry of its name:
 
   step_linear.json   the law `StepLinearLaw` loads, of the mixed form, fitted on
-                     the held steps' device seconds less the operators'. Its `decode`
-                     holds a vector for each request count with more held steps than
-                     columns, and `eager`, fitted on every decode, for the others.
-                     With its `vllm_key`, its `node`, the records' `settings` and
-                     `host_state`, `host_fit`, the host law's own report, and
-                     `operators_run`, the rest of FILE
+                     the held steps' device seconds less the operators', with its
+                     `vllm_key`, its `node`, the records' `settings` and `host_state`,
+                     `host_fit`, the host law's own report, and `operators_run`, the
+                     rest of FILE. `decode` holds a vector for each request count with
+                     more held steps than columns, and `eager`, fitted on every
+                     decode, for the others
   host.json          `key`, `node` and `laws[kind][segment]`, the coefficients
                      over `HOST_FEATURES` of `E`, `W_launch` and `W_post`, fitted
                      on the free steps; a step with a prefill row is `prefill`,
