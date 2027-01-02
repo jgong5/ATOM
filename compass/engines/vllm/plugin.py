@@ -330,14 +330,18 @@ def _renderer(run: dict, term: dict | None, base, hf, detokenizer):
         width = client.vllm_config.model_config.renderer_num_workers
         asyncio.get_running_loop().executor.width = width
 
-    def encoded(tokens: int) -> None:
-        loop._charge_encode(loop._price(price.get("encode"), tokens), tokens)
+    def encoded(tokens: int, text: str) -> None:
+        rate = price.get("encode")
+        seconds = loop._price(rate, tokens)
+        if rate and "chars_per_s" in rate:
+            seconds += len(text) / rate["chars_per_s"]
+        loop._charge_encode(seconds, tokens)
 
     def tokenize_prompt(tokenize):
         @functools.wraps(tokenize)
-        def charged(self, *args, **kwargs):
-            tokens = tokenize(self, *args, **kwargs)
-            encoded(len(tokens["prompt_token_ids"]))
+        def charged(self, prompt, *args, **kwargs):
+            tokens = tokenize(self, prompt, *args, **kwargs)
+            encoded(len(tokens["prompt_token_ids"]), prompt["prompt"])
             return tokens
 
         return charged
@@ -352,7 +356,7 @@ def _renderer(run: dict, term: dict | None, base, hf, detokenizer):
     def safe_apply_chat_template(*args, **kwargs):
         out = template(*args, **kwargs)
         if isinstance(out, list):  # tokenized: its ids
-            encoded(len(out))
+            encoded(len(out), template(*args, **kwargs | {"tokenize": False}))
         return out
 
     update = detokenizer.BaseIncrementalDetokenizer.update

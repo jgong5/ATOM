@@ -317,18 +317,24 @@ def test_of_two_requests_sent_at_once_the_short_one_reaches_the_engine_first(tmp
     assert short[1] < long[1]
 
 
-def test_vllms_own_api_server_gives_the_term_a_run_may_state(monkeypatch):
+# A body has five bytes or more a token ID, and two a token of this text.
+@pytest.mark.parametrize(
+    "text, least, most", [(list, 5, 9), (lambda ids: " a" * len(ids), 2, 3)]
+)
+def test_vllms_own_api_server_gives_the_term_a_run_may_state(
+    monkeypatch, text, least, most
+):
     pytest.importorskip("vllm")
     monkeypatch.syspath_prepend(SCRIPTS)
     from vllm_laws import intake_term
 
     lengths = [100, 20000, 60000] * 4
-    term, told = intake_term(os.environ["COMPASS_TEST_QWEN3_8B"], lengths, [8, 8])
+    term, told = intake_term(os.environ["COMPASS_TEST_QWEN3_8B"], lengths, [8, 8], text)
     assert term, told
     # Of another form than a run file takes, it is refused.
     serve_laws.tokenizer_alone({"host": json.loads(json.dumps({"http_intake": term}))})
     low, high = term["bytes"]
-    assert low < 1000 and 60000 * 5 < high
+    assert low < 1000 and 60000 * least < high < 60000 * most
     assert term["fixed_s"] > 0 and term["per_byte_s"] > 0
 
 
@@ -748,3 +754,25 @@ def test_a_recordings_long_prompts_have_cached_text_before_the_longest_alone(
         assert not any(cached for _, cached in sorted(new)[:-1])
         behind += max(new)[1] > 0
     assert module.LONG / 3 < behind < module.LONG * 2 / 3
+
+
+def test_an_encode_timed_on_two_texts_states_a_characters_rate(monkeypatch, tmp_path):
+    """Timed on one text, its characters in step with its tokens, it has none of its own."""
+    monkeypatch.syspath_prepend(SCRIPTS)
+    from vllm_laws import state_term
+
+    (tmp_path / "tokenizer_host.jsonl").touch()
+    tok = NS(is_fast=True, name_or_path=None)
+    took = {
+        f"{n} at {each}": [(n, each * n, 1e-3 + n / 2e6 + each * n / 4e6)] * 2
+        for n in (500, 8000, 72000)
+        for each in (3, 8)
+    }
+    path = tmp_path / "host.json"
+    state_term(
+        path, {}, tok, {"encode": took, "decode": {5: [(5, 2e-3), (9, 1e-3)] * 2}}, {}
+    )
+    term = json.loads(path.read_text())["tokenizer"]
+    rate = {"fixed_s": 1e-3, "tokens_per_s": 2e6, "chars_per_s": 4e6}
+    assert term["encode"] == pytest.approx(rate)
+    assert set(term["decode"]) == {"fixed_s"}  # no less for more tokens

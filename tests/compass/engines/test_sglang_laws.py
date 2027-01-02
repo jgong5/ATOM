@@ -640,6 +640,17 @@ def test_a_simulated_loop_sends_on_connections_of_their_own(
         split.loops("", "m", "6180", str(tmp_path / "out"), "sglang")
 
 
+def test_a_loads_bodies_are_built_before_its_first_send(split, monkeypatch, tmp_path):
+    """A body built between two sends would space a burst a simulated run sends at once."""
+    built, load = [], [[([1, 2], 1)], [([3], 1), ([4], 1)], [([5], 1)]]
+    monkeypatch.delenv("ATOM_COMPASS_RUN", raising=False)
+    monkeypatch.setattr(split, "_asked", lambda *a: [(3, True, load)])
+    monkeypatch.setattr(split, "_body", lambda model, text, n: built.append(text))
+    monkeypatch.setattr(split, "_post", lambda *sent: sys.exit(f"{len(built)} built"))
+    with pytest.raises(SystemExit, match="4 built"):
+        split.loops("", "m", "6180", str(tmp_path / "out"), "sglang")
+
+
 def test_a_dp_ranks_load_names_its_rank_in_each_request(split, monkeypatch, tmp_path):
     named = '"routed_dp_rank": 1'
     monkeypatch.setattr(split, "complete", lambda _, b: b[0].index(named.encode()))
