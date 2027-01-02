@@ -470,7 +470,8 @@ def test_a_wider_server_starts_on_laws_of_its_own_start(start, server):
 @pytest.mark.parametrize(
     "name, value, sizes",
     [
-        ("NCCL_ALGO", "Tree", False),
+        ("RCCL_DIRECT_ALLGATHER_THRESHOLD", "-1", False),
+        ("NCCL_GRAPH_REGISTER", "1", False),
         ("NCCL_PROTO", "", False),
         ("RCCL_CE_ALLREDUCE", "1", True),
     ],

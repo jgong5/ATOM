@@ -245,9 +245,11 @@ With both laws the run takes no step roofline. `step_linear` is a step law of th
 mixed form (`compass/pricing/step/step_linear.py`) and gives a step's device seconds.
 It holds `operators`: the layers, one layer's matrix products' seconds at each row count,
 and those of all the products of a step without a prompt at each request count, launched
-back to back, each timed alone on the card. One of three vectors prices a step: `decode`
-one without a prompt, `prefill` one of prompts alone, and `prefill_ones` one where a prompt
-runs beside a request of one token. The law adds the products to that vector's fitted terms:
+back to back, each timed alone on the card. One vector prices a step: one of `decode`'s where
+it has no prompt, `prefill` where it has prompts alone, and `prefill_ones` where a prompt
+runs beside a request of one token. `decode` holds `eager`, fitted on every decode, and a vector
+of the same columns for each request count that has more recorded steps than columns, under that
+count; `eager` prices the other counts. The law adds the products to that vector's fitted terms:
 
 | Column | What it counts over the step's requests |
 |---|---|
@@ -290,6 +292,16 @@ than one place in the batch, and all of one length; and prompts of unequal lengt
 step. It must also reach the simulated serve's request counts and contexts, or that serve's
 steps are extrapolated. Record two such serves, for `fit` to pick `k` by.
 
+**Each request count of decodes has its own constant and slopes**
+([#7095](https://github.com/jgong5/ATOM/issues/7095)), as each rung of ATOM's law has: one vector on them all is
+wrong at many requests, as [topic 20](../../../atom/compass/design/20_engine_neutral_refactor.md#the-step-laws-columns-on-sglang-and-vllm)
+shows. `fit`'s held-out report also prices by `eager` a count with too few steps for a vector once a span is held
+out: in the prefill-decode pair's, ten steps of 31 requests, 14.0% high at the median.
+
+Record each request count the simulated serve reaches, in more than six steps, and over its contexts: a count's
+vector knows those of its own steps alone, and prices a step outside them too, at times worse than `eager` would
+([#7123](https://github.com/jgong5/ATOM/issues/7123)). Every fourth step is held, and only held steps count.
+
 **Keep a prompt with cached text from running beside a longer prompt.** vLLM's prefill kernel
 makes the step take up to 8 times its own time, for no result
 ([#6924](https://github.com/jgong5/ATOM/issues/6924)). No term prices that: 33 such steps read
@@ -298,8 +310,8 @@ makes the step take up to 8 times its own time, for no result
 
 **No term holds vLLM's copies ahead of each Q and K norm,** a defect of vLLM
 ([#7066](https://github.com/jgong5/ATOM/issues/7066)). From two rows on a decode step runs 72 of them, 0.39 ms
-on an MI308X for Qwen3-8B. `rows` takes them and overshoots at many: on a pair's decode side, steps of 17 to
-32 rows are priced up to 18% high.
+on an MI308X for Qwen3-8B. A count's own vector holds them in its constant. `eager`'s `rows` takes them and overshoots
+at many.
 
 `fit` prints, under `vif`, how far the other columns already hold each fitted column of a
 vector: 1 where they say nothing of it, 1e15 or more where they give it exactly. It

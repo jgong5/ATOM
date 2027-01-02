@@ -172,8 +172,9 @@ def sizing(server_args, also: tuple = ()) -> dict[str, str]:
         home = pwd.getpwuid(os.getuid()).pw_dir
     except KeyError:
         home = None
+    own = {"NCCL_CUMEM_ENABLE": "0", "NCCL_GRAPH_REGISTER": "0"}
     return measure.sizing_env(
-        server_args.tp_size, home, also, NCCL_MIN_NCHANNELS="112", NCCL_CUMEM_ENABLE="0"
+        server_args.tp_size, home, also, NCCL_MIN_NCHANNELS="112", **own
     )
 
 
