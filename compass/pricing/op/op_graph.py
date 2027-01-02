@@ -404,8 +404,9 @@ def _ridden(leaf: dict, got: tuple) -> tuple:
 def _handed_off(region: dict) -> dict:
     """`region` as a micro-batch runs it: an all-reduce fused with a norm
     (`TBO_NORMS`) is two launches, the all-reduce, then the norm over its output."""
-    for join in region.keys() & {"seq", "par"}:
-        return region | {join: [_handed_off(item) for item in region[join]]}
+    for join in ("seq", "par"):
+        if join in region:
+            return region | {join: [_handed_off(item) for item in region[join]]}
     if "repeat" in region:
         return region | {"repeat": _handed_off(region["repeat"])}
     if region["op"] not in TBO_NORMS:
