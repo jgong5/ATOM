@@ -410,15 +410,17 @@ The split of serve 1 and serve 3's errors below are under older laws, with the p
 - Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn, seen in one serve
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 
-**On cards `0001:a6:00.0` and `0001:ca:00.0` TP2 and the pair meet the bar**, in one valid serve a layout; DP2's other is void.
-No DP2 result counts as met. The simulated runs state `http_intake`.
+**On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout. DP2's other is void, and
+no DP2 result counts as met. The simulated runs state `http_intake`. Their serves, and TP1's above, had a client that
+spaced a burst's sends over up to 30 ms, for it built each body just before its send. It now builds them all first.
 
 - **Order of a burst:** at TP1, TP2 and DP2 the simulated server takes a burst in as a real one does: as sent, but for a
   body of three reads or more, over 131,072 bytes, which later ones can pass
   ([#7034](https://github.com/jgong5/ATOM/issues/7034)). This swaps the first requests of the seventh and eighth unequal
   streams. At TP1 and TP2 the swap moves no figure, since one scheduler takes both in one batch. The pair's servers
   do the same, since its router opens a connection for each request its idle ones cannot take
-  ([#7060](https://github.com/jgong5/ATOM/issues/7060)). No stamped serve shows the real pair's order.
+  ([#7060](https://github.com/jgong5/ATOM/issues/7060)). In a stamped serve the real one took the twelve
+  prompts of its second step in by another order, which moves no figure: one scheduler takes them in one batch.
 - **Laws of the table below:** fitted on the same recordings, with the matrix products of a decode step timed on
   weights of its own for each layer ([#6962](https://github.com/jgong5/ATOM/issues/6962)), a decode's launch priced
   by the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)), and a constant and slopes for each
@@ -426,11 +428,11 @@ No DP2 result counts as met. The simulated runs state `http_intake`.
   laws before #7095, which moves no prompt's price.
 - **DP2's unequal streams miss the bar** on both p90s, and one order of arrival decides by how much: without the swap they
   read +70.5%, -10.3% and +2.8%.
-- **The pair's unequal streams are within the bar on TTFT p90 by the order, and by errors that cancel.** Taken in
-  smallest first and in two random orders they read +26.6%, and in the order the real prefill server took them +5.3%. The
-  simulated server runs twelve of the first burst's prompts in one step, where the real one ran six, then seven
-  ([#7097](https://github.com/jgong5/ATOM/issues/7097)). With the real times for the first tokens of those six, TTFT
-  p90 reads -10.6%.
+- **The pair's unequal streams miss the bar on TTFT p90 by the price of one step.** Both sides now run the first burst in
+  the same steps: twelve prompts of 8,526 tokens, one of 2,449, and the last parts of the two long ones
+  ([#7097](https://github.com/jgong5/ATOM/issues/7097)). The law prices the twelve's step at 838 ms where the real one took
+  706 ms, for its recording has no step of more than two new prompts ([#7140](https://github.com/jgong5/ATOM/issues/7140)).
+  With 132 ms less for them, TTFT p90 reads -1.9%. Before #7097 it met the bar at +5.3%, but by other batches.
 - **A KV read of the pair** is priced too short ([#6961](https://github.com/jgong5/ATOM/issues/6961)). Its part in these errors
   is not measured.
 
@@ -438,7 +440,7 @@ No DP2 result counts as met. The simulated runs state `http_intake`.
 |---|---|---|---|
 | TP2 | -0.8%, +1.9% | +2.7%, +2.2% | -2.4%, +2.8% |
 | DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **-53.1%** | -0.7%, **-15.1%** | +0.0%, -4.0% |
-| prefill-decode ([#7097](https://github.com/jgong5/ATOM/issues/7097)) | +0.3%, +5.3% | +5.3%, +6.4% | -2.9%, -1.3% |
+| prefill-decode ([#7140](https://github.com/jgong5/ATOM/issues/7140)) | +0.4%, **+10.9%** | +3.3%, -1.1% | -2.3%, -1.5% |
 
 ## `sglang_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|stamped|split]...`
 

@@ -426,7 +426,7 @@ record with such a step.
 
 An encode takes `fixed_s`, its ids over `tokens_per_s` and its text's characters over
 `chars_per_s`. Most of its time goes by the characters: a token of plain words has about 7.6 and
-one of code about 3.5, and takes 1.9 times as long. A term without `chars_per_s`, as one timed on
+one of code about 3.5, and takes twice as long. A term without `chars_per_s`, as one timed on
 a single text states, charges every text at that text's characters a token.
 
 A text that repeats few words is priced too long, for the tokenizer keeps the tokens of a word it
