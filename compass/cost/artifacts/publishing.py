@@ -67,7 +67,8 @@ def op_points(store, dirs) -> tuple[list[dict], dict, dict]:
         engine = json.loads((d / "engine.json").read_text())
         config = {**run_fields(run, d / "run.json"), "engine_config": engine}
         config |= {k: run[k] for k in ("stack", "host_key", "ptl")}
-        lines, marks = sorted(d.glob("round*/ops.jsonl")) or [d / "ops.jsonl"], {}
+        marks = {}
+        lines = sorted(d.glob("round*/ops.jsonl")) or [d / "ops.jsonl"]
         lines += [d / "plan.jsonl"] if (d / "plan.jsonl").is_file() else []
         for line in itertools.chain(*(f.read_text().splitlines() for f in lines)):
             record = json.loads(line)
@@ -96,8 +97,9 @@ def op_points(store, dirs) -> tuple[list[dict], dict, dict]:
             f"the points name {len(named)} price lists, by key fields: "
             + "; ".join(f"{k} in {d}" for k, d in named.items())
         )
-    for token in (t for t, alone in idle.items() if alone):
-        points[keys[token]]["idle"] = True
+    for token, alone in idle.items():
+        if alone:
+            points[keys[token]]["idle"] = True
     return list(points.values()), config, json.loads(next(iter(named)))
 
 

@@ -323,7 +323,8 @@ def _padded(
             ("topk_ids", _t([rows, 2], "activation", dtype="torch.int32")),
             ("w1", _t([8, 8, 8], "weight")),
         )
-        x, table = _t([shape.tokens, 8], "activation"), _t([8, 4], "metadata")
+        x = _t([shape.tokens, 8], "activation")
+        table = _t([8, 4], "metadata")
         ends = _t([shape.tokens + 1], "activation")
         gemm = _leaf("aiter.gemm", ("x", x), ("table", table), ("ends", ends))
         sent = _t([shape.tokens * each, 8], "activation")
@@ -459,19 +460,23 @@ def test_a_decode_no_split_cuts_plans_its_rung_s_real_rows_alone(
 
     assert {r["shape"] for r in records if " R=" in r["shape"]} == real
     ran = {bound[6] for leaf, bound, _ in asked if leaf["op"] == FUSED}
-    rung, n = next(iter(step.values())), next(iter(step))[0]
+    held, rung = next(iter(step.items()))
     assert not real or {f"decode B={rung} R={n}" for n in ran} <= real
     _priced(records, asked)
     # an idle rank's row, of one token of context, is measured where that rank asks
     # it, and moves no point or line of a busy rank
     contexts, rests, busy = set(), set(), []
     for r in records:
-        shape, context = ops._shape(r["shape"]), ops._split(r["context"])[0]
-        contexts |= {context} if shape.phase == "decode" and context != 1 else set()
-        rests |= {shape.seqs} if context == 1 else set()
-        busy += [r] if context != 1 else []
+        shape = ops._shape(r["shape"])
+        context = ops._split(r["context"])[0]
+        if context == 1:
+            rests.add(shape.seqs)
+            continue
+        busy.append(r)
+        if shape.phase == "decode":
+            contexts.add(context)
     assert rests == {bound[2] for _, bound, _ in asked if bound[4] == 1}
-    assert contexts <= {900, 900 * n // (rung or n)}
+    assert contexts <= {900, 900 * held[0] // (rung or held[0])}
     assert fit(busy)["families"].items() <= fit(records)["families"].items()
 
 

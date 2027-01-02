@@ -4833,9 +4833,13 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
             for sig, (op, instances) in graphs[shape].items():
                 fam = _family(shape, context, op["op"], sig, dependent)[0]
                 point = str(shape), context, sig
-                works, rests = {None, fam} & families, (fam,) in families
-                asked.update([point] if works else [])
-                rested.update([point] if rests else [])
+                # None asks every leaf, a family in a tuple an idle rank's alone
+                works = None in families or fam in families
+                rests = (fam,) in families
+                if works:
+                    asked.add(point)
+                if rests:
+                    rested.add(point)
                 if point in done or not (works or rests):
                     continue
                 drawn = at_reach(reach, shape, op)
@@ -4873,7 +4877,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     want = defaultdict(set)
     for shape in decodes:
         for c in (min(contexts), max(contexts)):
-            want[shape, c].add(None)  # every leaf
+            want[shape, c].add(None)
         for c in sorted(idle.get(shape.seqs, ())):
             for sig, (op, _) in graphs[shape].items():
                 if not exchange(op):
@@ -4924,11 +4928,13 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                 if n < full:
                     at = held._replace(real=n)
                     graphs.setdefault(at, {})[sig] = graphs[held][sig]
+                    fam = _family(at, context, r["op"], sig, dependent)[0]
+                    want[at, context].add(fam)
                     down = dependent.get(("idle", r["op"]), moves)
                     rests = idle.get(shape.seqs, ()) if down else ()
-                    for c, idles in [(context, 0), *((c, 1) for c in sorted(rests))]:
+                    for c in sorted(rests):
                         fam = _family(at, c, r["op"], sig, dependent)[0]
-                        want[at, c].add((fam,) if idles else fam)
+                        want[at, c].add((fam,))
     seen = defaultdict(dict)
     for shape in sorted(prefills, key=str):  # G and W are None or a count
         for sig, (op, _) in graphs[shape].items():
@@ -5215,7 +5221,8 @@ def _unread(leaves: dict, rows: int, rungs) -> dict:
 
     unread = {}
     for sig, leaf in leaves.items():
-        skel, ints = skeleton("decode", sig), _ints(json.loads(sig))
+        skel = skeleton("decode", sig)
+        ints = _ints(json.loads(sig))
         at = [
             n
             for n, found in rungs
