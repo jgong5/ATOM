@@ -292,23 +292,12 @@ step. It must also reach the simulated serve's request counts and contexts, or t
 steps are extrapolated. Record two such serves, for `fit` to pick `k` by.
 
 **Each request count of decodes has its own constant and slopes**
-([#7095](https://github.com/jgong5/ATOM/issues/7095)), as each rung of ATOM's law has. One vector on them all
-takes its slopes from the steps of few requests, most of a recording, and is wrong at many. Errors at the
-median, held out, on an MI308X with Qwen3-8B:
+([#7095](https://github.com/jgong5/ATOM/issues/7095)), as each rung of ATOM's law has: one vector on them all is
+wrong at many requests, as [topic 20](../../../atom/compass/design/20_engine_neutral_refactor.md#the-step-laws-columns-on-sglang-and-vllm)
+shows. `fit`'s held-out report also prices by `eager` a count with too few steps for a vector once a span is held
+out: in the prefill-decode pair's, ten steps of 31 requests, 14.0% high at the median.
 
-| Decodes | On one vector | On their count's own |
-|---|---|---|
-| The pair's two recordings, 16 requests, by longest context | 7.4 to 9.7% | 0.9 to 1.1% |
-| TP1, TP2 and DP2, 15 and 16 requests, cells of 100 steps or more | 2.9 to 6.2% | 0.4 to 1.2% |
-| A third recording of the pair, in no fit, 15 and 16 requests | 4.6 to 11.1% | 0.8 to 2.9% |
-
-In the pair's law `eager` prices 5 recorded decodes, one each of 9, 17, 19, 21 and 22 requests, 4.2% high at the
-median. In `fit`'s held-out report it prices 15, 11.8% high: those five, 4.4%, and ten of 31 requests, 14.0%. That
-count has a vector in the law, but too few steps for one with a span held out. At TP1, TP2 and DP2 it prices 4 to 15
-in either, within 2.5%.
-
-Why a decode's seconds are no one line in its requests is not known ([#7122](https://github.com/jgong5/ATOM/issues/7122)).
-So record each request count the simulated serve reaches, in more than six steps, and over its contexts: a count's
+Record each request count the simulated serve reaches, in more than six steps, and over its contexts: a count's
 vector knows those of its own steps alone, and prices a step outside them too, at times worse than `eager` would
 ([#7123](https://github.com/jgong5/ATOM/issues/7123)). Every fourth step is held, and only held steps count.
 
