@@ -1994,7 +1994,7 @@ def _batch(
     first `tokens % seqs` one longer, each in blocks of its own; and the
     blocks they take. A decode sequence holds `context` tokens, and under a
     drafter of `drafts` tokens verifies that many more, as ATOM's scheduler
-    schedules it, or the `verifies` its shape states. Unless `output`,
+    schedules it, or none where its shape verifies none. Unless `output`,
     every prefill sequence is a middle chunk,
     so the step samples nothing. Under a drafter a prefill row states its next
     token, -1 where the step samples it, as ATOM's scheduler states it. A
@@ -2005,7 +2005,7 @@ def _batch(
     from atom.model_engine.scheduler import ScheduledBatch
 
     drafter, prefill = bool(drafts), shape.phase == "prefill"  # noqa: F811
-    drafts = 0 if prefill else drafts if shape.verifies is None else shape.verifies
+    drafts = 0 if prefill or shape.verifies == 0 else drafts
     shape = shape if prefill else shape._replace(seqs=shape.tokens)
     per, extra = divmod(shape.tokens, shape.seqs)
     counts = [per + (i < extra) + drafts for i in range(shape.seqs)]
@@ -2042,6 +2042,18 @@ def _batch(
         },
     )
     return batch, blocks
+
+
+def _cut(verifies: int, batch) -> int:
+    """`batch`, a decode scheduled at its drafter's full length, cut to
+    `verifies` drafts a row as ATOM's runner cuts it on DSpark's confidence
+    schedule, and the query length its forward takes. The KV it reserved and
+    the verdicts' width (`num_spec_step`) keep the full length."""
+    from atom.spec_decode.dspark_scheduler import resize_decode_tokens
+
+    rows = batch.total_seqs_num_decode
+    resize_decode_tokens(batch, numpy.full(rows, verifies + 1, dtype=numpy.int32))
+    return verifies + 1
 
 
 def _affine(shape: str, first, second):
@@ -2137,7 +2149,8 @@ def capture(
     micro-batches, each keyed as one (`structure`), and its whole step, where
     a decode's LM head and a drafter run; each of them runs as one forward, as it
     ran; with `whole`, each of `shapes` too. Under a P/D producer's
-    drafter each decode of `shapes` verifies none, as its decode does. With
+    drafter each decode of `shapes` that states no drafts verifies none, as its
+    decode does. With
     `symbolic`, each prefill's (T, B) of a DP group with no drafter, at its
     width, is then traced with G a symbol, as a run's lookup traces it
     (`Tracer.symbolic`); one whose two ends differ is named on stderr. Without
@@ -2156,7 +2169,10 @@ def capture(
     drafts = spec.num_speculative_tokens if spec else 0
     if drafts and kv_config_has_producer(config.kv_transfer_config):
         # a P/D producer's decode verifies no draft (`Tracer.trace`)
-        shapes = [s._replace(verifies=0) if s.phase == "decode" else s for s in shapes]
+        shapes = [
+            s._replace(verifies=s.verifies or 0) if s.phase == "decode" else s
+            for s in shapes
+        ]
     ran = population_shapes(
         population, config.enable_tbo, drafts, config.enable_tbo_decode
     )
@@ -2354,8 +2370,8 @@ class Tracer:
         it; per prefill shape, the middle chunk's and then the final one's.
         Under a drafter each step is two graphs, its target's and then its
         drafter's (`_drafter`), and a decode step verifies the drafter's tokens
-        in each row, or the `verifies` its shape states, which only a P/D
-        producer's decode does, so only a producer traces such a shape. A
+        in each row, or the fewer its shape states (`verifies`), none under a
+        P/D producer alone, whose decodes all do. A
         shape of `unsplit` runs as one forward: this rank answers that it
         cannot split a prefill, and a decode, which asks no rank, runs with
         decode overlap off. The KV pool is the one a capture of `shapes` alone
@@ -2384,11 +2400,16 @@ class Tracer:
                 "a split prefill's keys on the PCP group's device communicator, "
                 "which a capture declines"
             )
-        fewer = [s for s in shapes if s.verifies is not None]
-        if fewer and not kv_config_has_producer(config.kv_transfer_config):
+        spec = config.speculative_config
+        drafts = spec.num_speculative_tokens if spec else 0
+        producer = kv_config_has_producer(config.kv_transfer_config)
+        fewer = range(1) if producer else range(1, drafts)
+        stated = [s for s in shapes if s.verifies is not None]
+        if odd := [s for s in stated if s.verifies not in fewer]:
             raise ValueError(
-                f"{fewer[0]} verifies fewer drafts than its drafter's, as only a P/D "
-                "producer's decode does: trace it under its --kv-transfer-config"
+                f"{odd[0]} verifies {odd[0].verifies} drafts a row: a shape states "
+                f"fewer than its drafter's {drafts}, and none only, and always, as a "
+                "P/D producer's decode: trace that under its --kv-transfer-config"
             )
         if self.runner is None:
             self._build()
@@ -2437,12 +2458,16 @@ class Tracer:
             runner._local_tbo_eligibility = unsplittable if whole else own
             tbo = config.enable_tbo_decode and not whole
             decode_tbo = patch.object(config, "enable_tbo_decode", tbo)
+            cut = contextlib.nullcontext()
+            if shape.verifies:
+                short = functools.partial(_cut, shape.verifies)
+                cut = patch.object(runner, "_dspark_apply_q_bucket", short)
             traces, symbol = [], None
             for context in CONTEXTS if shape.phase == "decode" else CONTEXTS[:1]:
                 recorder.creating = ir.Role.METADATA
                 batch = (shape, block_size, context, output, drafts, stateful, v41)
                 try:
-                    with fake_mode, recorder, decode_tbo:
+                    with fake_mode, recorder, decode_tbo, cut:
                         # A runner's first step takes its own path (a decode
                         # fills no deferred ids), so the traced step follows two
                         # of its own shape, which find its launching functions:

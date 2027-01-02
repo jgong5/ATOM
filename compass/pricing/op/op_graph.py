@@ -17,8 +17,9 @@ row does, and a prefill step when the view says so, which it does when any row
 is a final chunk.
 
 Under a drafter of `drafts` tokens a decode step verifies `drafts` and one in
-each row, or decodes one token in each, as a prefill instance's does, read at
-its shape verifying no draft (`verifies`, ``V=0``); one padded to its group's
+each row, or fewer, read at its shape verifying those (`verifies`, ``V=2``):
+a step DSpark's confidence schedule cut short, or a prefill instance's, which
+verifies none (``V=0``); one padded to its group's
 longest verify is read at that length (`ran_rows`). A step also reads its
 drafter's graph, `graph(..., draft=True)`,
 the work ATOM queues after `forward_done_event` on a step that samples, else
@@ -111,8 +112,10 @@ whose transfer in flight lies on no stream, whose split names no pair for
 this rank, whose micro-batches' graphs exchange a different number of times
 or run an exchange beside a second stream (the dual-stream MoE, which ATOM
 turns off under overlap), or a decode whose graph shows no start of its LM head;
-a decode step whose rows do not each verify the drafter's tokens and one, or
-each decode one token; a step that samples on one rank whose
+a decode step whose rows run at unlike lengths (`ran_rows`), or longer than the
+drafter's tokens and one, or than one with no drafter, or packed in a token
+graph, the longest verifying some but not all of the drafter's tokens; a step
+that samples on one rank whose
 MTP drafter's graph does not run its routed leaves as its passes alike, each
 its own; a prefill step whose view
 does not say whether it produces output; a shape with no graph, a
@@ -489,18 +492,23 @@ def ran_rows(rows, width: int | None, padded: int | None, drafts: int) -> list:
     a drafter of `drafts` tokens: each of a decode padded to `padded` tokens
     (`BatchView.decode_tokens`) over `width` rows, else its own, at the group's
     longest verify. Where `padded` gives no such length, a token graph packs the
-    verifies: each row at its own."""
+    verifies: each row at its own, refused where all are short of the drafter's,
+    as the graph's pad rows would go unpriced."""
     longest, rest = divmod(padded or 0, width or len(rows))
     alike = not rest and max(rows)[0] <= longest <= drafts + 1
+    if padded and not alike and 1 < max(rows)[0] <= drafts:
+        raise ValueError(
+            f"packs verifies short of its drafter's {drafts} drafts in a token "
+            f"graph of {padded} tokens"
+        )
     return [(longest, True)] * len(rows) if alike else rows
 
 
 def verified(rows: Sequence[tuple[int, bool]], drafts: int) -> int:
     """The drafts each row of a decode step of `rows`, each its query tokens
-    and whether it decodes, verifies under a drafter of `drafts`: none where
-    every row decodes one token, as a prefill instance's decode step under an
-    MTP drafter does, else `drafts`."""
-    return 0 if drafts and all(q == 1 for q, _ in rows) else drafts
+    and whether it decodes, verifies under a drafter of `drafts`: those of the
+    longest, at most `drafts`."""
+    return min(max(rows)[0] - 1, drafts)
 
 
 def step_shape(
@@ -509,15 +517,15 @@ def step_shape(
     """The shape a step of `rows`, each its query tokens and whether it
     decodes (`ran_rows`), runs at, ``(phase, tokens, seqs)``: a decode step at
     `rung` when it replayed one, else at its width, and any other step as a
-    prefill of its query tokens over its rows. A decode step whose rows do not
-    each verify a drafter's `drafts` tokens and one, or each decode one token
+    prefill of its query tokens over its rows. A decode step whose rows are of
+    unlike lengths, or longer than a drafter's `drafts` tokens and one
     (`verified`), is refused."""
     if not all(decode for _, decode in rows):
         return "prefill", sum(q for q, _ in rows), len(rows)
-    if any(q != verified(rows, drafts) + 1 for q, _ in rows):
+    if any(q != (most := verified(rows, drafts) + 1) for q, _ in rows):
         raise ValueError(
-            f"decodes a row of other than {drafts + 1} tokens, which a drafter "
-            f"of {drafts} verifies"
+            f"decodes a row of other than {most} tokens, the most a row of it "
+            f"verifies under a drafter of {drafts}"
             if drafts
             else "decodes more than one token in a row: a speculative decode step "
             "is not captured"
@@ -1055,11 +1063,11 @@ class OpGraphBackend(CostBackend):
                     "(--all2all-backend low-latency): its transfer in flight "
                     "lies on no stream"
                 )
-            halves = micro_batches(view)
+            halves, rows = micro_batches(view), self._rows(view)
         except ValueError as exc:
             raise CostRefused(view, [Refusal(SOURCE, str(exc))]) from None
         at, runs, notes, origins, why = [], [], [], [], []
-        listed, rows = bool(self.resolver), self._rows(view)
+        listed = bool(self.resolver)
         for k, half in enumerate(halves):
             output = k == 1 and view.produces_output
             # the tokens each rank of the group runs in this micro-batch

@@ -2057,6 +2057,9 @@ class Stub:
         uncut = os.environ.get(RAGGED) and not all(
             exchange(o) for o, _ in found.values()
         )
+        if shape.verifies is not None:  # its batch holds rows of that length
+            rule = copy.copy(rule)
+            rule.drafts = shape.verifies
         drafts = getattr(rule, "drafts", 0)  # a rule of no drafter states none
         batch, self.real = shape, None
         if shape.real is not None:  # its MoE rows past the real ones are pad rows
@@ -3027,7 +3030,8 @@ def point_rows(
 ) -> list[list] | None:
     """A point's rows, `[query, context, decodes]` each, longest first: a decode
     row holds `context` tokens and, of a shape that names its rows alone, under
-    a drafter of `drafts` verifies as many more, as the capture's rows do; a
+    a drafter of `drafts` verifies as many more, or the `verifies` its shape
+    states, as the capture's rows do; a
     decode of fewer rows than its B, a drafter's own shape past its step's,
     holds those rows alone, its step padded to B (`Stub.point`); a
     prefill row its query tokens, the capture's split, past `context` cached
@@ -3039,6 +3043,7 @@ def point_rows(
     a cached token, the prefix ATOM verifies drafts past; None when they need
     more than the pool, as a decode point's are when `uncut`."""
     decode = shape.phase == "decode"
+    drafts = drafts if shape.verifies is None else shape.verifies
     context, mean = _split(context)
     seqs = min(shape.tokens, shape.seqs) if decode else shape.seqs
     per, extra = divmod(shape.tokens, seqs)
@@ -5703,8 +5708,9 @@ def _capture(config, shapes, root, arch=None, atom_args=(), records=()) -> None:
     stepping and compute units pick kernels as they do on the card. A shape
     its `--prefill` and `--width` cannot name, a DP group's gathered rows or a
     padded width, refuses before any is traced, naming the `trace ops
-    --population` of the record directories `records` that traces it; under a
-    P/D producer's drafter, `--width` names a decode verifying none. Under
+    --population` of the record directories `records` that traces it; `--width`
+    names a decode verifying its drafter's drafts or fewer, and one verifying
+    none under a P/D producer alone. Under
     `--enable-tbo` a shape is traced as one forward (`--whole`), where ATOM
     would split a step of it: a point times a leaf at its own shape."""
     from atom.kv_transfer.disaggregation.types import kv_config_has_producer
@@ -5722,7 +5728,7 @@ def _capture(config, shapes, root, arch=None, atom_args=(), records=()) -> None:
     producer = kv_config_has_producer(json.loads(engine.kv_transfer_config or "{}"))
     verifies = 0 if producer and getattr(config, "speculative_config", None) else None
     for s in shapes:
-        width = decode(s.seqs)._replace(verifies=verifies)
+        width = decode(s.seqs)._replace(verifies=s.verifies or verifies)
         if s != (prefill(s.tokens, s.seqs) if s.phase == "prefill" else width):
             population = [a for r in records for a in ("--population", r)]
             call = ["compass", "trace", "ops", *argv, *population, "--store", str(root)]
@@ -5734,7 +5740,7 @@ def _capture(config, shapes, root, arch=None, atom_args=(), records=()) -> None:
             )
     for s in shapes:
         argv += ["--prefill", str(s.tokens)] if s.phase == "prefill" else ["--width"]
-        argv.append(str(s.seqs))
+        argv.append(f"{s.seqs}:{s.verifies}" if s.verifies else str(s.seqs))
     if engine.enable_tbo:
         argv.append("--whole")
     # The capture sets HIP_VISIBLE_DEVICES itself, and HIP then holds memory on

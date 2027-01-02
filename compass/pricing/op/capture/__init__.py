@@ -2,11 +2,12 @@
 """`compass trace ops`: steps of a model, traced with no device, each shape
 published as an `op_graph`.
 
-    compass trace ops --model M [--tp N] [--width W ...] [--prefill T B ...]
+    compass trace ops --model M [--tp N] [--width B[:V] ...] [--prefill T B ...]
                       [--whole] [--population P ...] [--symbolic] [--arch A]
                       [--gpu I] --store S [-- ATOM args]
 
-A shape is a decode width (`--width`), a prefill of T tokens over B sequences
+A shape is a decode width (`--width`, `:V` where its rows verify V drafts,
+fewer than its drafter's), a prefill of T tokens over B sequences
 (`--prefill`), or every shape the steps of a record directory hold
 (`--population`): a decode step at its CUDA-graph rung when it ran at one, else
 at its width, and any other step as a prefill of its query tokens over its
@@ -122,8 +123,9 @@ class Shape(NamedTuple):
     rows that route to no expert, None at all of them: a `measure ops` point
     states it, and a graph is read at its shape without it. `verifies` is
     the drafts each row of a decode under a drafter verifies where fewer
-    than its drafter's, None at its drafter's: a P/D producer's decode step
-    decodes one token a row (`op_graph.verified`)."""
+    than its drafter's, None at its drafter's (`op_graph.verified`): a P/D
+    producer's decode step decodes one token a row, and DSpark's confidence
+    schedule may cut every row of a step short."""
 
     phase: str  # "decode" or "prefill"
     tokens: int
@@ -227,8 +229,8 @@ def population_steps(
     A split step's shapes as an unsplit step's come before its micro-batches
     where ATOM runs a part past both on the step's whole rows, read there: a
     decode's LM head, or a drafter of `run_drafts` tokens;
-    and a decode step whose rows each decode one token verifies none
-    (`op_graph.verified`), its shapes and its drafter's marked so
+    and a decode step that runs shorter than `run_drafts` and one has its
+    shapes and its drafter's state the drafts it verifies
     (`Shape.verifies`). A dummy forward of a rank of a DP group, its
     line holding a prefill row, is one row of one token that samples, in each
     micro-batch of a split step too, at no
@@ -282,11 +284,13 @@ def population_steps(
                 line["group_rows"] = sent.get(line["step"])
             rows = [(row[0], row[2]) for row in line["rows"]]
             width = line["rung"] or line.get("target_bs")
-            rows = ran_rows(rows, width, line.get("decode_tokens"), run_drafts)
             split = splits.get(line["step"])
             try:
+                rows = ran_rows(rows, width, line.get("decode_tokens"), run_drafts)
                 drafts = min(q for q, _ in rows) - 1
-                phase, tokens, seqs = step_shape(rows, line["rung"], drafts)
+                # unlike rows are refused under the run's drafter, as the price does
+                under = drafts if len(set(rows)) == 1 else run_drafts
+                phase, tokens, seqs = step_shape(rows, line["rung"], under)
                 if tbo_decode and phase == "decode":
                     split = line.get("tbo_tokens")
                 if split:
@@ -304,9 +308,9 @@ def population_steps(
             except ValueError as exc:
                 raise ValueError(f"{name} step {line['step']} {exc}") from None
             width, padded = line.get("draft_bs"), line.get("target_bs")
+            verifies = verified(rows, run_drafts)
+            verifies = None if verifies == run_drafts else verifies
             if phase == "decode":
-                # under a drafter a decode of one token a row verifies none
-                verifies = 0 if run_drafts and not verified(rows, run_drafts) else None
                 target = decode(tokens, line.get("moe_rows"))
                 target = target._replace(width=padded, verifies=verifies).at(dp, drafts)
                 yield target, line
@@ -338,9 +342,7 @@ def population_steps(
                         }
                     gathered = half.moe_routed_rows
                     if phase == "decode":
-                        none = run_drafts and not verified(ran, run_drafts)
-                        shape = decode(tokens, gathered)
-                        shape = shape._replace(verifies=0 if none else None)
+                        shape = decode(tokens, gathered)._replace(verifies=verifies)
                         own |= {"moe_rows": gathered, "moe_tokens": half.moe_tokens}
                         own["group_dummies"] = 0
                     else:

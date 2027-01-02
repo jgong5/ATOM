@@ -369,26 +369,33 @@ def test_a_drafter_s_own_shape_holds_its_rows_on_a_step_padded_to_its_width(
 ):
     # A decode of one row padded to two, beside one of two rows: the point
     # holds the row, verifying its draft, and the runner pads its step to
-    # two, as the capture's runner did, so the drafter's passes run there.
+    # two, as the capture's runner did, so the drafter's passes run there. One
+    # whose shape states the drafts it verifies holds rows of those alone,
+    # by a rule of as many.
     monkeypatch.setattr(fctx._forward_kv_cache_context, "kv_cache_data", {})
     monkeypatch.setattr(ops.Stub, "_time", lambda *_: {"cold_ns": 1.0})
     runner, got = _Padding(), {}
     batches = []
-    rule = SimpleNamespace(
-        block_size=16,
-        drafts=1,
-        batch=lambda view, block, slot: batches.append(view["rows"]) or (block, slot),
-    )
+
+    class Rule(SimpleNamespace):
+        def batch(self, view, block, slot):
+            batches.append((self.drafts, view["rows"]))
+            return block, slot
+
+    rule = Rule(block_size=16, drafts=3)
     stub = ops.Stub(runner, 10_000)
     found = ops.leaves(_graph(_anchor(1), layers=1)["region"])
-    for shape in (decode(2, None, 1), decode(2)):
+    short = [decode(2)._replace(verifies=v) for v in (2, 0)]
+    for shape in (*short, decode(2, None, 1), decode(2)):
         runner.ladders, batches[:] = set(), []
         stub.point(rule, shape, 20, found)
-        got[str(shape)] = batches[0], runner.ladders
+        got[str(shape)] = *batches[0], runner.ladders
 
     assert got == {
-        "decode T=1 B=2": ([[2, 21, True]], {(2,)}),
-        "decode B=2": ([[2, 21, True], [2, 21, True]], {(0,)}),
+        "decode T=1 B=2": (3, [[4, 23, True]], {(2,)}),
+        "decode B=2": (3, [[4, 23, True]] * 2, {(0,)}),
+        "decode B=2 V=2": (2, [[3, 22, True]] * 2, {(0,)}),
+        "decode B=2 V=0": (0, [[1, 20, True]] * 2, {(0,)}),
     }
 
 

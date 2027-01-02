@@ -4807,27 +4807,30 @@ def test_each_rung_s_least_mean_point_under_a_drafter_reaches_its_leaves(
 
 
 @pytest.mark.parametrize(
-    "spec, context, rows",
+    "spec, verifies, context, rows",
     [
         # 62 permille of 65536 over 16 rows leaves the 15 past the first none:
         # each holds its token, or, under 5 drafts, the 6 it verifies past a
-        # cached one.
-        (None, (65536, 62), [[1, 65536, True]] + [[1, 1, True]] * 15),
-        (DSPARK5, (65536, 62), [[6, 65541, True]] + [[6, 7, True]] * 15),
+        # cached one, or the 3 of a shape that states 2.
+        (None, None, (65536, 62), [[1, 65536, True]] + [[1, 1, True]] * 15),
+        (DSPARK5, None, (65536, 62), [[6, 65541, True]] + [[6, 7, True]] * 15),
+        (DSPARK5, 2, (65536, 62), [[3, 65538, True]] + [[3, 4, True]] * 15),
         # 94 permille leaves them 2202 each, past either query.
-        (None, (65536, 94), [[1, 65536, True]] + [[1, 2202, True]] * 15),
-        (DSPARK5, (65536, 94), [[6, 65541, True]] + [[6, 2202, True]] * 15),
+        (None, None, (65536, 94), [[1, 65536, True]] + [[1, 2202, True]] * 15),
+        (DSPARK5, None, (65536, 94), [[6, 65541, True]] + [[6, 2202, True]] * 15),
     ],
 )
 def test_a_ragged_row_holds_its_share_of_the_mean_or_its_query_past_it(
-    rule, spec, context, rows  # noqa: F811
+    rule, spec, verifies, context, rows  # noqa: F811
 ):
     drafts = spec.num_speculative_tokens if spec else 0
 
-    got = ops.point_rows(decode(16), context, 1 << 20, 16, drafts=drafts)
+    shape = decode(16)._replace(verifies=verifies)
+    got = ops.point_rows(shape, context, 1 << 20, 16, drafts=drafts)
 
     assert got == rows
     built = rule(blocks=1 << 15, max_model_len=1 << 17, speculative_config=spec)
+    built.drafts = drafts if verifies is None else verifies
     built.batch({"rows": got, "produces_output": True})
 
 

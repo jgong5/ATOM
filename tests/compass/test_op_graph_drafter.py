@@ -61,6 +61,7 @@ MACHINE = TREE / "tests" / "compass" / "machines" / "mi308x-node2.json"
 ATTENTION = "aiter.unified_attention_with_output_base.default"
 #: The target's verify of its rows' drafts, from its verify head's ids.
 VERIFIER = "atom.model_ops.verify_ids:IdVerifier.launch"
+REJECTION = "atom.model_ops.rejection_sampler:rejection_sample"
 ARGMAX = "aiter.ops.flydsl.topk.topk_per_row_argmax:topk_per_row_argmax"
 MOE = "aiter.rocm_aiter_fused_moe.default"
 #: Two rows, each verifying one draft and its bonus token.
@@ -79,7 +80,8 @@ _TRACES: dict = {}
 def _trace(drafts, dp, tmp_path_factory):
     """`compass trace ops` under an MTP drafter of `drafts` tokens at DP `dp`,
     of every shape this file reads there, in one process, whose runner, built
-    once, takes most of its seconds: without DP a decode of width 2; under
+    once, takes most of its seconds: without DP a decode of width 2, and under
+    two tokens one that verifies one of them; under
     MTP1 a prefill of 64 tokens in one sequence too, and the `--population` of
     a record whose step is `PADDED`, or under DP one whose every rank verifies
     2 rows at rung 2, then beside a peer prefilling 16 tokens. The capture's
@@ -91,6 +93,7 @@ def _trace(drafts, dp, tmp_path_factory):
     (root / "model" / "config.json").write_bytes(CONFIG.read_bytes())
     argv = ["trace", "ops", "--model", str(root / "model")]
     argv += ["--width", "2"] if dp == 1 else ["--tp", str(dp)]
+    argv += ["--width", "2:1"] * (drafts == 2)
     if drafts == 1:
         (root / "record").mkdir()
         line = {"rows": [[drafts + 1, 90, True]] * 2, "rung": 2}
@@ -137,23 +140,34 @@ def capture(drafts, tmp_path_factory, at="decode B=2", dp=1):
     return root, {g["structure"]: g for g in graphs if g["shape"] == at}
 
 
-@pytest.mark.parametrize("drafts", [1, 2])
+@pytest.mark.parametrize(
+    "drafts,verifies,at",
+    [(1, 1, "decode B=2"), (2, 2, "decode B=2"), (2, 1, "decode B=2 V=1")],
+    ids=["1", "2", "short"],
+)
 def test_a_verify_step_is_cut_at_forward_done_event_into_target_and_drafter(
-    drafts, tmp_path_factory
+    drafts, verifies, at, tmp_path_factory
 ):
-    _, graphs = capture(drafts, tmp_path_factory)
+    _, graphs = capture(drafts, tmp_path_factory, at)
     [target] = [key for key in graphs if not key.endswith(" draft")]
     assert set(graphs) == {target, f"{target} draft"}
     assert f'"speculative":["mtp",{drafts}]' in target
     ours, theirs = (_ops(graphs[key]["region"]) for key in (target, f"{target} draft"))
     vocab = json.loads(CONFIG.read_text())["text_config"]["vocab_size"]
 
-    # The target runs each row's drafts and its bonus token, and verifies them
-    # from its head's ids.
-    assert {op["args"]["q"]["shape"][0] for op in ours if op["op"] == ATTENTION} == {
-        2 * (drafts + 1)
-    }
-    assert VERIFIER in {op["op"] for op in ours} - {op["op"] for op in theirs}
+    # The target runs each row's drafts and its bonus token, or the fewer a short
+    # step verifies, and verifies them from its head's ids, or a short step's from
+    # its logits, as `VerifyHead.samples_step` has it; the drafter's first pass
+    # takes the target's rows, each later one a token a row.
+    queries = [
+        [op["args"]["q"]["shape"][0] for op in ops if op["op"] == ATTENTION]
+        for ops in (ours, theirs)
+    ]
+    assert set(queries[0]) == {2 * (verifies + 1)}
+    assert queries[1] == [2 * (verifies + 1)] + [2] * (drafts - 1)
+    verifier = VERIFIER if verifies == drafts else REJECTION
+    assert {op["op"] for op in ours + theirs} & {VERIFIER, REJECTION} == {verifier}
+    assert verifier not in {op["op"] for op in theirs}
     # The drafter runs its layer once per draft, each through the shared
     # embedding and LM head.
     names = [op["op"] for op in theirs]
@@ -289,31 +303,64 @@ def test_a_step_reads_its_drafter_s_graph_as_draft_terms(batch, shape):
 
 
 @pytest.mark.parametrize(
-    "batch,drafted,named",
+    "batch,drafts,drafted,named",
     [
         (
             view((1, 9, True), (2, 9, True)),
+            1,
             g(1, 8, 8),
             "a step that decodes a row of other than 2",
+        ),
+        # A drafter of 3 verifies fewer where every row does: 3, were they alike.
+        (
+            view((3, 9, True), (2, 9, True)),
+            3,
+            g(1, 8, 8),
+            "a row of other than 3 tokens, the most a row of it verifies under a",
         ),
         # On a token graph of 4 rows at rung 4: packed, not padded to 2 a row.
         (
             replace(view(*[(q, 9, True) for q in (2, 1, 1)], rung=4), decode_tokens=4),
+            1,
             g(1, 8, 8),
             "a step that decodes a row of other than 2",
         ),
-        (VERIFY, None, "over 2 sequences for its drafter"),
+        # One of 16 rows holds 3 rows of 3 and 7 pad rows no graph here runs.
+        (
+            replace(view(*[(3, 9, True)] * 3), decode_tokens=16),
+            3,
+            g(1, 8, 8),
+            "packs verifies short of its drafter's 3 drafts in a token graph of 16",
+        ),
+        (
+            replace(
+                view(*[(2, 9, True)] * 3),
+                decode_tokens=8,
+                micro_batch_tokens=((4,), (2,)),
+            ),
+            3,
+            g(1, 8, 8),
+            "packs verifies short of its drafter's 3 drafts in a token graph of 8",
+        ),
+        (VERIFY, 1, None, "over 2 sequences for its drafter"),
     ],
-    ids=["unverified-row", "token-graph", "uncaptured-drafter"],
+    ids=[
+        "unverified-row",
+        "unlike-short-rows",
+        "token-graph",
+        "short-token-graph",
+        "split-short-token-graph",
+        "uncaptured-drafter",
+    ],
 )
 def test_a_step_under_a_drafter_with_no_draft_to_price_is_refused_by_name(
-    batch, drafted, named
+    batch, drafts, drafted, named
 ):
-    def graph(*at, draft=False):
+    def graph(*at, draft=False, verifies=None):
         return drafted if draft else g(1, 8, 8)
 
     with pytest.raises(CostRefused, match=named):
-        OpGraphBackend(SPEC, graph, kv="bf16", drafts=1).price(batch)
+        OpGraphBackend(SPEC, graph, kv="bf16", drafts=drafts).price(batch)
 
 
 def test_a_run_file_op_graph_under_a_drafter_prices_its_drafts(monkeypatch, tmp_path):
@@ -761,8 +808,9 @@ def _decodes(*held, query=1, **at):
         (_decodes(4, 3, 0, 0, target_bs=4), 0),
         (_decodes(3, 3, query=2, target_bs=4), 1),
         (_decodes(1, 3, query=2, target_bs=4), 1),
-        # Rows of one token verify no draft.
+        # Rows of one token verify no draft, and of two one of the drafter's 3.
         (_decodes(4, 4), 1),
+        (_decodes(3, 3, query=2, target_bs=4), 3),
         # Rank 0's second micro-batch, all of one token, runs at the first's two.
         (
             [
@@ -776,7 +824,7 @@ def _decodes(*held, query=1, **at):
     ],
     ids=[
         *("prefill", "padded", "rung", "pad", "idle", "verify", "pad-verify", "one"),
-        "unlike",
+        *("short", "unlike"),
     ],
 )
 def test_a_split_step_s_listed_shapes_are_the_graphs_it_is_priced_from(
@@ -826,8 +874,8 @@ def test_a_split_step_s_listed_shapes_are_the_graphs_it_is_priced_from(
     halves = [(shape, own) for shape, own in held if shape.micro_batch]
     assert [s for _, s, *_ in asked if s.micro_batch] == [s for s, _ in halves]
     # A pad row verifies what the group's rows do.
-    none = 0 if drafts and ranks[0]["rows"][0][0] == 1 else None
-    assert {s.verifies for s, _ in halves} == {none}
+    verifies = ranks[0]["rows"][0][0] - 1
+    assert {s.verifies for s, _ in halves} == {verifies if verifies < drafts else None}
     # `measure ops --coverage` asks a decode's MoE at the real rows its line states.
     assert {(b[6], b[9]) for b in listed_at.bounds if b[0] == "decode" and b[9]} == {
         (_real(own), own["group_rows"]) for s, own in halves if s.phase == "decode"
