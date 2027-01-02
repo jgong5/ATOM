@@ -465,6 +465,18 @@ def _quant(slot):
     )
 
 
+def _mla_norm(op, view, tp, kv) -> Work:
+    """MLA's RMSNorm of Q (`x1`) with its quantization and, where given, of K and
+    the residual add: Q in `dtype_quant` with its fp32 or e8m0 scales where
+    `quant_type` asks for them, each other output in `x1`'s dtype."""
+    args = op["args"]
+    outs = [args["x1"]["dtype"]] * 4
+    if args.get("quant_type"):  # 0 is QuantType.No
+        scale = "torch.float8_e8m0fnu" if args.get("e8m0_scale") else "torch.float32"
+        outs = [args["dtype_quant"], scale, *outs]
+    return _boundary(op, outs=outs)
+
+
 def _batched_gemm(op, view, tp, kv) -> Work:
     """V4's grouped output projection: `x [m, g, k]` through each group's
     `[n, k]` weights, read once each, and both block scales read once. The
@@ -1188,6 +1200,19 @@ EXTRACTORS = {
     "aiter.all_reduce_add_.default": _all_reduce("tensor"),
     # the all-reduce with the residual add and RMSNorm after it
     "aiter.fused_allreduce_rmsnorm_.default": _all_reduce("inp"),
+    "aiter.fused_allreduce_rmsnorm_quant_per_group_.default": _all_reduce(
+        "inp", QUANTIZED
+    ),
+    "aiter._fused_rms_fp8_quant.default": _mla_norm,
+    # MLA's split of a decode over the compute units: the row tables, and the two
+    # outputs it fills whole. How far it fills the others depends on the split.
+    "aiter._get_mla_metadata_v1_impl.default": _only(
+        "seqlens_qo_indptr",
+        "seqlens_kv_indptr",
+        "kv_last_page_lens",
+        "work_metadata_ptrs",
+        "reduce_indptr",
+    ),
     # ATOM's TP all-reduce under two-batch overlap
     "aiter.tbo_all_reduce.default": _all_reduce("x"),
     "aiter.tbo_fused_allreduce_rmsnorm.default": _all_reduce("x"),
