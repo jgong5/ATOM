@@ -469,7 +469,7 @@ warning.
 states it. It is the CPU time of the server's event loop for completions sent alone and in bursts: of
 text for a prefill-decode pair, whose router takes no token IDs, and of token IDs for any other
 server. It leaves out the renderer's pool jobs, whose encodes the `tokenizer` term prices. A byte of
-text takes about 0.4 of the time of one of token IDs, so a server sent both is charged too much for
+text takes about a third of the time of one of token IDs, so a server sent both is charged too much for
 a long text.
 
 ## Memory readings

@@ -411,8 +411,9 @@ The split of serve 1 and serve 3's errors below are under older laws, with the p
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 
 **On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout. DP2's other is void, and
-no DP2 result counts as met. The simulated runs state `http_intake`. Their serves, and TP1's above, had a client that
-spaced a burst's sends over up to 30 ms, for it built each body just before its send. It now builds them all first.
+no DP2 result counts as met. The simulated runs state `http_intake`. The serves of TP2 and DP2, and TP1's above, had a
+client that spaced a burst's sends over up to 30 ms, for it built each body just before its send. It now builds them all
+first, as in the pair's serve.
 
 - **Order of a burst:** at TP1, TP2 and DP2 the simulated server takes a burst in as a real one does: as sent, but for a
   body of three reads or more, over 131,072 bytes, which later ones can pass
@@ -428,11 +429,15 @@ spaced a burst's sends over up to 30 ms, for it built each body just before its 
   laws before #7095, which moves no prompt's price.
 - **DP2's unequal streams miss the bar** on both p90s, and one order of arrival decides by how much: without the swap they
   read +70.5%, -10.3% and +2.8%.
-- **The pair's unequal streams miss the bar on TTFT p90 by the price of one step.** Both sides now run the first burst in
-  the same steps: twelve prompts of 8,526 tokens, one of 2,449, and the last parts of the two long ones
-  ([#7097](https://github.com/jgong5/ATOM/issues/7097)). The law prices the twelve's step at 838 ms where the real one took
+- **The pair's unequal streams do not count as met**, by the price of one step. Their TTFT p90 reads +8.0% with the first
+  valid timing of `tokenizer`, whose row is below, and +10.9% with each of two repeats. It falls between two groups of the
+  first burst's requests, and the timing decides which. No other figure of the pair moves by more than 0.3 points.
+  Both sides now run that burst in the same steps: twelve prompts of 8,526 tokens, one of 2,449, and the last parts of the
+  two long ones ([#7097](https://github.com/jgong5/ATOM/issues/7097)). The law prices the twelve's step at 838 ms where the real one took
   706 ms, for its recording has no step of more than two new prompts ([#7140](https://github.com/jgong5/ATOM/issues/7140)).
-  With 132 ms less for them, TTFT p90 reads -1.9%.
+  With 132 ms less for them, TTFT p90 reads -1.8% or -1.9% with every timing.
+- **The pair's `http_intake`** is of 72 lone calls and 448 in bursts on each server. Over the three timings its constant
+  is 1.05 to 1.11 ms and its rate 6.6 to 6.8 ns a byte of text.
 - **A KV read of the pair** is priced too short ([#6961](https://github.com/jgong5/ATOM/issues/6961)). Its part in these errors
   is not measured.
 
@@ -440,7 +445,7 @@ spaced a burst's sends over up to 30 ms, for it built each body just before its 
 |---|---|---|---|
 | TP2 | -0.8%, +1.9% | +2.7%, +2.2% | -2.4%, +2.8% |
 | DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **-53.1%** | -0.7%, **-15.1%** | +0.0%, -4.0% |
-| prefill-decode ([#7140](https://github.com/jgong5/ATOM/issues/7140)) | +0.4%, **+10.9%** | +3.3%, -1.1% | -2.3%, -1.5% |
+| prefill-decode ([#7140](https://github.com/jgong5/ATOM/issues/7140)) | +0.3%, **+8.0%** (+10.9%) | +3.3%, -1.3% | -2.3%, -1.2% |
 
 ## `sglang_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|stamped|split]...`
 
