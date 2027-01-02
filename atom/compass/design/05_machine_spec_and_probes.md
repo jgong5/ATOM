@@ -211,7 +211,9 @@ A field sits in exactly one layer, and a layer document holding another layer's 
 refused by name. A readings entry's rates and ratios are the one change of path: the
 composition turns them into the spec's derates (rule 2). The keys of layer 5 hold
 `device.software_pinned_to` and `device.ptl`, which no document states any more: a
-readings entry's key states its stack, torch and PTL state (`07` D41).
+readings entry's key states its stack, torch and PTL state (`07` D41). Compass writes
+`interconnect.network_card` into none either: a run file's `machine` states it, as `ainic`
+where RCCL takes the node's network cards for AMD's AINIC.
 
 Every document states its own `schema_version`, `name` and `provenance`: who wrote it and
 when, the document's origin, each field's origin with a probed field's subject and band
