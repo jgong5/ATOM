@@ -71,12 +71,17 @@ what each rank runs of it its `group_rows`, the second
 with the step's output and the first with none,
 each traced as a micro-batch (`forward.structure`).
 Each graph's prices in run order fall into segments that alternate streams: an
-MoE exchange of activations rides the comm stream, everything else the compute
-stream. Both micro-batches' segments go on the two streams in ATOM's order
-(`work.overlap`); the finish time is the one term ``op.tbo``.
-Under a drafter, its propose and a block drafter's draft-KV pass run after both
-micro-batches on the step's whole rows, as ATOM runs them: their terms are
-a step's that does not split.
+MoE exchange of activations rides the comm stream, and so does the TP all-reduce
+of a start without data parallelism (`TBO_REDUCE`), a norm fused with it after
+it on the compute stream (`_handed_off`), as everything else is. Both
+micro-batches' segments go on the two streams in ATOM's order (`work.overlap`);
+the finish time is the one term ``op.tbo``.
+A decode's LM head, its exchange and its sampler run after both micro-batches on
+the step's whole rows, as ATOM runs them (`ModelRunner.run_lm_head`), and so do a
+drafter's propose and a block drafter's draft-KV pass: their terms are a step's
+that does not split. The head is read from the graph of the whole step, and each
+micro-batch's own is left out (`_cut`); a prefill's stays in the micro-batch that
+samples.
 
 With a `price_list`, a source named `LISTED` (`fit.ops.PriceList` in a run),
 each leaf resolves through a `Resolver`: the
@@ -105,8 +110,9 @@ two-batch-overlap step on MoRI's split send and receive (`split_send_recv`),
 whose transfer in flight lies on no stream, whose split names no pair for
 this rank, whose micro-batches' graphs exchange a different number of times
 or run an exchange beside a second stream (the dual-stream MoE, which ATOM
-turns off under overlap); a decode step whose rows do not each
-verify the drafter's tokens and one, or each decode one token; a step that samples on one rank whose
+turns off under overlap), or a decode whose graph shows no start of its LM head;
+a decode step whose rows do not each verify the drafter's tokens and one, or
+each decode one token; a step that samples on one rank whose
 MTP drafter's graph does not run its routed leaves as its passes alike, each
 its own; a prefill step whose view
 does not say whether it produces output; a shape with no graph, a
@@ -133,11 +139,19 @@ from compass.pricing.op.op_work import DP_GROUP, ROUTED, _tensors, work
 
 SOURCE = "op-graph"
 LISTED = "price-list"
+SLICE = "aten.slice.Tensor"
 #: A decode step's rows' mean context is read in these parts of their max.
 PERMILLE = 1000
 #: The leaves a captured MoE layer exchanges its DP or EP group's rows by:
 #: ATOM's gathers and scatters, and MORI's dispatch and combine.
 MOE_EXCHANGES = ("atom.model_ops.moe:", "mori.ops.dispatch_combine:")
+#: ATOM's TP all-reduce on a start that may split without data parallelism, and by
+#: each that fuses a norm with it, the norm a micro-batch runs after it.
+TBO_REDUCE = "aiter.tbo_all_reduce.default"
+TBO_NORMS = {
+    "aiter.tbo_fused_allreduce_rmsnorm.default": "add_rms_norm",
+    "aiter.tbo_fused_allreduce_rmsnorm_quant.default": "add_rms_norm_fp8_quant",
+}
 #: The term a two-batch-overlap step's one price is.
 TBO = "op.tbo"
 NONE = "; no successor: the analytical law is the last op-level source"
@@ -383,12 +397,29 @@ def _ref(value):
 
 def _ridden(leaf: dict, got: tuple) -> tuple:
     """`leaf`'s price `got` as `_priced` lists it: with whether it rides the
-    comm stream under two-batch overlap, an MoE exchange of activations."""
+    comm stream under two-batch overlap, an MoE exchange of activations or
+    `TBO_REDUCE`."""
     comm = leaf["op"].startswith(MOE_EXCHANGES) and any(
         isinstance(a, dict) and a.get("role") == "activation"
         for a in leaf["args"].values()
     )
-    return (*got[:4], comm, *got[4:])
+    return (*got[:4], comm or leaf["op"] == TBO_REDUCE, *got[4:])
+
+
+def _handed_off(region: dict) -> dict:
+    """`region` as a micro-batch runs it: an all-reduce fused with a norm
+    (`TBO_NORMS`) is two launches, the all-reduce, then the norm over its output."""
+    for join in ("seq", "par"):
+        if join in region:
+            return region | {join: [_handed_off(item) for item in region[join]]}
+    if "repeat" in region:
+        return region | {"repeat": _handed_off(region["repeat"])}
+    if region["op"] not in TBO_NORMS:
+        return region
+    x = region["args"]["x"]
+    reduce = region | {"op": TBO_REDUCE, "args": {"x": x}, "out": [x["shape"]]}
+    norm = "atom.model_ops.layernorm:" + TBO_NORMS[region["op"]]
+    return {"seq": [reduce, region | {"op": norm}]}
 
 
 def _run(region: dict):
@@ -603,6 +634,8 @@ class OpGraphBackend(CostBackend):
         self._step: dict[tuple, tuple] = {}
         self._reads: dict[str, set] = {}
         self._plans: dict[tuple, _Plan | tuple] = {}
+        # By graph object: a split step's graph and its two parts (`_cut`).
+        self._halves: dict[int, tuple] = {}
         # By view and graphs: a step's price, while `_plans` holds the graphs.
         self._viewed: dict[tuple, StepCost] = {}
         # What the unit being priced has read of its step (`_Plan`), and each
@@ -628,11 +661,16 @@ class OpGraphBackend(CostBackend):
         if refused:
             raise CostRefused(batch_view, list(dict.fromkeys(refused)))
         tbo = _term(priced[0][0], priced, at)
-        if not self.drafts:
+        # ATOM runs a decode's head and the drafter past both micro-batches, on
+        # the step's whole rows (`ModelRunner` wraps the forward alone in
+        # `UBatchWrapper`).
+        at = past = None
+        if batch_view.decode:
+            at, region = self._region(batch_view)
+            past = self._cut(batch_view, at, region)[1]
+        elif not self.drafts:
             return StepCost([tbo])
-        # ATOM runs the drafter past both micro-batches, on the step's whole
-        # rows (`ModelRunner` wraps the target alone in `UBatchWrapper`).
-        cost = self._graphs(batch_view, None, None)
+        cost = self._graphs(batch_view, at, past)
         return StepCost((tbo, *cost.terms), cost.treatments, cost.draft_terms)
 
     def _graphs(self, batch_view: BatchView, at, region) -> StepCost:
@@ -980,6 +1018,33 @@ class OpGraphBackend(CostBackend):
                     )
         raise CostRefused(view, [Refusal(SOURCE, reason)])
 
+    def _cut(self, view: BatchView, at: str, region: dict) -> tuple:
+        """Of `region`, the graph at `at` of a split step or its micro-batch, what
+        a micro-batch runs (`_handed_off`) and, of a decode's, what runs past both:
+        from the first slice of an activation's rows past the layers on, which
+        `ModelRunner.run_model` takes of its model's output for the head."""
+        if id(region) not in self._halves:
+            body, past = region, None
+            if view.decode:
+                items, start = region.get("seq", []), None
+                for i, item in enumerate(items):
+                    if "op" not in item:
+                        start = None  # in the layers still
+                    elif start is None and item["op"] == SLICE:
+                        args = item["args"]
+                        if args["dim"] == 0 and args["self"]["role"] == "activation":
+                            start = i
+                if start is None:
+                    reason = (
+                        f"no start of the LM head in the split step's graph at {at}"
+                    )
+                    raise CostRefused(view, [Refusal(SOURCE, reason)])
+                body, past = {"seq": items[:start]}, {"seq": items[start:]}
+            if len(self._halves) >= VIEWED:
+                self._halves.clear()
+            self._halves[id(region)] = region, _handed_off(body), past
+        return self._halves[id(region)][1:]
+
     def _overlapped(self, view: BatchView, refused: list) -> tuple[str, list]:
         """A split step's shapes and its one price: both micro-batches' graphs
         on one compute and one comm stream in ATOM's order."""
@@ -1009,6 +1074,7 @@ class OpGraphBackend(CostBackend):
             )
             shape, region = self._region(half, micro_batch=True)
             at.append(shape)
+            region = self._cut(view, shape, region)[0]
             bound = self.resolver and self._bound(half)
             run = [0.0]
             for name, seconds, stated, _, comm, how, *_ in self._priced(

@@ -45,9 +45,13 @@ These artifacts depend on the deployment, each through its key
     MoE merge (`ATOM_PCP_MOE_MERGE`) and the prefill token-graph buckets
     (`ATOM_TOKEN_GRAPH_SIZES`) among them; each of `KERNEL_SWITCHES` set off its default;
     each of torch's allocator variables off its unset value (`PYTORCH_*` of `SIZING`);
+    each HIP or HSA variable that is not as ATOM starts a worker with it, but for those of
+    `IDLE_ENV` (`compass/engines/__init__.py`) and `HSA_ENABLE_IPC_MODE_LEGACY`;
     each aiter tuned table (`TABLES`, an `AITER_CONFIG_*` variable) by its file's content; and,
-    above one rank, each of RCCL's `CHOOSING` that is set and of its `SIZING` that is off its
-    unset value (`compass/cost/measure.py`), and each of aiter's `COLLECTIVES` that is set.
+    above one rank, each of RCCL's and torch's `CHOOSING` that is set and of RCCL's `SIZING`
+    that is off its unset value (`compass/cost/measure.py`), and each of aiter's
+    `COLLECTIVES` that is set. Record again a law made with one of these set that its key
+    does not name.
 - **The host laws** (`Kind.HOST_LAWS`) are keyed by the host CPU, the ATOM source, the model
   and the same engine config (`compass/engines/atom/run/__init__.py` `host_key_of`).
 - **The memory readings** (`Kind.MEMORY_READINGS`) are keyed by the model, the layout

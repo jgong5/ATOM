@@ -196,12 +196,21 @@ def test_readings_are_refused_once_a_file_rccl_reads_is_edited(
 
 
 @pytest.mark.parametrize(
-    "name", ["NCCL_ENV_PLUGIN", "MSCCL_SCHEDULER", "MSCCL_ALGO_DIR"]
+    "name, value",
+    [
+        ("NCCL_ENV_PLUGIN", "/its/own"),
+        ("MSCCL_SCHEDULER", "/its/own"),
+        ("MSCCL_ALGO_DIR", "/its/own"),
+        ("NCCL_NET_DISABLE_INTRA", "0"),
+        ("RCCL_P2P_NET_DISABLE", "0"),
+    ],
 )
-def test_a_start_that_gives_rccl_its_own_algorithms_is_refused(monkeypatch, name):
-    monkeypatch.setenv(name, "/its/own")
+def test_a_start_under_settings_no_key_states_is_refused(monkeypatch, name, value):
+    monkeypatch.setenv("NCCL_CROSS_NIC", "1")
+    assert memory.key(server_args(tp_size=2), machine_platform(SPEC))
+    monkeypatch.setenv(name, value)
     assert memory.key(server_args(), machine_platform(SPEC))  # one rank
-    with pytest.raises(ValueError, match=f"^{name}: .* which a key cannot state;"):
+    with pytest.raises(ValueError, match=f"^{name}: .* a key cannot state;"):
         memory.key(server_args(tp_size=2), machine_platform(SPEC))
 
 

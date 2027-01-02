@@ -1687,8 +1687,8 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         new connection that is in before it (`_read_first`), or under
         ``COMPASS_HTTP_INTAKE_ORDER=lock`` (`INTAKE_ORDER_ENV`), while the
         station's interpreter lock is held at this instant
-        (`Station.held_at`), the first as sent, by ``(arrival, seq)``, of those
-        not ordered after every other (a cancel's)."""
+        (`Station.held_at`), the first as sent, by ``(arrival, seq)``. A
+        cancel's goes before every other."""
         station = self.executor.station
         if (
             intake_order() == "lock"
@@ -1699,8 +1699,7 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
                 or (getattr(self, "starved", False) and intake_read() == "ps")
             )
         ):
-            sent = [i for i, (order, _) in enumerate(self.turns) if order[0] < math.inf]
-            i = min(sent, key=lambda j: self.turns[j][0][1:3], default=None)
+            i = min(range(len(self.turns)), key=lambda j: self.turns[j][0][1:3])
         else:
             i = self._read_first() if self.conns else None
         if i is None:
@@ -2479,8 +2478,8 @@ class HttpChannel:
     after a grant at the same instant, takes its place among them, and which
     requests are ordered together never depends on the wall. So a burst sent
     at one instant reaches the app smallest body first, as a real rank admits
-    it. A cancel takes its turn after every request waiting with it, among
-    them any it names.
+    it. A cancel takes the next turn, or the one after its own request's while
+    that one waits for its turn.
 
     A request whose ``tracestate`` entry names an intake jitter, ``j:<bytes>``
     (`compass.core.carriers`), is ordered as if its body were that many bytes
@@ -2737,6 +2736,8 @@ class HttpChannel:
         self.head_end = -math.inf
         # http seq -> its hang-up, for each stamped request the app is serving
         self.hangups: dict[int, asyncio.Event] = {}
+        # http seq -> done once taken in, for each request not yet
+        self.untaken: dict[int, asyncio.Future] = {}
         self.cancel_s: float | None = None  # a relayed cancel's (`_cancel_s`)
         # The router's pool to this instance (`ROUTER_POOL_ENV`), the requests
         # not yet given a connection ((channel, seq) -> (arrival, body read)),
@@ -2821,6 +2822,7 @@ class HttpChannel:
             trigger = _TRIGGER.set((ch, seq))
             jitter = 0.0 if relay_in is not None else _intake_jitter(scope)
             wake, ready = loop.create_future(), loop.create_future()
+            read_in = loop.create_future()
             # Its body leaves the socket as it comes, not at its turn.
             reading = asyncio.ensure_future(_body_messages(receive))
             routed = self.pool is not None and ch.startswith("router->")
@@ -2855,13 +2857,25 @@ class HttpChannel:
                     self.seed_done = True  # a relayed channel's pool is not seeded
             try:
                 await wake
+                # A request counts as handled only once nothing about it still
+                # waits on the socket. Its app takes the body read as one
+                # message (`_one_message`).
+                body = _one_message(await reading)
+                cancelled = cancel_seq(body[0].get("body", b""))
                 order = (ready.result(), arrival, seq, ch)
+                if cancelled is None:
+                    self.untaken[seq] = read_in
+                else:
+                    if not uv:
+                        order = (-math.inf, -math.inf, seq, ch)
+                    if (its := self.untaken.get(cancelled)) is not None:
+                        # A hang-up ends its request's stream: it is read after
+                        # the body's last read. The clock may move meanwhile:
+                        # that body may be still to come.
+                        with rt.lock:
+                            rt.count_done_locked(ch, seq)
+                        await asyncio.wait([its])
                 async with contextlib.nullcontext() if uv else loop.turn(order):
-                    # A request counts as handled only once nothing about it
-                    # still waits on the socket. Its app takes the body read
-                    # as one message (`_one_message`).
-                    body = _one_message(await reading)
-                    cancelled = cancel_seq(body[0].get("body", b""))
                     nbytes = sum(len(m.get("body", b"")) for m in body) + extra
                     taken[0] = nbytes
                     if uv:
@@ -2896,8 +2910,10 @@ class HttpChannel:
                                     if charged
                                     else _no_read_charge
                                 ),
-                                loop.create_future(),
-                                new=self._connection(at, (ch, seq)),
+                                read_in,
+                                # a hang-up takes none: it closes its request's own
+                                new=cancelled is None
+                                and self._connection(at, (ch, seq)),
                             )
                         )
                     if service and cancelled is None and not uv:
@@ -2927,12 +2943,18 @@ class HttpChannel:
                         rt.count_done_locked(ch, seq)
             finally:
                 reading.cancel()  # a request cancelled before its body was read
+                read_in.cancel()  # its turn over, or cancelled before it
+                self.untaken.pop(seq, None)
             if cancelled is not None:
                 if (hangup := self.hangups.get(cancelled)) is not None:
                     hangup.set()
                     # Settled once the cancelled request's handler has ended.
                     loop.cancel_waits.setdefault(cancelled, []).append((ch, seq))
                 else:
+                    if cancelled not in rt.handled[ch]:
+                        # still to come: its app finds it hung up
+                        self.hangups[cancelled] = asyncio.Event()
+                        self.hangups[cancelled].set()
                     loop.settle((ch, seq))
                 _TRIGGER.reset(trigger)
                 await send({"type": "http.response.start", "status": 204})
@@ -2945,7 +2967,7 @@ class HttpChannel:
                 rt.refusals.append(f"http:{why}")
                 logger.error("%s: %s rejected: its messages have no stamp", rt.me, why)
                 return await send({"type": "websocket.close"})
-            hangup = self.hangups[seq] = asyncio.Event()
+            hangup = self.hangups.setdefault(seq, asyncio.Event())
             inner = receive
 
             async def receive():

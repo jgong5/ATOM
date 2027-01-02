@@ -24,8 +24,8 @@ floors, the pipeline send terms, a link's `link_setup_s` (zero when absent) and
 `slot_bandwidth_bytes_per_s` (the slot at the link's rate when absent), the
 fields a capture without a driver answers for the card, the
 `inter_node` link, which only a run across nodes reads, the
-`host_link` pair and `device.ptl`, the cards' PTL state (`disabled` when
-absent). An engine start's memory readings are no field here: `compass measure
+`host_link` pair, `device.ptl`, the cards' PTL state (`disabled` when
+absent), and `interconnect.network_card` (RCCL finds no AINIC when absent). An engine start's memory readings are no field here: `compass measure
 memory` publishes them per configuration, as a `memory_readings` entry.
 
 **Every field says where it came from.** `provenance.origin` is one of
@@ -259,6 +259,8 @@ FIELDS = (
         "interconnect.host_link.bandwidth_bytes_per_s", Kind.QUANTITY, required=False
     ),
     Field("interconnect.host_link.latency_s", Kind.QUANTITY, required=False),
+    # `ainic` where RCCL takes a node's network cards for AMD's AINIC.
+    Field("interconnect.network_card", Kind.TEXT, required=False),
 )
 
 SCHEMA = closed(FIELDS)

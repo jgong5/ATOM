@@ -72,7 +72,7 @@ def test_the_host_laws_key_moves_with_what_the_host_does(
 def test_both_keys_state_what_sizes_rccl_where_ranks_connect(monkeypatch):
     for tp, moved in (1, ["PYTORCH_ALLOC_CONF"]), (
         2,
-        ["NCCL_BUFFSIZE", "PYTORCH_ALLOC_CONF"],
+        ["NCCL_BUFFSIZE", "PYTORCH_ALLOC_CONF", "TORCH_NCCL_NAN_CHECK"],
     ):
         start = server_args(tp_size=tp), resolved(tp_size=tp), NS(), "sha256:a"
         for key in laws.key, laws.host_key:
@@ -80,6 +80,7 @@ def test_both_keys_state_what_sizes_rccl_where_ranks_connect(monkeypatch):
             with monkeypatch.context() as patch:
                 patch.setenv("NCCL_BUFFSIZE", "8")
                 patch.setenv("PYTORCH_ALLOC_CONF", "a:1")
+                patch.setenv("TORCH_NCCL_NAN_CHECK", "1")
                 patch.setenv("NCCL_GRAPH_REGISTER", "0")  # as SGLang itself does
                 assert sorted(differ(plain, key(*start))) == moved
 

@@ -60,6 +60,9 @@ from compass.pricing.roofline.step_roofline import micro_batches, overlap
 GEMM = "aiter.gemm_a16w16.default"
 ATTENTION = "aiter.unified_attention_with_output_base.default"
 GATHER = "atom.model_ops.moe:all_gatherv"
+ALL_GATHER = "_c10d_functional.all_gather_into_tensor.default"
+#: The slice of its model's output a step's LM head starts from.
+HEAD = leaf("aten.slice.Tensor", [[1, 8]], self=t([1, 8]), dim=0, start=0, end=1)
 DECODE = view((1, 900, True), (1, 300, True), rung=2)
 PREFILLS = "--prefill 512 2 --prefill 300 3"
 QWEN3 = pathlib.Path(__file__).with_name("qwen3_0_6b_config.json")
@@ -515,6 +518,43 @@ def test_a_split_step_lays_both_micro_batches_on_the_compute_and_comm_streams():
     )
 
 
+#: 8 and 7 rows of a decode, beside a peer's as many, each rank cut at 4.
+ROWS = BatchView(
+    (RequestShape(1, 9, True),) * 8,
+    moe_routed_rows=16,
+    target_bs=8,
+    micro_batch_tokens=((4, 4), (4, 4)),
+    dp_rank=0,
+)
+
+
+@pytest.mark.parametrize(
+    "batch,late",
+    [(ROWS, 0), (replace(ROWS, requests=ROWS.requests[:7]), 0), (SPLIT, 2)],
+    ids=["decode", "padded-decode", "prefill"],
+)
+def test_a_split_decode_s_head_prices_once_at_the_whole_step_s_rows(batch, late):
+    # The head is a GEMM a row, each a second, and an exchange where the row
+    # count is even. Only a prefill's stays in the micro-batch that samples. No
+    # slice ahead of the layers, nor one of columns past them, starts a head.
+    exchange = leaf(ALL_GATHER, [[2, 8]], input=t([1, 8]), group_size=2)
+    shared = price(work(exchange, DECODE, 1, "bf16"), SECOND)
+    columns = HEAD | {"args": HEAD["args"] | {"dim": 1}}
+
+    def graph(phase, tokens, seqs, output, gathered, width=None, **_):
+        rows = width or seqs
+        head = [HEAD, *[g(1, 8, 8)] * rows, *[exchange] * (rows % 2 == 0)]
+        body = [*layers(HEAD, count=1)["seq"], columns, g(1, 8, 8)]
+        return {"seq": body + head * output}
+
+    cost = OpGraphBackend(SECOND, graph, kv="bf16", dp=2).price(batch)
+
+    late += shared * bool(late)
+    body = overlap([[(3, 3), (2, 2), (4, 4), (2, 2), (1, 1 + late)]])
+    head = {} if late else {f"op.{GEMM}": 8.0, f"op.{ALL_GATHER}": shared}
+    assert by_name(cost) == {"op.tbo": pytest.approx(body), **head}
+
+
 def test_a_gather_of_token_ids_runs_inline_on_the_compute_stream():
     ids = leaf(GATHER, [[2, 1]], x=t([1, 1], role="metadata"))
     cost = OpGraphBackend(
@@ -555,6 +595,7 @@ def test_a_gather_of_token_ids_runs_inline_on_the_compute_stream():
             "does not say whether it produces output",
         ),
         (replace(SPLIT, image_tokens=5), layers(), False, "a step with image tokens"),
+        (ROWS, layers(), False, "no start of the LM head in the split step's graph"),
     ],
     ids=[
         "split-send-recv",
@@ -563,6 +604,7 @@ def test_a_gather_of_token_ids_runs_inline_on_the_compute_stream():
         "uncaptured-padded-decode",
         "output-unsaid",
         "images",
+        "headless-decode",
     ],
 )
 def test_a_split_step_with_no_price_is_refused_by_name(batch, graph, split, named):
@@ -614,19 +656,58 @@ def test_the_first_micro_batch_issues_first_on_each_stream():
     assert by_name(cost) == {"op.tbo": 12.0}
 
 
-def test_a_mori_dispatch_with_an_unset_argument_rides_the_comm_stream():
-    dispatch = leaf(
-        f"{MORI}.dispatch",
-        [[2, 8]],
-        input=t([1, 8]),
-        weights=t([1, 2]),
-        scales=None,
-        indices=t([1, 2]),
-    )
-    region = {"seq": [g(1, 8, 8), dispatch, g(1, 8, 8)]}
-    cost = OpGraphBackend(SECOND, lambda *at, **_: region, kv="bf16").price(SPLIT)
+#: ATOM's TP all-reduces under two-batch overlap: alone, with a norm, and with a norm
+#: that quantizes.
+REDUCED = {"x": t([1, 8]), "residual": t([1, 8]), "weight": t([8], role="weight")}
+REDUCES = [
+    leaf("aiter.tbo_all_reduce.default", [[1, 8]], x=t([1, 8])),
+    leaf("aiter.tbo_fused_allreduce_rmsnorm.default", [[1, 8]] * 2, **REDUCED),
+    leaf(
+        "aiter.tbo_fused_allreduce_rmsnorm_quant.default",
+        [[1, 8], [1, 8], [1, 1], [0]],
+        **REDUCED,
+    ),
+]
+DISPATCH = leaf(
+    f"{MORI}.dispatch",
+    [[2, 8]],
+    input=t([1, 8]),
+    weights=t([1, 2]),
+    scales=None,
+    indices=t([1, 2]),
+)
 
-    assert by_name(cost) == {"op.tbo": overlap([[(1, 1), (1, 1), (1, 1)]])}
+
+@pytest.mark.parametrize("decodes", [False, True], ids=["prefill", "decode"])
+@pytest.mark.parametrize(
+    "exchange,norm",
+    [(DISPATCH, 0), *zip(REDUCES, (0, 1, 1))],
+    ids=["mori-dispatch-unset-argument", "all-reduce", "fused-norm", "fused-quant"],
+)
+def test_an_exchange_rides_the_comm_stream_and_its_norm_the_compute(
+    exchange, norm, decodes
+):
+    # Each leaf and each of a fused one's two launches takes a second.
+    region = {"seq": [g(1, 8, 8), exchange]}
+    split = replace(SPLIT, micro_batch_tokens=((3,), (4,)))
+    if decodes:
+        rows = tuple(RequestShape(1, 9, True) for _ in range(7))
+        split = replace(split, requests=rows)
+    graph = {"seq": [{"repeat": region, "count": 2}, *[HEAD, g(1, 8, 8)] * decodes]}
+    ops = OpGraphBackend(SECOND, lambda *at, **_: graph, kv="bf16", tp=2)
+
+    # The halves take turns, each compute after its own exchange. Without a norm the first
+    # half computes at 0 and 2 s and exchanges at 1 and 3, the second a second later each.
+    # With one they compute to 1, 2, 4 and 6 s, the last exchanges end at 5 and 7, and the
+    # last two norms at 7 and 8; a norm before its exchange would end at 9.
+    # A decode's head comes after them.
+    head = {f"op.{GEMM}": 1.0} if decodes else {}
+    assert by_name(ops.price(split)) == {"op.tbo": 8.0 if norm else 5.0, **head}
+    # Whole, the step runs the fused launch.
+    assert by_name(ops.price(replace(split, micro_batch_tokens=None))) == {
+        f"op.{GEMM}": 2.0 + decodes,
+        f"op.{exchange['op']}": 2.0,
+    }
 
 
 def test_an_exchange_two_pars_deep_is_refused():

@@ -14,6 +14,7 @@ holds. `sizing_env` gives the environment variables an engine's key states.
 """
 
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -90,6 +91,12 @@ CHOOSING = tuple(
         "NCCL_GRAPH_REGISTER NCCL_P2P_READ_ENABLE NCCL_SHM_LOCALITY NCCL_RINGS_REMAP",
         "NCCL_LEGACY_CUDA_REGISTER NCCL_MULTI_SEGMENT_REGISTER NCCL_CUMEM_HOST_ENABLE",
         "NCCL_LOCAL_REGISTER TORCH_NCCL_USE_TENSOR_REGISTER_ALLOCATOR_HOOK",
+        # torch's own, some under two names: a NaN check before each collective, its
+        # stream's priority, the host's wait for it, and an event at its start.
+        "NCCL_USE_TENSOR_REGISTER_ALLOCATOR_HOOK TORCH_NCCL_NAN_CHECK",
+        "TORCH_NCCL_HIGH_PRIORITY TORCH_NCCL_BLOCKING_WAIT NCCL_BLOCKING_WAIT",
+        "TORCH_NCCL_ENABLE_TIMING NCCL_ENABLE_TIMING TORCH_NCCL_DESYNC_DEBUG",
+        "NCCL_DESYNC_DEBUG TORCH_DISTRIBUTED_DEBUG",
         # Where a kernel reads its work, what it waits for, and who reads the links.
         "NCCL_WORK_FIFO_BYTES NCCL_GDRCOPY_ENABLE NCCL_GDRCOPY_FIFO_ENABLE",
         "NCCL_GRAPH_MIXING_SUPPORT CUDA_LAUNCH_BLOCKING NCCL_PROXY_APPEND_BATCH_SIZE",
@@ -107,6 +114,14 @@ CHOOSING = tuple(
     )
     for name in names.split()
 )
+INFINIBAND = Path("/sys/class/infiniband")
+#: The vendor and the first digits of the device of each kind of network card RCCL
+#: 2.30 tells from the others; of two kinds with as many cards it takes the first here.
+CARDS = {
+    "mlx": ("0x15b3", ""),
+    "ainic": ("0x1dd8", "0x10"),
+    "bnxt": ("0x14e4", "0x1760"),
+}
 
 
 def rccl_env(home: str | None) -> dict[str, str]:
@@ -119,6 +134,40 @@ def rccl_env(home: str | None) -> dict[str, str]:
         lines = [os.fsdecode(x) for x in Path(file).read_bytes().splitlines()]
         env = dict(x.split("=", 1) for x in reversed(lines) if "=" in x) | env
     return env
+
+
+def ainic(home: str | None) -> bool:
+    """Whether RCCL 2.30 takes this node's network cards for AMD's AINIC, as
+    `rcclDetectIBNics` of its transport/net.cc does: by the kind most of them are,
+    of those `NCCL_IB_HCA` leaves. It passes over a card without a vendor or a device
+    file, and so does this; one that is there and cannot be read raises."""
+    env = rccl_env(home)
+    if env.get("NCCL_NET", "").lower() == "rocm-ib":
+        return True
+    # At 0 an AINIC counts as no known kind, at 1 each other card. RCCL reads the
+    # number in C, where `yes` is 0 and `0x1` is 1.
+    switch = os.fsencode(env.get("RCCL_AINIC_ROCE") or "-1")
+    switch = ctypes.CDLL(None).strtoll(switch, None, 0)
+    listed = env.get("NCCL_IB_HCA", "")
+    names = listed.removeprefix("^").removeprefix("=").split(",")
+    names = tuple(filter(None, (name.split(":")[0] for name in names)))
+    found = []
+    for card in INFINIBAND.iterdir() if INFINIBAND.exists() else ():
+        taken = not names or card.name.startswith(names)
+        if taken == listed.startswith("^"):
+            continue
+        try:
+            vendor = (card / "device/vendor").read_text().strip()
+            device = (card / "device/device").read_text()
+        except FileNotFoundError:
+            continue
+        kinds = (
+            k for k, (v, d) in CARDS.items() if v == vendor and device.startswith(d)
+        )
+        kind = next(kinds, "other")
+        forced = switch == (0 if kind == "ainic" else 1)
+        found.append("other" if forced else kind)
+    return max(("other", *CARDS), key=found.count) == "ainic"
 
 
 def sizing_env(
@@ -140,6 +189,12 @@ def sizing_env(
         raise ValueError(
             f"{', '.join(loaded)}: gives RCCL settings or algorithms of its own, "
             "which a key cannot state; start without it"
+        )
+    switches = "NCCL_NET_DISABLE_INTRA", "RCCL_P2P_NET_DISABLE"
+    if moved := [name for name in switches if name in stated]:
+        raise ValueError(
+            f"{', '.join(moved)}: sends a node's own traffic through its network cards, "
+            "whose settings a key cannot state; start without it"
         )
     # RCCL's graph/search.cc skips its preset graphs with one of these set, if empty.
     stated |= {n: "" for n in ("NCCL_RINGS", "RCCL_TREES") if env.get(n) == ""}

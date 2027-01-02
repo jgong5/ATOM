@@ -224,13 +224,14 @@ def population_steps(
     (`group_draft_widths`) in a DP group, else at its rows, at its G
     (`op_graph.drafter_g`). A target that
     replays no graph yet pads past its rows takes `target_bs` as its `width`.
-    Under a drafter of `run_drafts` tokens, which ATOM runs past both
-    micro-batches on the step's whole rows, a split step's shapes as an
-    unsplit step's, where its drafter is read, come before its micro-batches;
+    A split step's shapes as an unsplit step's come before its micro-batches
+    where ATOM runs a part past both on the step's whole rows, read there: a
+    decode's LM head, or a drafter of `run_drafts` tokens;
     and a decode step whose rows each decode one token verifies none
     (`op_graph.verified`), its shapes and its drafter's marked so
     (`Shape.verifies`). A dummy forward of a rank of a DP group, its
-    line holding a prefill row, is one row of one token that samples, at no
+    line holding a prefill row, is one row of one token that samples, in each
+    micro-batch of a split step too, at no
     padded width, as the op-level backend prices that rank
     (`step_linear.dummy_view`); one at a decode step is a step as a peer's is,
     its one row padded as its group's are, or the two micro-batches of a split
@@ -296,12 +297,13 @@ def population_steps(
                         moe_tokens=line.get("moe_tokens"),
                         micro_batch_tokens=split,
                         dp_rank=rank,
+                        dp_dummy=line["is_dummy_run"],
                     )
                     halves = micro_batches(view)
             except ValueError as exc:
                 raise ValueError(f"{name} step {line['step']} {exc}") from None
             width, padded = line.get("draft_bs"), line.get("target_bs")
-            if phase == "decode" and (not split or run_drafts):
+            if phase == "decode":
                 # under a drafter a decode of one token a row verifies none
                 verifies = 0 if run_drafts and not verified(rows, run_drafts) else None
                 target = decode(tokens, line.get("moe_rows"))

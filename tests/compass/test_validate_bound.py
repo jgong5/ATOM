@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import platforms
 import pytest
 from test_backend_step_roofline import MACHINE, ROOFLINE, STACK, _module
-from test_op_graph import g
+from test_op_graph import HEAD, g
 from test_op_work import leaf, t
 from test_op_work_v4_attention import decode as v4_decode
 from test_work import SPEC
@@ -742,7 +742,8 @@ def test_a_split_decode_is_refused_by_the_backend_alone_that_cannot_price_it(
         record(tmp_path, [_line([[1, 50, True]] * 3, **halves)], rank=rank)
 
     def lookup(*shape, micro_batch=False, width=None):
-        return graph(*shape) if traced or not micro_batch else None
+        if traced or not micro_batch:
+            return {"seq": [*graph(*shape)["seq"], HEAD, g(1, 8, 8)]}
 
     config = _config(dp=2, tbo=True, tbo_decode=True)
     priced = _backends(monkeypatch, tmp_path, config, lookup=lookup)

@@ -47,7 +47,7 @@ from pathlib import Path
 from vllm.distributed import get_tp_group
 from vllm.v1.worker import gpu_worker
 
-from compass.cost import node
+from compass.cost import measure, node
 from compass.cost.artifacts import Kind
 from compass.engines.vllm import laws, memory, project
 from compass.engines.vllm.plugin import RECORD
@@ -84,6 +84,8 @@ class Worker(gpu_worker.Worker):
         dp = told["cards"] // self.parallel_config.world_size
         coords = memory.rank_coords(self.vllm_config, dp, self.rank)
         platform, image = told["platform"], told["image"]
+        if measure.ainic(os.environ.get("HOME")):
+            platform["network_card"] = "ainic"
         keys = {
             kind.value: laws.key(
                 kind,
