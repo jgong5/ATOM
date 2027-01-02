@@ -33,7 +33,7 @@ def main(argv: list[str]) -> None:
     p.add_argument(
         "--whole",
         action="store_true",
-        help="trace each --prefill as one forward where ATOM would split it",
+        help="trace each --width and --prefill as one forward where ATOM would split it",
     )
     p.add_argument(
         "--population",
