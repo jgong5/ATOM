@@ -348,7 +348,7 @@ class ParallelLMHead(VocabParallelEmbedding):
             and self.bias is None
             and x.is_contiguous()
             and self.weight.is_contiguous()
-            and tuple(self.weight.shape) == (248320, 2048)
+            and tuple(self.weight.shape) in ((248320, 2048), (124160, 2048))
             and (
                 out is None
                 or (out.dtype == x.dtype and out.shape == (1, self.weight.shape[0]))

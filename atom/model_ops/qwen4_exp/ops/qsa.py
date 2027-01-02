@@ -348,8 +348,8 @@ def _kv_splits_heuristic(
     kv_heads: int,
     topk: int,
     num_cu: int | None = None,
-    target_wg_per_cu: float = 4.0,
-    max_kv_splits: int = 64,
+    target_wg_per_cu: float = 10.0,
+    max_kv_splits: int = 32,
 ) -> int:
     if topk < 512:
         return 1
@@ -359,7 +359,11 @@ def _kv_splits_heuristic(
     base_ctas = max(1, T * kv_heads)
     if base_ctas >= target_wg:
         return 1
-    return _prev_pow2(min(target_wg // base_ctas, max_kv_splits))
+    # Small grids (one sequence, or a TP shard with one KV head) need the
+    # largest split count; for the wider decode grids a 16-way split is
+    # already enough parallelism and its reduction is cheaper than 32-way.
+    split_cap = max_kv_splits if base_ctas <= 8 else min(max_kv_splits, 16)
+    return _prev_pow2(min(target_wg // base_ctas, split_cap))
 
 
 def _kernel_config(
@@ -2277,62 +2281,66 @@ def _qsa_sparse_paged_gqa_kernel(
             other=-1,
         )
         valid &= (physical_page >= 0) & (physical_page < num_cache_pages)
-        safe_physical_page = tl.maximum(physical_page, 0).to(tl.int64)
+        # Short contexts leave most of a power-of-two-sized selection as -1
+        # padding (the valid entries form a prefix). Skip tiles with no valid
+        # entry instead of loading K/V and running the dots against masks.
+        if tl.sum(valid.to(tl.int32), axis=0) > 0:
+            safe_physical_page = tl.maximum(physical_page, 0).to(tl.int64)
 
-        keys = tl.load(
-            k_cache_ptr
-            + safe_physical_page[None, :] * stride_k_page
-            + page_offset[None, :] * stride_k_token
-            + kv_head * stride_k_head
-            + dim_offsets[:, None] * stride_k_dim,
-            mask=(dim_offsets[:, None] < HEAD_DIM) & valid[None, :],
-            other=0.0,
-            cache_modifier=".cg",
-        )
-        values = tl.load(
-            v_cache_ptr
-            + safe_physical_page[:, None] * stride_v_page
-            + page_offset[:, None] * stride_v_token
-            + kv_head * stride_v_head
-            + dim_offsets[None, :] * stride_v_dim,
-            mask=valid[:, None] & (dim_offsets[None, :] < HEAD_DIM),
-            other=0.0,
-            cache_modifier=".cg",
-        )
+            keys = tl.load(
+                k_cache_ptr
+                + safe_physical_page[None, :] * stride_k_page
+                + page_offset[None, :] * stride_k_token
+                + kv_head * stride_k_head
+                + dim_offsets[:, None] * stride_k_dim,
+                mask=(dim_offsets[:, None] < HEAD_DIM) & valid[None, :],
+                other=0.0,
+                cache_modifier=".cg",
+            )
+            values = tl.load(
+                v_cache_ptr
+                + safe_physical_page[:, None] * stride_v_page
+                + page_offset[:, None] * stride_v_token
+                + kv_head * stride_v_head
+                + dim_offsets[None, :] * stride_v_dim,
+                mask=valid[:, None] & (dim_offsets[None, :] < HEAD_DIM),
+                other=0.0,
+                cache_modifier=".cg",
+            )
 
-        if KV_FP8:
-            scale_offset = (
-                safe_physical_page * stride_scale_page
-                + page_offset * stride_scale_token
-                + kv_head * stride_scale_head
+            if KV_FP8:
+                scale_offset = (
+                    safe_physical_page * stride_scale_page
+                    + page_offset * stride_scale_token
+                    + kv_head * stride_scale_head
+                )
+                key_scale = tl.load(k_scale_ptr + scale_offset, mask=valid, other=0.0)
+                value_scale = tl.load(v_scale_ptr + scale_offset, mask=valid, other=0.0)
+                qk = tl.dot(query, keys.to(query.dtype))
+                scores = tl.where(valid[None, :], qk * key_scale[None, :], -1.0e20)
+            else:
+                scores = tl.where(valid[None, :], tl.dot(query, keys), -1.0e20)
+            next_max = tl.maximum(running_max, tl.max(scores, axis=1))
+            alpha = tl.math.exp2(running_max - next_max)
+            probabilities = tl.where(
+                valid[None, :],
+                tl.math.exp2(scores - next_max[:, None]),
+                0.0,
             )
-            key_scale = tl.load(k_scale_ptr + scale_offset, mask=valid, other=0.0)
-            value_scale = tl.load(v_scale_ptr + scale_offset, mask=valid, other=0.0)
-            qk = tl.dot(query, keys.to(query.dtype))
-            scores = tl.where(valid[None, :], qk * key_scale[None, :], -1.0e20)
-        else:
-            scores = tl.where(valid[None, :], tl.dot(query, keys), -1.0e20)
-        next_max = tl.maximum(running_max, tl.max(scores, axis=1))
-        alpha = tl.math.exp2(running_max - next_max)
-        probabilities = tl.where(
-            valid[None, :],
-            tl.math.exp2(scores - next_max[:, None]),
-            0.0,
-        )
-        if KV_FP8:
-            accumulator = tl.dot(
-                (probabilities * value_scale[None, :]).to(query.dtype),
-                values.to(query.dtype),
-                acc=accumulator * alpha[:, None],
-            )
-        else:
-            accumulator = tl.dot(
-                probabilities.to(values.dtype),
-                values,
-                acc=accumulator * alpha[:, None],
-            )
-        running_sum = running_sum * alpha + tl.sum(probabilities, axis=1)
-        running_max = next_max
+            if KV_FP8:
+                accumulator = tl.dot(
+                    (probabilities * value_scale[None, :]).to(query.dtype),
+                    values.to(query.dtype),
+                    acc=accumulator * alpha[:, None],
+                )
+            else:
+                accumulator = tl.dot(
+                    probabilities.to(values.dtype),
+                    values,
+                    acc=accumulator * alpha[:, None],
+                )
+            running_sum = running_sum * alpha + tl.sum(probabilities, axis=1)
+            running_max = next_max
 
     if KV_SPLITS > 1:
         # Reduction consumes unnormalized [token, head, split, dim] partials
