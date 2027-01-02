@@ -123,7 +123,8 @@ this rank's tokens as two micro-batches, cut as `micro_batches` cuts them,
 a cut request's second part attending the first as history. Each layer's
 modules are priced per micro-batch and laid on one compute and one comm
 stream in ATOM's order (`overlap`), the MoE exchanges and, on one data-parallel
-rank, the TP all-reduces on the latter; the finish time is the `roofline.tbo` term. The embedding and a final norm the forward runs are in each half too; what runs on
+rank, the TP all-reduces on the latter; the finish time is the `roofline.tbo`
+term. The embedding and a final norm the forward runs are in each half too; what runs on
 both joined, as the LM head and a norm of `compute_logits`, is priced once on the whole step.
 
 Terms. One per module kind, `roofline.<kind>`, and on a decode ATOM's Mono serves one per

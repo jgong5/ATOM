@@ -71,10 +71,11 @@ what each rank runs of it its `group_rows`, the second
 with the step's output and the first with none,
 each traced as a micro-batch (`forward.structure`).
 Each graph's prices in run order fall into segments that alternate streams: an
-MoE exchange of activations rides the comm stream, and so does the TP all-reduce of
-a start without data parallelism (`TBO_REDUCE`), a norm fused with it after it on
-the compute stream (`_handed_off`), as everything else is. Both micro-batches'
-segments go on the two streams in ATOM's order (`work.overlap`); the finish time is the one term ``op.tbo``.
+MoE exchange of activations rides the comm stream, and so does the TP all-reduce
+of a start without data parallelism (`TBO_REDUCE`), a norm fused with it after
+it on the compute stream (`_handed_off`), as everything else is. Both
+micro-batches' segments go on the two streams in ATOM's order (`work.overlap`);
+the finish time is the one term ``op.tbo``.
 Under a drafter, its propose and a block drafter's draft-KV pass run after both
 micro-batches on the step's whole rows, as ATOM runs them: their terms are
 a step's that does not split.
