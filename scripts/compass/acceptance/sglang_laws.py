@@ -16,6 +16,10 @@ state REAL CARD: the card's and the host's state while the real serve ran its lo
 split SIM STAMPED LAWS: what part of each metric's gap between a simulated run and the
     stamped serve, a pair's by the laws of each side, is of the step law, of the host law
     and of neither
+grade SIM REAL REAL REAL...: one simulated run's closed loops against three or more real
+    serves, each a directory with their streams.jsonl. Exits 3 where a metric is `outside`, past
+    the bar on any serve while the serves agree within it, else 4 where one is `ungradeable`,
+    the serves differing by more, else 0
 """
 
 import heapq
@@ -176,9 +180,8 @@ def loops(address: str, model: str, seed: str, out: str, engine: str, pd="") -> 
         except Exception as error:  # noqa: BLE001 - raised in the main thread
             events.put(error)
 
-    def send(stream: int, prompt: list[int], tokens: int) -> dict:
-        body, headers = _body(model, text(prompt), tokens), {}
-        told = {"inputs": len(prompt), "outputs": tokens, "from": now()}
+    def send(stream: int, inputs: int, outputs: int, body: bytes) -> dict:
+        headers, told = {}, {"inputs": inputs, "outputs": outputs, "from": now()}
         if run:
             # Each comes on a connection of its own: a simulated server takes a burst in as
             # sent, as a real one does, but for a body of three reads or more.
@@ -223,7 +226,12 @@ def loops(address: str, model: str, seed: str, out: str, engine: str, pd="") -> 
 
     early: list[tuple] = []
     with open(out, "w") as sink, open(f"{out}.apart", "w") as apart:
-        for width, graded, todo in _asked(engine, seed):
+        for width, graded, drawn in _asked(engine, seed):
+            # Built before any is sent: a long one takes ms, which would space a real
+            # burst's sends and which a simulated run does not see.
+            todo = [
+                [(len(p), n, _body(model, text(p), n)) for p, n in s] for s in drawn
+            ]
             wait(2)
             live, firsts, uneven = {}, [], []
             for stream, asks in enumerate(todo):
@@ -625,6 +633,29 @@ def metrics(turns: dict) -> list[float]:
     return [*p90s, len(turns) / seconds, sum(key[-1] for key in turns) / seconds]
 
 
+def grade(sim: str, *reals: str) -> None:
+    from compass.tools.validate.runs import _grade
+
+    if len(reals) < 3:
+        sys.exit("grade: takes three real serves or more, spaced in time")
+    ran = [streams(Path(run) / "streams.jsonl") for run in (sim, *reals)]
+    asked = [{load: {*turns} for load, turns in run.items()} for run in ran]
+    if not asked[0] or any(a != asked[0] for a in asked):
+        sys.exit("grade: the runs' loops did not ask the same, or one has none")
+    found = set()
+    for load, turns in ran[0].items():
+        print(f"{load}, {len(turns)} requests")
+        for name, simulated, *real in zip(GRADED, *(metrics(run[load]) for run in ran)):
+            told = _grade("end to end", real, simulated)
+            found.add(told["verdict"])
+            each = ", ".join(f"{r:.4g} ({simulated / r - 1:+.1%})" for r in real)
+            print(f"{name:<16} simulated {simulated:.4g}; real, and its error: {each};")
+            print(
+                f"{'':<16} the serves differ by {told['spread']:.1%}, {told['verdict']}"
+            )
+    sys.exit(3 if "outside" in found else 4 if "ungradeable" in found else 0)
+
+
 def _priced(steps: list[dict], laws: str) -> int:
     """Gives each of `steps` what `split` replays it by. Returns how many the step law
     refuses."""
@@ -802,5 +833,7 @@ def _path(ran: dict, steps: list[dict], clock: float) -> str:
 
 
 if __name__ == "__main__":
-    parts = {f.__name__: f for f in (loops, drive, ones, tokenizer, state, split)}
+    parts = {
+        f.__name__: f for f in (loops, drive, ones, tokenizer, state, split, grade)
+    }
     parts[sys.argv[1]](*sys.argv[2:])

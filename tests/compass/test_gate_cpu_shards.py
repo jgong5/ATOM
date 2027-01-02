@@ -13,6 +13,8 @@ The stamped diff touches a GPU trigger, so a green run exits 98 after pytest.
 Nothing needs a driver.
 """
 
+import re
+import time
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -436,11 +438,13 @@ def test_regen_prices_each_group_of_a_split_file_s_tests(tmp_path):
         fixture.format("imported", "    time.sleep(0.2)\n")
     )
     (root / "tests" / "conftest.py").write_text(
-        fixture.format("cheap", "    pass\n").replace(
+        fixture.format("cheap", "    time.sleep(0.01)\n").replace(
             "'module'", "'module', autouse=True"
         )
     )
+    start = time.perf_counter()
     out = _run(root, "scripts/compass/regen_cpu_gate_durations.sh")
+    elapsed = time.perf_counter() - start
     assert out.returncode == 0, out.stdout + out.stderr
     table = (root / "scripts" / "compass" / "cpu_gate_durations.txt").read_text()
     rows = {
@@ -448,6 +452,11 @@ def test_regen_prices_each_group_of_a_split_file_s_tests(tmp_path):
         for s, *units in (line.split() for line in table.splitlines())
         if s != "#" and "::" in units[0]
     }
+    cheap = re.search(r"setup (\S+) \S+/test_s.py::test_a tests::cheap", out.stdout)
+    assert float(cheap[1]) < elapsed, cheap[0]
+    if float(cheap[1]) >= 0.05:  # load made it a fixture worth sharing
+        assert not rows, table
+        return
     assert sorted(rows) == [
         "test_a test_b",
         "test_c test_d",

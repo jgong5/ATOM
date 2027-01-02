@@ -26,7 +26,7 @@ from test_bench_ops_real_rows import _Asked
 from test_capture_ir import MAIN, TREE, _ops, _record
 from test_dp_step_max import runner
 from test_memory_readings import WORKER
-from test_op_graph import FLAT, GEMM, MIDDLE, _engine, by_name, g
+from test_op_graph import FLAT, GEMM, HEAD, MIDDLE, _engine, by_name, g
 from test_op_graph_arch import ENGINE, run_readings
 from test_work import SPEC
 
@@ -723,29 +723,31 @@ def test_a_padded_drafter_s_later_pass_runs_and_dispatches_at_the_rung(tmp_path)
 
 
 @pytest.mark.parametrize(
-    "batch,halves,shape",
+    "batch,halves,shape,head",
     [
-        (VERIFY, ((2,), (2,)), ("decode", 2, 2, True)),
-        (FINAL, ((5,), (4,)), ("prefill", 9, 1, True)),
+        (VERIFY, ((2,), (2,)), ("decode", 2, 2, True), [f"op.{GEMM}"]),
+        (FINAL, ((5,), (4,)), ("prefill", 9, 1, True), []),
     ],
     ids=["verify", "final-chunk"],
 )
 def test_a_split_step_prices_its_drafter_after_both_micro_batches_whole(
-    batch, halves, shape
+    batch, halves, shape, head
 ):
-    # ATOM wraps the target alone in UBatchWrapper: its drafter proposes after
-    # both micro-batches, on the step's whole rows.
+    # ATOM wraps the forward alone in UBatchWrapper: a decode's verify head runs
+    # and its drafter proposes after both micro-batches, on the step's whole rows.
     asked = []
 
     def graph(*at, draft=False, micro_batch=False):
         asked.append((*at, draft, micro_batch))
-        return g(16, 64, 64) if draft else g(4, 8, 8)
+        target = {"seq": [g(4, 8, 8), HEAD, g(4, 8, 8)]}
+        return g(16, 64, 64) if draft else target
 
     split = replace(batch, micro_batch_tokens=halves)
     cost = OpGraphBackend(SPEC, graph, kv="bf16", drafts=1).price(split)
 
-    assert [t.name for t in cost.terms] == ["op.tbo"]
-    assert [a[-2:] for a in asked] == [(False, True), (False, True), (True, False)]
+    assert [t.name for t in cost.terms] == ["op.tbo", *head]
+    assert [a[-2:] for a in asked[:2]] == [(False, True)] * 2
+    assert asked[2:-1] == [(*shape, False, False)] * len(head)
     assert asked[-1] == (*shape, True, False)
     assert cost.draft_seconds == price(gemm(16, 64, 64), SPEC)
 
@@ -776,7 +778,14 @@ def _decodes(*held, query=1, **at):
     line = {"moe_rows": 4 * query * len(held), "moe_tokens": query * sum(held)}
     line |= {"tbo_tokens": [[2 * query] * len(held)] * 2, **at}
     idle = {"is_dummy_run": True, "rows": [[1, 1, True]]}
-    return [line | ({"rows": [[query, 9, True]] * n} if n else idle) for n in held]
+    # A rank whose rows reach the width states none.
+    full = {"target_bs": None}
+    return [
+        line
+        | ({"rows": [[query, 9, True]] * n} if n else idle)
+        | (full if n == 4 else {})
+        for n in held
+    ]
 
 
 @pytest.mark.parametrize(
@@ -821,8 +830,8 @@ def _decodes(*held, query=1, **at):
 def test_a_split_step_s_listed_shapes_are_the_graphs_it_is_priced_from(
     ranks, drafts, tmp_path, monkeypatch
 ):
-    # A block drafter and its draft-KV pass run past both micro-batches, on the
-    # step's whole rows; with no drafter nothing reads the whole step.
+    # A decode's LM head, a block drafter and its draft-KV pass run past both
+    # micro-batches, on the step's whole rows.
     monkeypatch.setenv("ATOM_TBO_PREFILL_MIN_TOKENS", "8192")
     (tmp_path / "steps").mkdir()
     (tmp_path / "run.json").write_text("{}")
@@ -836,7 +845,7 @@ def test_a_split_step_s_listed_shapes_are_the_graphs_it_is_priced_from(
         part = {True: DRAFT, KV: DRAFT_KV}.get(draft, "")
         shape = Shape(phase, t, b, gathered, width, **marks).at(dp, drafts)
         asked.append((part, shape, output or not part, draft))
-        return g(4, 8, 8)
+        return {"seq": [g(4, 8, 8), HEAD, g(4, 8, 8)]}
 
     backend = OpGraphBackend(
         SPEC,

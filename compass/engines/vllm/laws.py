@@ -170,6 +170,9 @@ def key(kind: Kind, vllm_config, platform: dict, widths, image: str, model) -> d
         **measure.sizing_env(widths.tp, os.environ.get("HOME"), measure.CHOOSING),
         **keyed_platform(kind, platform),
     }
+    # RCCL 2.30 runs its direct all-gather on a multiple of 8 ranks, and on no AINIC.
+    if widths.tp % 8 == 0 and (card := platform.get("network_card")):
+        stated["network_card"] = card
     if kind is Kind.HOST_LAWS:
         pc = vllm_config.parallel_config
         # Unasked, vLLM binds itself where it finds its cards' NUMA nodes: the

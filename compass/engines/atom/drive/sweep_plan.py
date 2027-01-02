@@ -12,10 +12,10 @@ roots: each point is planned once, on the rank its place in the walk names.
 - A: one step for every prefill token count from 1 to a rank's budget, the
   tokens `ModelRunner.warmup_max_tokens` gives one forward, each one row, in
   rounds of one count a rank, from rank 0 up. A round that two-batch overlap
-  would split leaves its last rank without a row, since a rank with no
-  prefill vetoes the split and a split step runs its halves, not the count;
-  at DP width 1 nothing vetoes it, and the count is planned split. A count
-  past the longest prompt runs as several rows behind one parked decode.
+  would split leaves one rank to a row of one token, which cannot be cut, so
+  the step runs whole: a split step runs its halves, not the count. At DP
+  width 1 there is no such rank, and the count is planned split. A count past
+  the longest prompt runs as several rows behind one parked decode.
 - B: lockstep steps, one point a rank, its rows queued behind 1 to 16 parked
   decodes. Two rows whose first is 1 to 16 tokens long, so the second row's
   offset in the batch takes every residue mod 16, by every count of parked
@@ -279,13 +279,15 @@ def plan(engine, workload: dict, a_only: bool = False) -> list[Point]:
     points, step, i = [], 0, 0
     while i < len(counts):
         split = _splits(e, ranks, [r for r, _ in counts[i : i + ranks]])
-        # One rank has no peer to veto its split: the count runs split.
-        n, split = (ranks - split, None) if ranks > 1 else (1, split or None)
+        # A peer's row of one token, which cannot be cut, keeps the counts' step
+        # whole. One rank has no peer: its count runs split.
+        whole = split and ranks > 1
+        group = counts[i : i + ranks - whole]
         points += [
-            Point(rank, r, ("",) * len(r), h, split, step, body)
-            for rank, (r, h) in enumerate(counts[i : i + n])
+            Point(rank, r, ("",) * len(r), h, (split and not whole) or None, step, body)
+            for rank, (r, h) in enumerate(group + [(((1, 1),), 0)] * whole)
         ]
-        i, step = i + n, step + 1
+        i, step = i + len(group), step + 1
     if a_only:
         return points
     tbo_min = envs.ATOM_TBO_PREFILL_MIN_TOKENS
@@ -316,8 +318,7 @@ def plan(engine, workload: dict, a_only: bool = False) -> list[Point]:
     if tbo and ranks > 1 and tbo_min + 4 * HALF <= min(b, cap):
         # A step's first rank past the minimum and every other rank one row
         # cut in halves of `HALF` tokens and on, so the second starts at every
-        # residue mod 16; each step full, since a rank with no row vetoes the
-        # split.
+        # residue mod 16; each step full.
         n = -(-SLOTS // (ranks - 1)) * (ranks - 1)
         cut = [2 * (HALF + r) for r in range(n)]
         steps = [cut[i : i + ranks - 1] for i in range(0, n, ranks - 1)]

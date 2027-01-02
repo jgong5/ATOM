@@ -237,10 +237,15 @@ def _in_place(*slots):
     return lambda op, view, tp, kv: _boundary(op, slots)
 
 
-def _all_reduce(slot):
+#: What an RMSNorm with the residual add and fp8 quantization after it in its kernel
+#: writes: the quantized rows, the new residual, the scales and, where kept, the normed rows.
+QUANTIZED = "torch.float8_e4m3fn", "torch.bfloat16", "torch.float32", "torch.bfloat16"
+
+
+def _all_reduce(slot, outs=None):
     """An all-reduce of the `slot` tensor over the TP group: its bytes, and
     each tensor read and written once."""
-    return lambda op, view, tp, kv: _boundary(op) + allreduce(
+    return lambda op, view, tp, kv: _boundary(op, outs=outs) + allreduce(
         tp, _bytes(op["args"][slot])
     )
 
@@ -458,6 +463,18 @@ def _quant(slot):
     return lambda op, view, tp, kv: _boundary(
         op, outs=[op["args"][slot], "torch.float8_e8m0fnu"]
     )
+
+
+def _mla_norm(op, view, tp, kv) -> Work:
+    """MLA's RMSNorm of Q (`x1`) with its quantization and, where given, of K and
+    the residual add: Q in `dtype_quant` with its fp32 or e8m0 scales where
+    `quant_type` asks for them, each other output in `x1`'s dtype."""
+    args = op["args"]
+    outs = [args["x1"]["dtype"]] * 4
+    if args.get("quant_type"):  # 0 is QuantType.No
+        scale = "torch.float8_e8m0fnu" if args.get("e8m0_scale") else "torch.float32"
+        outs = [args["dtype_quant"], scale, *outs]
+    return _boundary(op, outs=outs)
 
 
 def _batched_gemm(op, view, tp, kv) -> Work:
@@ -899,6 +916,16 @@ def _fused_route(op, view, tp, kv) -> Work:
     return _boundary(op, outs=["torch.float32", "torch.int32"])
 
 
+def _grouped_topk(op, view, tp, kv) -> Work:
+    """ATOM's grouped top-k (`topK.rocm_aiter_grouped_topk`): each tensor
+    argument read once, and each row's `topk` weights and ids written, fp32 and
+    int32. `out` is wider where shared experts are fused: the kernel leaves
+    their columns, filled once at the start, alone."""
+    args = op["args"]
+    picks = args["gating_output"]["shape"][0] * args["topk"]
+    return _boundary(op, outs=[]) + Work({}, picks * (4 + 4))
+
+
 def _peer_stream_state(op, view, tp, kv) -> Work:
     """V4.1 DSpark's draft block state with its anchors read off the peers'
     vocab shards (`mhc.write_peer_stream_state`): the stream state, the ids and
@@ -1095,6 +1122,8 @@ EXTRACTORS = {
     ),
     "aiter.topk_gating_fwd.default": _in_place(),
     "aiter_routed.topk_gating.default": _in_place(),
+    "aiter.rocm_aiter_biased_grouped_topk_impl.default": _grouped_topk,
+    "aiter.rocm_aiter_grouped_topk_impl.default": _grouped_topk,
     "atom.model_ops.triton_hash_topk:hash_topk_triton": _gather("tid2eid"),
     "aiter.fused_moe_.default": _fused_moe,
     "aiter.rocm_aiter_fused_moe.default": _fused_moe,
@@ -1171,8 +1200,28 @@ EXTRACTORS = {
     "aiter.all_reduce_add_.default": _all_reduce("tensor"),
     # the all-reduce with the residual add and RMSNorm after it
     "aiter.fused_allreduce_rmsnorm_.default": _all_reduce("inp"),
+    "aiter.fused_allreduce_rmsnorm_quant_per_group_.default": _all_reduce(
+        "inp", QUANTIZED
+    ),
+    "aiter._fused_rms_fp8_quant.default": _mla_norm,
+    # MLA's split of a decode over the compute units: the row tables, and the two
+    # outputs it fills whole. How far it fills the others depends on the split.
+    "aiter._get_mla_metadata_v1_impl.default": _only(
+        "seqlens_qo_indptr",
+        "seqlens_kv_indptr",
+        "kv_last_page_lens",
+        "work_metadata_ptrs",
+        "reduce_indptr",
+    ),
     # ATOM's TP all-reduce under two-batch overlap
     "aiter.tbo_all_reduce.default": _all_reduce("x"),
+    "aiter.tbo_fused_allreduce_rmsnorm.default": _all_reduce("x"),
+    "aiter.tbo_fused_allreduce_rmsnorm_quant.default": _all_reduce("x", QUANTIZED),
+    # the norms of those two as a micro-batch runs them, after its all-reduce
+    "atom.model_ops.layernorm:add_rms_norm": _in_place(),
+    "atom.model_ops.layernorm:add_rms_norm_fp8_quant": lambda op, view, tp, kv: (
+        _boundary(op, outs=QUANTIZED)
+    ),
     "_c10d_functional.all_gather_into_tensor.default": _all_gather,
     "_c10d_functional.broadcast.default": _broadcast,
     "_c10d_functional.wait_tensor.default": lambda op, view, tp, kv: None,

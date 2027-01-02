@@ -34,7 +34,7 @@ OPERATORS = {
 ROWS = [50_000, 1500, 1500, 1500, 1500]
 FORM = {"form": "mixed", "operators": OPERATORS, "order": SCHEDULED}
 #: Seconds per unit of each feature.
-PREFILL = (9e-3, 4e-6, 2e-4, 4e-9, 5e-9, 6e-7, 2e-6, 1)
+PREFILL = (9e-3, 4e-6, 2e-4, 4e-9, 5e-9, 6e-7, 1e-6, 2e-6, 1)
 GRAPH = (1e-3, 5e-6, 5e-8, 3e-8, 6e-8, 1)
 EAGER = (3e-3, 2e-5, 4e-8, 3e-8, 6e-8, 1)
 PREFILL = dict(zip(engine_columns("prefill", SCHEDULED), PREFILL))
@@ -126,23 +126,26 @@ def test_sglangs_prompts_take_plain_sums_where_the_rule_would_pick_4(law):
     assert stated["decode"] == law["decode"]
 
 
-def test_a_prompt_step_costs_a_pass_over_its_longest_context_or_its_work():
+def test_a_prompt_step_costs_its_longest_context_beside_the_longer_of_it_and_its_work():
     form = STATED | {"operators": OPERATORS}
     stated = fit(_run(1) + _run(2), form)[0]
     told = stated["slots"]["prefill"]
     assert told["at_once"] == stated["prefill"]["at_once"] == FILL
     assert told["at_once_p90"][str(FILL)] == min(told["at_once_p90"].values())
-    for chunks, excess in {
-        ((128, 60_000),): 45_000,
-        ((512, 60_000),): 0,
-        ((3000, 60_000),): 0,
-        ((64, 60_000), (64, 20_000)): 50_000,
-        ((1, 60_000), (1, 1024)): 60_000 - 61_024 / 512,
+    for chunks, longest in {
+        ((128, 60_000),): (60_000, 45_000),
+        ((512, 60_000),): (60_000, 0),
+        ((3000, 60_000),): (60_000, 0),
+        ((64, 60_000), (64, 20_000)): (60_000, 50_000),
+        ((1, 60_000), (1, 1024)): (60_000, 60_000 - 61_024 / 512),
+        ((300, 0), (200, 0)): (0, 0),
     }.items():
         view = _prompt(*chunks)
         counts = engine_counts(view, Operators(OPERATORS), 1, SCHEDULED, FILL)
         columns = engine_columns("prefill", SCHEDULED)
-        assert dict(zip(columns, counts))["longest_excess"] == pytest.approx(excess)
+        told = dict(zip(columns, counts))
+        counted = told["longest_cached"], told["longest_excess"]
+        assert counted == pytest.approx(longest)
         assert _price(stated, view)[0] == pytest.approx(_seconds(view, 1), rel=0.05)
     # One recording says nothing of what fills the card, and the law says so.
     alone = fit(_run(1), form)[0]
@@ -156,6 +159,16 @@ def test_a_prompt_step_costs_a_pass_over_its_longest_context_or_its_work():
         StepLinearLaw(stated)
 
 
+@pytest.mark.parametrize("missing", ["longest_cached", "longest_excess"])
+def test_a_law_without_one_of_the_two_longest_columns_is_refused(law, missing):
+    old = copy.deepcopy(law)
+    del old["prefill"]["coefficients"][missing]
+    if missing == "longest_excess":
+        del old["prefill"]["at_once"]
+    with pytest.raises(ValueError, match=f"it over .*{missing}.*: fit the law again"):
+        StepLinearLaw(old)
+
+
 @pytest.mark.parametrize("runs, k", [((1, 2), 4), ((1,), 1)])
 def test_an_at_once_stated_without_a_k_is_kept(runs, k):
     form = FORM | {"slots": {"prefill": {"at_once": 64}}}
@@ -167,7 +180,7 @@ def test_an_at_once_stated_without_a_k_is_kept(runs, k):
 def test_the_at_once_is_picked_on_loads_the_solve_did_not_see():
     samples = []
     for run in 13, 14:  # each step's seconds off by 5%, by which 512 fits its own best
-        rng = np.random.RandomState(416 + run)  # NumPy keeps its stream
+        rng = np.random.RandomState(508 + run)  # NumPy keeps its stream
         for s in [s for s in _run(run) if s.view.prefill][:120]:
             seconds = s.device_s * float(rng.lognormal(0, 0.05))
             samples.append(dataclasses.replace(s, device_s=seconds))

@@ -2146,8 +2146,8 @@ def capture(
 
     The steps of the record directories `population` are shapes too
     (`population_shapes`), under two-batch overlap a split one's two
-    micro-batches, each keyed as one (`structure`), and under a drafter its
-    whole step, where its drafter runs; each of them runs as one forward, as it
+    micro-batches, each keyed as one (`structure`), and its whole step, where
+    a decode's LM head and a drafter run; each of them runs as one forward, as it
     ran; with `whole`, each of `shapes` too. Under a P/D producer's
     drafter each decode of `shapes` that states no drafts verifies none, as its
     decode does. With
