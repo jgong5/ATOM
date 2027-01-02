@@ -431,8 +431,9 @@ The split of serve 1 and serve 3's errors below are under older laws, with the p
 - Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn, seen in one serve
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 
-**On cards `0001:a6:00.0` and `0001:ca:00.0` TP2 and the pair meet the bar**, in one valid serve a layout; DP2's other is void.
-No DP2 result counts as met. The simulated runs state `http_intake`.
+**On cards `0001:a6:00.0` and `0001:ca:00.0` TP2 and the pair meet the bar**, in one valid serve a layout.
+DP2 meets it on the conversation, in each of three valid serves. Its unequal streams are neither met nor missed. The
+simulated runs state `http_intake`.
 
 - **Order of a burst:** at TP1, TP2 and DP2 the simulated server takes a burst in as a real one does: as sent, but for a
   body of three reads or more, over 131,072 bytes, which later ones can pass
@@ -445,8 +446,20 @@ No DP2 result counts as met. The simulated runs state `http_intake`.
   by the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)), and a constant and slopes for each
   request count of decodes ([#7095](https://github.com/jgong5/ATOM/issues/7095)). Figures of other orders below are of the
   laws before #7095, which moves no prompt's price.
-- **DP2's unequal streams miss the bar** on both p90s, and one order of arrival decides by how much: without the swap they
-  read +70.5%, -10.3% and +2.8%.
+- **DP2's unequal streams have no verdict.** Its three valid serves, of one load and the same order, differ by more than
+  10% on each graded metric, output tokens/s as requests/s. The router gives a request to the rank with the fewest in
+  flight and breaks a tie in turn, so one swap moves every later request. No load shows yet whether DP2's prices hold
+  where its two ranks share one ([#7141](https://github.com/jgong5/ATOM/issues/7141)). A price may be off: TTFT p90 is
+  below all three serves, and p75 is low where they agree.
+
+  | `sglang_laws.py grade` | Serves 1, 2, 3 | They differ by | Simulated, and its errors | Verdict |
+  |---|---|---|---|---|
+  | TTFT p90, ms | 2408, 4877, 1752 | 178% | 1129: -53.1%, -76.8%, -35.6% | `ungradeable` |
+  | TPOT p90, ms | 87.9, 98.7, 74.8 | 32% | 74.7: -15.1%, -24.4%, -0.1% | `ungradeable` |
+  | Requests/s | 0.696, 0.665, 0.861 | 30% | 0.668: -4.0%, +0.5%, -22.5% | `ungradeable` |
+  | TTFT p50, ms | 244, 255, 232 | 10.1% | 234: -3.8%, -8.2%, +1.0% | not graded |
+  | TTFT p75, ms | 556, 589, 567 | 5.9% | 506: -9.1%, -14.2%, -10.8% | not graded |
+  | TPOT p50, ms | 29.0, 29.0, 29.7 | 2.4% | 28.5: -1.6%, -1.8%, -4.0% | not graded |
 - **The pair's unequal streams are within the bar on TTFT p90 by the order, and by errors that cancel.** Taken in
   smallest first and in two random orders they read +26.6%, and in the order the real prefill server took them +5.3%. The
   simulated server runs twelve of the first burst's prompts in one step, where the real one ran six, then seven
@@ -458,7 +471,9 @@ No DP2 result counts as met. The simulated runs state `http_intake`.
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
 | TP2 | -0.8%, +1.9% | +2.7%, +2.2% | -2.4%, +2.8% |
-| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **-53.1%** | -0.7%, **-15.1%** | +0.0%, -4.0% |
+| DP2, serve 1 | -0.2%, `ungradeable` | -0.7%, `ungradeable` | +0.0%, `ungradeable` |
+| DP2, serve 2 | -0.2%, `ungradeable` | +3.3%, `ungradeable` | -0.9%, `ungradeable` |
+| DP2, serve 3 | -0.2%, `ungradeable` | +4.7%, `ungradeable` | -1.1%, `ungradeable` |
 | prefill-decode ([#7097](https://github.com/jgong5/ATOM/issues/7097)) | +0.3%, +5.3% | +5.3%, +6.4% | -2.9%, -1.3% |
 
 ## `sglang_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|stamped|split]...`

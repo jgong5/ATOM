@@ -1344,7 +1344,7 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 - *Revised (2027-01-02, #7095):* with a decode vector for each row count, and no prompt's price moved, #6588's unequal
   streams read +2.7%, +2.8% and +2.8% on TPOT p90 (+2.5% each before) and +3.4%, +3.3% and +3.4% on requests/s. The
   pair's TPOT p90 comes within the bar, +15.3% to +6.4%, and its requests/s go from −7.2% to −1.3%. DP2's TPOT p90
-  goes from −10.0% to −15.1%, a miss that one order of arrival decides (#6970).
+  goes from −10.0% to −15.1% against one serve. Graded against three, it reads `ungradeable` (#6970).
 - vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
   sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
   mean, 80% past 4. On vLLM the totals held while the decodes with the longest contexts were priced
@@ -1657,7 +1657,8 @@ joined as time outside steps.
 V5 fits Qwen3-8B at TP1, and #6031 at TP2, at DP2 x TP1 and for each side of a TP1
 prefill-decode pair: these differ in key, so each has its own recordings and its own two laws.
 Of #6031's layouts TP2 and the pair meet the bar on 16 unequal streams, one real serve a layout,
-the pair's TTFT p90 by errors that cancel (#7097); DP2 misses it (#6970).
+the pair's TTFT p90 by errors that cancel (#7097). DP2's three serves of them differ by more
+than the bar, so it is neither met nor missed (#6970).
 `scripts/compass/acceptance/README.md` states each one's errors.
 
 ### SGLang's step law and host law
