@@ -47,8 +47,9 @@ once every engine core has subscribed to it. The API server's renderer jobs
 on the frontend LP's clock, at `renderer_num_workers` servers. Under the run
 file's `host` entry `tokenizer` term, each encode a job runs is charged the
 term's `encode` price over its ids and, by `chars_per_s`, its text's characters
-([Encode](#encode)), and each decode its `decode` price, after the term's backend and `tokenizer.json` fingerprint are checked against the
-renderer's tokenizer as the server starts serving. The tokens an engine core
+([Encode](#encode)), and each decode its `decode` price, after the term's
+backend and `tokenizer.json` fingerprint are checked against the renderer's
+tokenizer as the server starts serving. The tokens an engine core
 returns are detokenized on the event loop itself, each charged the term's
 `decode_stream` ([Output detokenization](#output-detokenization)). An engine core
 with prefix caching on hashes each prompt's blocks on its input thread, one prompt

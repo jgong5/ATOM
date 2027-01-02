@@ -432,7 +432,7 @@ spaced a burst's sends over up to 30 ms, for it built each body just before its 
   the same steps: twelve prompts of 8,526 tokens, one of 2,449, and the last parts of the two long ones
   ([#7097](https://github.com/jgong5/ATOM/issues/7097)). The law prices the twelve's step at 838 ms where the real one took
   706 ms, for its recording has no step of more than two new prompts ([#7140](https://github.com/jgong5/ATOM/issues/7140)).
-  With 132 ms less for them, TTFT p90 reads -1.9%. Before #7097 it met the bar at +5.3%, but by other batches.
+  With 132 ms less for them, TTFT p90 reads -1.9%.
 - **A KV read of the pair** is priced too short ([#6961](https://github.com/jgong5/ATOM/issues/6961)). Its part in these errors
   is not measured.
 
@@ -516,8 +516,10 @@ the same recordings, since #6971 refuses the first ones (they lack a decode grap
 
 **On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, each layout on laws of its own recordings,
 seeds 6180 and 7180, the pair's 6180 and 8180. Each serve is valid by the rule above, decided before its errors were
-read. TP2's law prices one prompt of 321 to 384 new tokens behind 25,000 or more cached 31% to 38% short: AITER makes more
-work groups than the card has units, which no law prices ([#7059](https://github.com/jgong5/ATOM/issues/7059)).
+read. These serves and the six above had the client that spaced a burst's sends, as vLLM's had. The pair's simulated
+requests read the same with either client. TP2's law prices one prompt of 321 to 384 new tokens behind 25,000 or more
+cached 31% to 38% short: AITER makes more work groups than the card has units, which no law prices
+([#7059](https://github.com/jgong5/ATOM/issues/7059)).
 Each cell holds the conversation, 1, 8 and 32 streams, and the unequal streams:
 
 | Serve | TTFT p90, % | TPOT p90, % | Requests/s, % |
