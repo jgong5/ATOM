@@ -87,7 +87,7 @@ FAMILIES = (
     "|(DISABLE_DEFERRED|REMOTE)(?=_ALLOC$)|OPENCL_USE_NC_MEMORY(?=_POLICY$)"
     "|LOADER_ENABLE(?=_TRAMPOLINE$)|LOADER_OPTIONS(?=_APPEND$)"
 )
-#: What both engines' own starts set of them.
+#: What the three engines' own starts set of them.
 HELD = {"GPU_PINNED_MIN_XFER_SIZE": "4194304"}
 #: Those that move no kernel and no memory, by why; a `*` ends the name of a whole family.
 IDLE_ENV = """
