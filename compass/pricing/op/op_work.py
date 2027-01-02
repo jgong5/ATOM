@@ -457,6 +457,14 @@ def _only(*slots, out=None):
     return extract
 
 
+def _inverse_rope(op, view, tp, kv) -> Work:
+    """V4's in-place inverse rotation: the last `rope_dim` lanes of `x` read and
+    written once, and the positions; the rotary tables are left out."""
+    args = op["args"]
+    lanes = _bytes(args["x"]) // args["x"]["shape"][-1] * args["rope_dim"]
+    return Work({}, 2 * lanes + _bytes(args["positions"]))
+
+
 def _quant(slot):
     """A block quant: its boundary, the values in the `slot` dtype and their
     e8m0 scales."""
@@ -1021,7 +1029,11 @@ def _aten(op, view, tp, kv) -> Work | None:
     if formula is None:
         return work
     out = op["out"][0] if len(op["out"]) == 1 else op["out"]
-    flops = formula(*map(_shape, args.values()), out_val=out)
+    # No formula reads a keyword-only argument (`out`, `beta`), which by position
+    # would land on its `out_shape`.
+    by_name = {a.name for a in schema.arguments if a.kwarg_only}
+    shapes = [_shape(v) for slot, v in args.items() if slot not in by_name]
+    flops = formula(*shapes, out_val=out)
     return work + Work({_fmt(first["dtype"]): flops})
 
 
@@ -1074,6 +1086,7 @@ EXTRACTORS = {
     "aiter._inverse_rope_group_quant_kernel.default": _only(
         "o", "positions", "x_fp8", "x_scale"
     ),
+    "aiter.inverse_rope_inplace.default": _inverse_rope,
     "aiter._rope_rotate_activation_fp4quant.default": _only(
         "input", "positions", "out", "scale"
     ),

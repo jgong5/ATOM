@@ -371,6 +371,37 @@ def test_an_aten_operator_takes_torch_s_flop_formula_and_its_boundary():
 
 
 @pytest.mark.parametrize(
+    "name, args, flops, moved",
+    [
+        # V4.1's grouped output projection of 16 rows at TP 4.
+        (
+            "bmm",
+            {"self": t([2, 16, 4096]), "mat2": t([2, 4096, 1024])},
+            2 * 2 * 16 * 4096 * 1024,
+            (2 * 16 * 4096 + 2 * 4096 * 1024 + 2 * 16 * 1024) * 2,
+        ),
+        # aiter's GEMM entry for a biased layer that has no kernel tuned.
+        (
+            "addmm",
+            {"self": t([6]), "mat1": t([4, 8]), "mat2": t([8, 6]), "beta": 1},
+            2 * 4 * 8 * 6,
+            (6 + 32 + 48 + 24) * 2,
+        ),
+    ],
+)
+def test_a_product_into_a_buffer_has_the_work_of_one_that_returns_its_own(
+    name, args, flops, moved
+):
+    # The buffer is the output, written once.
+    shape = [*args.get("mat1", args["self"])["shape"][:-1], args["mat2"]["shape"][-1]]
+    own = leaf(f"aten.{name}.default", [shape], **args)
+    buffer = leaf(f"aten.{name}.out", [shape], **args, out=t(shape))
+
+    assert work(own, ONE, 1, "bf16") == Work({"bf16": flops}, moved)
+    assert work(buffer, ONE, 1, "bf16") == Work({"bf16": flops}, moved)
+
+
+@pytest.mark.parametrize(
     "op",
     [
         leaf("aten.view.default", [[2, 3]], self=t([6]), size=[2, 3]),

@@ -190,6 +190,22 @@ def test_a_leaf_that_states_no_geometry_is_refused_by_name(op, missing):
         work(op, rows((1, 300), (1, 5)), TP, "bf16")
 
 
+def test_the_in_place_inverse_rotation_moves_its_rope_lanes_and_its_positions():
+    op = leaf(
+        "aiter.inverse_rope_inplace.default",
+        x=t([16, 16, 512]),
+        cos=t([1048576, 1, 1, 32], role="metadata"),
+        sin=t([1048576, 1, 1, 32], role="metadata"),
+        positions=t([16], I64, role="metadata"),
+        rope_dim=64,
+    )
+
+    # The last 64 of each head's 512 lanes, read and written back.
+    assert work(op, rows(*[(1, 9)] * 16), TP, "bf16") == Work(
+        {}, 2 * 16 * 16 * 64 * 2 + 16 * 8
+    )
+
+
 def test_the_delayed_hyper_connection_projects_each_row_s_widened_residual():
     op = leaf(
         "aiter.v41_mhc_pre_delayed.default",
