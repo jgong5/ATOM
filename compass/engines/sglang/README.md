@@ -369,8 +369,9 @@ mean context drawn apart. A decode's `D` also holds the device's time between tw
 the median of its kind's, less the recorder's own part. A prompt step's does not. `fit` picks
 the decode vectors' one `k` from two recordings or more, and takes 1 with one. `slots` in the law
 says why for decodes and prompts.
-A prompt step too short to fill the card costs one pass over its longest cached context. `longest_excess`
-is what that context exceeds the step's new times cached tokens over `at_once` by, at least 0. `fit` picks
+A prompt step pays for one pass over its longest cached context beside its new times cached tokens, and one too
+short to fill the card costs that whole pass. So its vector has two columns: `longest_cached`, that context, and
+`longest_excess`, what that context exceeds the step's new times cached tokens over `at_once` by, at least 0. `fit` picks
 `at_once` by the held-out errors of two recordings or more; with one it is 0, and so is the column.
 A law fitted before these columns or vectors is refused: fit it again. One with no `graph` vector is
 refused as a server that replays graphs starts; one from a recording without the time between steps loads and
