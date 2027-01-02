@@ -394,7 +394,7 @@ on the laws of the next table:
 
 | Load | TTFT p90 | TPOT p90 | Requests/s and output tokens/s |
 |---|---|---|---|
-| the conversation, 7 turns | +2.4%, +2.4%, +2.5% | +5.6%, +3.2%, +4.7% | -3.4%, -2.8%, -3.0% |
+| the conversation, 7 turns | +3.9%, +3.8%, +3.9% | +5.6%, +3.2%, +4.7% | -3.7%, -3.0%, -3.2% |
 | 16 unequal streams, 256 requests | +3.2% each | +2.7%, +2.8%, +2.8% | +3.4%, +3.3%, +3.4% |
 
 The split of serve 1 and serve 3's errors below are under older laws, with the products
@@ -411,7 +411,8 @@ The split of serve 1 and serve 3's errors below are under older laws, with the p
   1.5% low, but each decode takes 501 ms and is priced at 19: vLLM leaves its own attention kernel there,
   and no recording holds such a step ([#6877](https://github.com/jgong5/ATOM/issues/6877)). `mvp.sh`
   prints the server's warning of it, `compass step priced far too low`, on stderr.
-- **`k` is 16 for decodes and for prompts**, held out 3.0% and 13.1% off at p90 (13.0% and 82.3% at 1).
+- **`k` is 16 for decodes and for prompts**, held out 3.0% and 12.9% off at p90 (13.0% and 82.3% at 1).
+  A prompt step has both columns of its longest cached text, with `at_once` at 256.
 - **Recordings:** #6315's is left out. Its one-request decodes take 19.30 ms at the median, those of seeds
   6588 and 7588 18.27 and 18.53, and those of serves without a recorder 18.1 to 18.3. So the recorder slows
   no step: that one start was slower, for an unknown cause ([#6768](https://github.com/jgong5/ATOM/issues/6768)).
@@ -442,20 +443,23 @@ simulated runs state `http_intake`.
   ([#7060](https://github.com/jgong5/ATOM/issues/7060)). No stamped serve shows the real pair's order.
 - **Laws of the table below:** fitted on the same recordings, with the matrix products of a decode step timed on
   weights of its own for each layer ([#6962](https://github.com/jgong5/ATOM/issues/6962)), a decode's launch priced
-  by the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)), and a constant and slopes for each
-  request count of decodes ([#7095](https://github.com/jgong5/ATOM/issues/7095)). Figures of other orders below are of the
-  laws before #7095, which moves no prompt's price.
+  by the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)), a constant and slopes for each
+  request count of decodes ([#7095](https://github.com/jgong5/ATOM/issues/7095)), and both columns of the longest cached text
+  ([#7124](https://github.com/jgong5/ATOM/issues/7124)). TP2's and DP2's laws are also
+  fitted on 42 timed steps a layout of a short prompt behind a long cached text, the last part of `record`'s load, sent in
+  starts of their own. TP1's were on another card, so its laws leave them out. Figures of other orders below are of the
+  laws before #7095.
 - **DP2's unequal streams have no verdict.** Its three valid serves, of one load and the same order, differ by more than
   10% on each graded metric, output tokens/s as requests/s. The router gives a request to the rank with the fewest in
   flight and breaks a tie in turn, so one swap moves every later request. No load shows yet whether DP2's prices hold
   where its two ranks share one ([#7141](https://github.com/jgong5/ATOM/issues/7141)). A price may be off: TTFT p90 is
-  below all three serves, and p75 is 9% to 14% low where they agree.
+  below all three serves, and p75 is 12% to 17% low where they agree.
 
   | `sglang_laws.py grade` | Serves 1, 2, 3 | They differ by | Simulated, and its errors | Verdict |
   |---|---|---|---|---|
-  | TTFT p90, ms | 2408, 4877, 1752 | 178% | 1129: -53.1%, -76.8%, -35.6% | `ungradeable` |
+  | TTFT p90, ms | 2408, 4877, 1752 | 178% | 1386: -42.4%, -71.6%, -20.9% | `ungradeable` |
   | TPOT p90, ms | 87.9, 98.7, 74.8 | 32% | 74.7: -15.1%, -24.4%, -0.1% | `ungradeable` |
-  | Requests/s | 0.696, 0.665, 0.861 | 30% | 0.668: -4.0%, +0.5%, -22.5% | `ungradeable` |
+  | Requests/s | 0.696, 0.665, 0.861 | 30% | 0.658: -5.5%, -1.0%, -23.6% | `ungradeable` |
 - **The pair's unequal streams are within the bar on TTFT p90 by the order, and by errors that cancel.** Taken in
   smallest first and in two random orders they read +26.6%, and in the order the real prefill server took them +5.3%. The
   simulated server runs twelve of the first burst's prompts in one step, where the real one ran six, then seven
@@ -466,8 +470,8 @@ simulated runs state `http_intake`.
 
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
-| TP2 | -0.8%, +1.9% | +2.7%, +2.2% | -2.4%, +2.8% |
-| DP2, by serve | -0.2% each, `ungradeable` | -0.7%, +3.3%, +4.7%, `ungradeable` | +0.0%, -0.9%, -1.1%, `ungradeable` |
+| TP2 | +1.5%, +2.4% | +2.6%, +2.5% | -2.5%, +2.7% |
+| DP2, by serve | -1.4%, -1.3%, -1.3%, `ungradeable` | -0.8%, +3.3%, +4.7%, `ungradeable` | +0.9%, +0.0%, -0.2%, `ungradeable` |
 | prefill-decode ([#7097](https://github.com/jgong5/ATOM/issues/7097)) | +0.3%, +5.3% | +5.3%, +6.4% | -2.9%, -1.3% |
 
 ## `sglang_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|stamped|split]...`

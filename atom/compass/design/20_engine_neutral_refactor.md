@@ -1003,7 +1003,8 @@ as in ATOM's law. No column is added.
 
 *Revised (2027-01-02, #7038, [Ruling](https://github.com/jgong5/ATOM/pull/7067#issuecomment-8295312152)):*
 SGLang's prompt vector holds the longest cached context itself (`longest_cached`) beside `longest_excess`.
-vLLM's keeps the one column until [#7124](https://github.com/jgong5/ATOM/issues/7124)'s recording.
+
+*Revised (2027-01-02, #7124):* vLLM's prompt vectors take both columns too.
 
 *Revised (2027-01-02, #7095):* a row count of vLLM's decodes with more recorded steps than columns has a vector of
 its own, of the same columns, as each rung of ATOM's law has. `eager`, fitted on every decode, prices the other
@@ -1032,7 +1033,7 @@ the step's rows.
 | SGLang, a decode that replays a graph, and one that replays none | `step`, `rows` n, `context` Σ N_KV, `graph_padding` n·max N_KV − Σ N_KV, `slot(k)` of N_KV, `products` at n rows | Scheduled, padding last |
 | SGLang, a prompt in the step | `step`, `tokens` Σ N_Q, `rows` n, Σ N_Q², Σ N_Q·cached and Σ cached (`history`), max cached (`longest_cached`), max cached − Σ N_Q·cached / `at_once`, at least 0 (`longest_excess`), `products` at Σ N_Q rows | None: a sum has no order |
 | vLLM, decode: one vector for each row count with steps enough, and `eager` for the others | As SGLang's | Scheduled |
-| vLLM, prompts only | As SGLang's with a prompt, `slot(k)` in place of its last three sums, and no `longest_excess` | By N_Q, ties as scheduled |
+| vLLM, prompts only | As SGLang's with a prompt, `slot(k)` in place of its last three sums | By N_Q, ties as scheduled |
 | vLLM, a prompt and a one-token row | The same, and `ones_context`, Σ cached of the one-token rows, which weigh 0 in the slots and in max cached | By N_Q, ties as scheduled |
 
 **`slot(k)`.** For n rows of weights w and g = gcd(n, k), it is g times the largest sum of w
@@ -1114,7 +1115,7 @@ and by load, on #6588's recordings:
 - On SGLang the column took the held-out p90 of all prompt steps from 44.9% to 15.6%, but priced
   short prompts alone behind a long cached text worse, so it takes the next one too.
 - A mixed step's hull has seven free columns, past the six an exact hull takes, so it is
-  the looser one over pairs.
+  the looser one over pairs. So is a prompt step's since #7124.
 
 **The longest context less the work.** *Added (2026-12-31, #6903).* Every work group of SGLang's
 attention reads one row's whole cached context for its share of the query tokens. A few query tokens
@@ -1256,8 +1257,37 @@ two recordings together, since their nodes differ in processes, so their columns
 - A law fitted before is refused, and the message says to fit it again.
 - On the same stamped serves the step law's part of the conversation's TTFT p90 falls from 167 ms to −53 at TP1, from 492
   to 30 at TP2 and from 1,026 to 142 at DP2.
-- vLLM's vectors keep max cached alone until [#7124](https://github.com/jgong5/ATOM/issues/7124) has the recording that
-  can tell whether they need the excess.
+- vLLM's vectors take both columns too (#7124, next).
+
+**Both columns on vLLM's prompts.** *Added (2027-01-02, #7124).* vLLM's prompt vectors held max cached alone. Its
+recordings could not tell whether that is enough, with 2 to 4 timed steps a layout of a short prompt behind a long cached
+text. `vllm_laws.py record` now ends each load but the pair's with 80 prompts more, each alone, of 256 to 3,072 new tokens
+behind 25,000 to 84,000 cached. It times 20 of them, and no earlier step moves. These were recorded in short starts
+of their own, and both forms were fitted on them and the stored recordings together by the same code, each load held out. The
+[rule posted first](https://github.com/jgong5/ATOM/issues/7124#issuecomment-8301987570): vLLM takes both columns if the
+held-out p90 of all prompt steps rises by at most one point at each of TP1, TP2 and DP2. It rises at none. One column →
+both, then the steps:
+
+| Prompt steps | TP1 | TP2 | DP2 |
+|---|---|---|---|
+| All, p90 | 14.2% → 13.0%, 484 | 15.4% → 13.6%, 519 | 13.8%, both, 510 |
+| 256 to 3,072 new behind 25,000 or more cached, p90 | 18.4% → 11.4%, 46 | 41.5% → 21.5%, 44 | 12.9% → 11.9%, 44 |
+| The same, median of the signed errors | +2.9% → −0.3% | +5.5% → +1.5% | +2.0% → +0.4% |
+| All the others, p90 | 13.9%, both, 438 | 12.7% → 12.0%, 475 | 13.8%, both, 466 |
+| Lone prompts, p90 | 7.6% → **8.0%**, 229 | 13.9% → 9.6%, 225 | 8.7% → **9.3%**, 231 |
+| Lone prompts, median | 2.3% → 1.4% | 4.7% → 1.9% | 2.9% → 2.2% |
+
+- *Worse, in bold:* the p90 of lone prompts rises by 0.3 points at TP1 and 0.6 at DP2, while their median falls.
+- *What TP2 still misses* is a jump in the card's time between 593 and 658 new tokens: 228 ms behind 41,000 cached, and
+  351 behind 35,000. Prompts of 523 to 593 new tokens are priced 19% to 31% long, of 658 to 760 15% to 23% short, and the
+  rest within about 13%. A column for the jump would state a kernel's split rule, which no law does.
+- *The pair* has no such recording. On its stored ones every figure is the same, and its fit puts 0 on the excess.
+- *TP1's law* is fitted on its stored recordings alone, since the new ones are of another card and `fit` pools no two. It
+  prices the 42 new steps 16.8% off at p90, where the law before it read 23.9%.
+- *`at_once`:* `fit` picks 256 at TP1 and TP2 and 64 at DP2, where every value reads within 0.2 points of the best.
+- *What else moves:* a law fitted before is refused by name. A prompt step's vector has seven free columns now, so its hull
+  is the looser one over pairs, as SGLang's. The longer recordings move no decode's price by over 0.1%. Of the host laws
+  they move the constant of a prompt step most, by up to 1 ms.
 
 **Decodes that replay no graph.** *Added (2026-12-31, #6888).* One vector priced graph decodes of over
 34 rows 1.5 ms, 2 to 4%, long on #6428's two graded serves. The 63 eager decodes of its recording, of
@@ -1424,6 +1454,12 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
   streams read +2.7%, +2.8% and +2.8% on TPOT p90 (+2.5% each before) and +3.4%, +3.3% and +3.4% on requests/s. The
   pair's TPOT p90 comes within the bar, +15.3% to +6.4%, and its requests/s go from −7.2% to −1.3%. DP2's TPOT p90
   goes from −10.0% to −15.1% against one serve. Graded against three, it reads `ungradeable` (#6970).
+- *Revised (2027-01-02, #7124):* vLLM's rows are the same serves under laws with both columns of the longest cached text.
+  TTFT p90 moves further off at TP1, and by less at TP2 and DP2, all within the bar: on #6588's conversation +2.4%,
+  +2.4% and +2.5% to +3.9%, +3.8% and +3.9%, at TP2 −0.8% to +1.5% and on its unequal streams +1.9% to +2.4%, and on
+  DP2's conversation −0.2% to −1.4%, −1.3% and −1.3%. TPOT p90 moves by 0.3 points at most, and requests/s by 0.9 on DP2's
+  conversation and 0.3 on the other graded loads. DP2's unequal streams stay `ungradeable`: their simulated TTFT p90 goes from 1,129 to
+  1,386 ms, below all three serves, and p75 from 9% to 14% low to 12% to 17%. No figure of the pair moves.
 - vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
   sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
   mean, 80% past 4. On vLLM the totals held while the decodes with the longest contexts were priced
