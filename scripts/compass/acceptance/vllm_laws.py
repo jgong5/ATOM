@@ -65,6 +65,9 @@ PROMPTS_BESIDE = (50, 511)
 #: longest prompt. None has it before a shorter one: vLLM's kernel then loops over it for
 #: the longest prompt's tiles too, a defect no law is to hold.
 LONG = 120
+#: Last come LAST prompts, each alone, of ALONE new tokens behind BEHIND cached ones of the
+#: first stream. Each is one step, so the recorder times every fourth.
+LAST, BEHIND, ALONE = 80, (25000, STREAMS[0]), (256, 3072)
 #: The seed of the text `tokenizer` times.
 SEED = 5988
 #: The prompts `tokenizer` times, in tokens, eight of each length.
@@ -218,6 +221,11 @@ def drive(url: str, model: str, seed: str, log: str, layout: str, rank="") -> No
                     sys.exit("vllm_laws: a prompt found no request decoding")
                 running.result()
                 done(f"prompts beside contexts {sizes}")
+        send(streams[:1], 1)  # the calls before may have evicted its end
+        for _ in range(LAST):
+            start = streams[0][: _spread(rng, *BEHIND)]
+            send([start + text(rng, _spread(rng, *ALONE))], 1)
+        done(f"{LAST} prompts alone behind long contexts")
 
 
 def card(indexes: str, out: str) -> None:

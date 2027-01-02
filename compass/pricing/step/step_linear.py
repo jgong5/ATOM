@@ -15,7 +15,7 @@ a law of the mixed form, whose vectors are over `engine_columns`, as `engine_cou
 counts them:
 
     `prefill`:       [1, Sum N_Q, n, slot(N_Q^2), slot(N_Q.cached), slot(cached),
-                     max cached, products], `longest_excess` after the max in SGLang's order
+                     max cached, longest_excess, products]
     `PREFILL_ONES`:  the same, its one-token rows weighing 0 in the slots and the max,
                      and `ones_context`, their Sum cached, before the products
     `GRAPH`, `EAGER`: [1, n, Sum N_KV, n.max N_KV - Sum N_KV, slot(N_KV), products]
@@ -416,13 +416,13 @@ KDA = ("kda_seqs", "kda_saves", "kda_forks", "kda_moves", "kda_pad_blocks")
 #: `chunk_kimi_delta_attn` takes at Kimi-K3's K = V = 128 with a safe gate; its
 #: default pipeline runs 64.
 KDA_CHUNK = 32
-#: The mixed form's features by vector (`engine_key`), less what `engine_columns` leaves
-#: out. `GIVEN` are seconds the law's `Operators` give, each at a coefficient of 1.
+#: The mixed form's features by vector (`engine_key`). `GIVEN` are seconds the law's
+#: `Operators` give, each at a coefficient of 1.
 GIVEN = ("products",)
 PREFILL_ONES = "prefill_ones"
 GRAPH = "graph"
 _PROMPT = ("step", "tokens", "rows", "query_square", "query_cached", "history")
-_PROMPT += ("longest_cached",)
+_PROMPT += ("longest_cached", "longest_excess")
 _DECODE = ("step", "rows", "context", "graph_padding", "slot")
 ENGINE_COLUMNS = {
     "prefill": _PROMPT + GIVEN,
@@ -434,13 +434,10 @@ ENGINE_COLUMNS = {
 SCHEDULED, BY_TOKENS = "scheduled", "query_tokens"
 
 
-def engine_columns(key: str, order: str | None) -> tuple[str, ...]:
-    """The features of the mixed form's vector `key` whose rows are in `order`; none for
-    a key without one. `SCHEDULED` has `longest_excess` after `longest_cached`. A request
-    count's are `EAGER`'s."""
-    key = EAGER if key.isdigit() else key
-    after = {"longest_cached": ("longest_excess",)} if order == SCHEDULED else {}
-    return tuple(c for f in ENGINE_COLUMNS.get(key, ()) for c in (f, *after.get(f, ())))
+def engine_columns(key: str) -> tuple[str, ...]:
+    """The features of the mixed form's vector `key`; none for a key without one. A
+    request count's are `EAGER`'s."""
+    return ENGINE_COLUMNS.get(EAGER if key.isdigit() else key, ())
 
 
 #: The prefill vector's optional features, in the order they follow `PREFILL`.
@@ -753,7 +750,7 @@ def _prefill_vector(name: str, spec: Mapping) -> _Vector:
     so a vector that holds one and states none is refused."""
     extra = tuple(f for f in PREFILL_EXTRA if f in spec["coefficients"])
     mixed = "products" in spec["coefficients"]
-    features = engine_columns(name, spec.get("order")) if mixed else PREFILL + extra
+    features = engine_columns(name) if mixed else PREFILL + extra
     vector = _Vector(name, features, spec)
     if EAGER_KEY in spec:
         if not vector.buckets:
@@ -1141,12 +1138,12 @@ def engine_counts(
     """`view`'s count of each feature of its `engine_key`'s vector, at `slot(k)`. A
     ValueError refuses a step of more rows than `operators` time.
 
-    In `SCHEDULED` two columns hold a step's longest cached context. It passes over
-    that once, however much work it has: `longest_cached`. And until `at_once` query
-    tokens fill the card it takes as long as its longest prompt, not as its work:
-    `longest_excess` is what that context is over Sum N_Q.cached / `at_once`, at least
-    0, and 0 at an `at_once` of 0. Without the first, `query_cached` takes on its
-    seconds, and charges them once a query token."""
+    Two columns hold a step's longest cached context. It passes over that once,
+    however much work it has: `longest_cached`. And until `at_once` query tokens fill the
+    card it takes as long as its longest prompt, not as its work: `longest_excess` is what
+    that context is over Sum N_Q.cached / `at_once`, at least 0, and 0 at an `at_once` of
+    0. Without the first, `query_cached` takes on its seconds, and charges them once a
+    query token."""
     key, rows = engine_key(view, order), view.requests
     if not view.prefill:
         contexts = [r.context_tokens for r in rows]
@@ -1164,8 +1161,7 @@ def engine_counts(
     history = [c if q else 0 for q, c in zip(weighs, cached)]
     work, longest = [q * c for q, c in zip(weighs, cached)], max(history)
     counts = slot([q * q for q in weighs], k), slot(work, k), slot(history, k), longest
-    if order == SCHEDULED:
-        counts += (max(longest - sum(work) / at_once, 0) if at_once else 0,)
+    counts += (max(longest - sum(work) / at_once, 0) if at_once else 0,)
     if key == PREFILL_ONES:
         counts += (sum(c for q, c in zip(weighs, cached) if not q),)
     tokens = sum_tokens(rows)
@@ -1202,7 +1198,7 @@ def _is_mixed(law: Mapping) -> bool:
     if not named & {"rows", "attention", "products"}:
         return False
     for key, spec in vectors.items():
-        stated, columns = spec["coefficients"], engine_columns(key, spec.get("order"))
+        stated, columns = spec["coefficients"], engine_columns(key)
         if set(stated) != set(columns):
             raise ValueError(
                 f"the law's {key} vector is over {', '.join(stated)}, and an engine's law "
@@ -1264,7 +1260,7 @@ class StepLinearLaw:
             extra = tuple(f for f in DECODE_EXTRA if f in spec["coefficients"])
             features = DECODE + extra
             if self.mixed:
-                features = engine_columns(key, None)
+                features = engine_columns(key)
             self.decode[rung if route is None else (rung, route)] = _Vector(
                 f"decode rung {key}", features, spec
             )

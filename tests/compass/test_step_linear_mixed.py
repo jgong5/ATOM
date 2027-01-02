@@ -36,8 +36,8 @@ from compass.pricing.step.step_linear_fit import _hull, fit, mark_held_out
 
 #: Seconds per unit of each feature, by the vector that prices it.
 KNOWN = {
-    "prefill": (9e-3, 4e-7, 2e-4, 4e-10, 5e-10, 6e-8, 7e-7, 1),
-    "prefill_ones": (1e-2, 5e-7, 1e-4, 5e-10, 4e-10, 7e-8, 6e-7, 3e-8, 1),
+    "prefill": (9e-3, 4e-7, 2e-4, 4e-10, 5e-10, 6e-8, 7e-7, 9e-7, 1),
+    "prefill_ones": (1e-2, 5e-7, 1e-4, 5e-10, 4e-10, 7e-8, 6e-7, 8e-7, 3e-8, 1),
     "eager": (6e-3, 2e-4, 5e-8, 3e-8, 6e-8, 1),
 }
 KNOWN = {key: dict(zip(ENGINE_COLUMNS[key], c)) for key, c in KNOWN.items()}
@@ -46,7 +46,10 @@ OPERATORS = {
     "products_s": [2e-7 * rows for rows in range(1, 16385)],
     "step_products_s": [4e-3 + 1e-3 * (rows // 8) for rows in range(1, 65)],
 }
+#: The query tokens that fill the card.
+FILL = 1024
 FORM = {"form": "mixed", "operators": OPERATORS, "order": BY_TOKENS}
+FORM["slots"] = {"prefill": {"at_once": FILL}}
 K = 4
 
 
@@ -55,7 +58,7 @@ def _seconds(view, k=K, slot=1.0) -> float:
     known = dict(KNOWN[engine_key(view, BY_TOKENS)])
     for name in {"slot", "query_square", "query_cached", "history"} & {*known}:
         known[name] *= slot
-    counts = engine_counts(view, Operators(OPERATORS), k, BY_TOKENS)
+    counts = engine_counts(view, Operators(OPERATORS), k, BY_TOKENS, FILL)
     return float(np.dot(list(known.values()), counts))
 
 
@@ -104,7 +107,8 @@ INSIDE = {
 
 
 #: (N_Q, N_KV) as scheduled; less N_Q, their cached tokens are 8, 4, 4, 0, 3 and 5: the
-#: longest is 5 where the one-token rows weigh nothing.
+#: longest is 5 where the one-token rows weigh nothing, and their work 51, or 3 at the 17
+#: query tokens that fill the card.
 UNEVEN = [(1, 9), (1, 5), (6, 10), (2, 2), (4, 7), (3, 8)]
 LASTS = [(1, 9, False), (1, 5, False), *UNEVEN[2:]]
 
@@ -113,12 +117,19 @@ LASTS = [(1, 9, False), (1, 5, False), *UNEVEN[2:]]
     "order, rows, graph, k, key, counts",
     [
         # Every second row's sum, twice the larger: 1 + 36 + 16 over 1 + 4 + 9.
-        (SCHEDULED, UNEVEN, None, 4, "prefill", (17, 6, 106, 88, 30, 8, 0, 34)),
+        (
+            SCHEDULED,
+            UNEVEN,
+            None,
+            4,
+            "prefill",
+            (17, 6, 106, 88, 30, 8, 8 - 63 / 17, 34),
+        ),
         # By N_Q: 1, 1, 2, 3, 4, 6, the ones weighing nothing: 9 + 36 over 4 + 16.
-        (BY_TOKENS, UNEVEN, None, 4, "prefill_ones", (17, 6, 90, 78, 18, 5, 12, 34)),
+        (BY_TOKENS, UNEVEN, None, 4, "prefill_ones", (17, 6, 90, 78, 18, 5, 2, 12, 34)),
         # The same with two prompts' last tokens for the decode rows.
-        (BY_TOKENS, LASTS, None, 4, "prefill_ones", (17, 6, 90, 78, 18, 5, 12, 34)),
-        (BY_TOKENS, UNEVEN[2:], None, 2, "prefill", (15, 4, 90, 78, 18, 5, 30)),
+        (BY_TOKENS, LASTS, None, 4, "prefill_ones", (17, 6, 90, 78, 18, 5, 2, 12, 34)),
+        (BY_TOKENS, UNEVEN[2:], None, 2, "prefill", (15, 4, 90, 78, 18, 5, 2, 30)),
         # Four contexts, 9, 5, 10 and 2, in a graph of six rows: 9 + 10 + 1 a side.
         (SCHEDULED, [9, 5, 10, 2], 6, 4, "graph", (6, 28, 32, 40, 600)),
         (BY_TOKENS, [9, 5, 10, 2], None, 2, "eager", (4, 26, 14, 38, 400)),
@@ -132,7 +143,7 @@ def test_a_vectors_columns_are_those_worked_by_hand(order, rows, graph, k, key, 
     shapes = [RequestShape(q, c, *(told or [q == 1])) for q, c, *told in rows]
     view = BatchView(tuple(shapes), graph_rows=graph)
     assert engine_key(view, order) == key
-    assert engine_counts(view, operators, k, order) == (1, *counts)
+    assert engine_counts(view, operators, k, order, 17) == (1, *counts)
 
 
 def test_the_fit_finds_the_known_k_and_coefficients_and_prices_each_step(law):
@@ -146,8 +157,8 @@ def test_the_fit_finds_the_known_k_and_coefficients_and_prices_each_step(law):
         vector = law["decode"].get(key) or law[key]
         assert vector["coefficients"] == pytest.approx(known, rel=1e-5), key
         assert vector["slot"] == K
-        # Seven features vary there, one past the most qhull takes.
-        pairs = key == "prefill_ones"
+        # Seven features or more vary there, past the most qhull takes.
+        pairs = key != "eager"
         assert vector["hull"]["kind"] == ("pairwise" if pairs else "exact")
         assert vector.get("order") == (None if key == "eager" else BY_TOKENS)
         assert vector["fit"]["vif"].keys() == {*known} - {"step", "products"}
@@ -176,10 +187,11 @@ def test_a_k_no_two_loads_tell_or_that_gains_under_a_point_is_1():
 
 
 @pytest.mark.parametrize("kind, other", [("prefill", "decode"), ("decode", "prefill")])
-def test_a_k_stated_for_one_kind_is_kept_and_the_others_picked(law, kind, other):
+def test_a_k_stated_for_one_kind_is_kept_and_the_others_picked(kind, other):
     told = {"k": 2, "why": "stated"}
     slots = fit(_run(1) + _run(2), FORM | {"slots": {kind: told}})[0]["slots"]
-    assert slots == {kind: told, other: law["slots"][other]}
+    assert told.items() <= slots[kind].items() and slots[other]["k"] == K
+    assert slots["prefill"]["at_once"] == FILL  # picked too, where none is stated
 
 
 @pytest.mark.parametrize("twelves, k", [(50, 4), (49, 2)])
@@ -353,11 +365,12 @@ def _no_longest_context(law):
     law["prefill"]["coefficients"].pop("longest_cached")
 
 
+def _no_longest_excess(law):
+    del law["prefill"]["coefficients"]["longest_excess"], law["prefill"]["at_once"]
+
+
 def _two_orders(law):
-    law["prefill"]["coefficients"]["longest_excess"] = 0
-    for facet in law["prefill"]["hull"]["facets"]:
-        facet.insert(-1, 0)
-    law["prefill"].update(order=SCHEDULED, at_once=1)
+    law["prefill"]["order"] = SCHEDULED
 
 
 def _old_decode(law):
@@ -377,6 +390,7 @@ def _old_decode(law):
         ),
         (lambda law: law.pop("operators"), "the law states no operators"),
         (_no_longest_context, "has it over .*longest_cached.*: fit the law again"),
+        (_no_longest_excess, "has it over .*longest_excess.*: fit the law again"),
         (_two_orders, "rows in two orders"),
         (lambda law: law["prefill"].pop("order"), "order"),
         (lambda law: law["decode"]["eager"].pop("slot"), "slot"),
