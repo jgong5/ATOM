@@ -441,6 +441,12 @@ def test_a_collective_spans_its_group():
     "kind, x, scales, reduces",
     [
         ("aiter.fused_allreduce_rmsnorm_.default", "inp", [], True),
+        (
+            "aiter.fused_allreduce_rmsnorm_quant_per_group_.default",
+            "inp",
+            [[64, 40]],
+            True,
+        ),
         ("aiter.tbo_fused_allreduce_rmsnorm.default", "x", [], True),
         ("aiter.tbo_fused_allreduce_rmsnorm_quant.default", "x", [[64, 40], [0]], True),
         ("atom.model_ops.layernorm:add_rms_norm", "x", [], False),
@@ -451,7 +457,14 @@ def test_a_collective_spans_its_group():
             False,
         ),
     ],
-    ids=["aiter", "tbo", "tbo-quant", "after-tbo-reduce", "after-tbo-reduce-quant"],
+    ids=[
+        "aiter",
+        "aiter-quant",
+        "tbo",
+        "tbo-quant",
+        "after-tbo-reduce",
+        "after-tbo-reduce-quant",
+    ],
 )
 def test_a_fused_all_reduce_norm_reduces_its_input_and_moves_each_tensor_once(
     kind, x, scales, reduces
@@ -476,6 +489,64 @@ def test_a_fused_all_reduce_norm_reduces_its_input_and_moves_each_tensor_once(
         {}, 2 * buffer + 5120 * 2 + written, (Collective(2, buffer),) * reduces
     )
     assert work(op, ONE, 1, "bf16").comm == ()
+
+
+FP8, K_NORM = "torch.float8_e4m3fn", {"x2": t([8, 512]), "x2_weight": t([512])}
+
+
+@pytest.mark.parametrize(
+    "given, outs, written",
+    [
+        # fp8 Q with an fp32 scale for each 128 of a row, then bf16 K
+        (K_NORM | {"quant_type": 4}, [[8, 12], [8, 512]], 12_288 + 384 + 8_192),
+        (
+            K_NORM | {"quant_type": 4, "e8m0_scale": True},
+            [[8, 12], [8, 512]],
+            12_288 + 96 + 8_192,
+        ),
+        (K_NORM, [[8, 512]], 24_576 + 8_192),
+        (K_NORM | {"quant_type": 0}, [[8, 512]], 24_576 + 8_192),
+        # no K: the scales, the normed rows kept in bf16, the new residual
+        (
+            {"quant_type": 4, "res1": t([8, 1536])},
+            [[8, 12], [8, 1536], [8, 1536]],
+            12_288 + 384 + 2 * 24_576,
+        ),
+    ],
+    ids=["decode", "e8m0", "no-quant", "quant-type-no", "residual"],
+)
+def test_mla_s_norm_writes_q_s_scales_only_where_it_quantizes(given, outs, written):
+    op = leaf(
+        "aiter._fused_rms_fp8_quant.default",
+        [[8, 1536], *outs],
+        x1=t([8, 1536]),
+        x1_weight=t([1536], role="weight"),
+        dtype_quant=FP8,
+        **given,
+    )
+    # Q and its weight, then K and its own or the residual
+    read = 24_576 + 3_072 + (8_192 + 1_024 if "x2" in given else 24_576)
+
+    assert work(op, ONE, 2, "bf16") == Work({}, read + written)
+
+
+def test_mla_s_decode_metadata_counts_its_row_tables_and_what_it_fills_whole():
+    # An 8-row decode of DeepSeek-V3; the other outputs are filled as far as the
+    # split over the compute units goes, so only these are counted.
+    op = leaf(
+        "aiter._get_mla_metadata_v1_impl.default",
+        seqlens_qo_indptr=t([9], I32),
+        seqlens_kv_indptr=t([9], I32),
+        kv_last_page_lens=t([8], I32),
+        work_metadata_ptrs=t([2], "torch.uint64"),
+        work_info_set=t([767, 8], I32),
+        work_indptr=t([257], I32),
+        reduce_indptr=t([513], I32),
+        reduce_final_map=t([512, 2], I32),
+        reduce_partial_map=t([510], I32),
+    )
+
+    assert work(op, ONE, 2, "bf16") == Work({}, (9 + 9 + 8) * 4 + 2 * 8 + 513 * 4)
 
 
 def test_the_tbo_all_reduce_is_priced_as_aiter_s_all_reduce_over_its_x():
