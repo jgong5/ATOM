@@ -28,7 +28,12 @@ from test_capture_ir import MAIN, _decoder, _ops
 
 from atom.utils import envs
 from compass.cost.artifacts import ArtifactStore, Kind, Topology
-from compass.engines.atom.capture.forward import V41_ATTENTION, V41_OPENED, V41_SCORERS
+from compass.engines.atom.capture.forward import (
+    V41_ATTENTION,
+    V41_OPENED,
+    V41_SCORERS,
+    V41_TRITON_ATTENTION,
+)
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 # `deepseek-ai/DeepSeek-V4.1-Flash` at the revision its `reference_manifest.json`
@@ -91,18 +96,22 @@ SCRATCH = (
 
 #: Each setup whose decode attends through an operator of DeepSeek-V4's, and
 #: that operator: a bf16 cache with V4.1's own kernel switched off, and an fp4
-#: one; then the first beside a DSpark drafter.
+#: one; then V4.1's own over an fp8 cache at gfx942, whose MoE and GEMM run
+#: Triton's kernels; then the first beside a DSpark drafter.
 ENV = "import os\nos.environ.update(ATOM_MONO_ENABLE='0', {}='{}')\n"
 FORCED = ENV.format("ATOM_FORCE_ATTN_TRITON", 1)
 OFF = ENV.format("ATOM_DSV41_A8W4_ATTN", "off")
 FP4 = "--width 16 -- --kv_cache_dtype fp4 --index-cache-dtype fp8"
+GFX942 = ENV.format("ATOM_USE_TRITON_MOE", 1) + ENV.format("ATOM_USE_TRITON_GEMM", 1)
 PA, V4 = "aiter.ops.triton.attention", "atom.model_ops.v4_kernels"
 TRITONS = {
     f"{PA}.pa_prefill_sparse:pa_prefill_sparse": (MONO, "gfx1250", FORCED),
     f"{V4}.paged_2src:_sparse_attn_v4_paged_2src_triton": (MONO, "gfx950", FORCED),
     f"{PA}.pa_decode_sparse:pa_decode_sparse": (FP4, "gfx1250", ""),
     f"{V4}.paged_decode:_sparse_attn_v4_paged_decode_triton": (FP4, "gfx950", OFF),
+    V41_TRITON_ATTENTION: ("--width 16 -- --kv_cache_dtype fp8", "gfx942", GFX942),
 }
+UNPACKS = "--prefill 512 1 -- --kv_cache_dtype fp8", "gfx942", GFX942
 DSPARK = " --method dspark --num-speculative-tokens 5 --spec-decode-acceptance-length 3"
 DRAFTED = MONO + DSPARK, "gfx1250", FORCED
 
@@ -153,6 +162,7 @@ TRACES = [
     *((MONO, "gfx950", p) for p in ("", BIND_FAILURE, BUILD_FAILURE, KERNELS)),
     *((MONOS, "gfx950", p) for p in (BIND_REFUSAL, SCRATCH)),
     *TRITONS.values(),
+    UNPACKS,
     DRAFTED,
 ]
 
@@ -210,7 +220,8 @@ def scored(layer):
     "attend, setup",
     [(V41_ATTENTION, (SHAPES + ARGS + ep, "gfx1250", "")) for ep in ("", EP4)]
     + list(TRITONS.items()),
-    ids=["ep_off", "ep4", "bf16_gfx1250", "bf16_gfx950", "fp4_gfx1250", "fp4_gfx950"],
+    ids=["ep_off", "ep4", "bf16_gfx1250", "bf16_gfx950", "fp4_gfx1250", "fp4_gfx950"]
+    + ["fp8_gfx942"],
 )
 def test_each_decode_layer_attends_through_its_own_leaves_stating_its_geometry(
     attend, setup, tmp_path_factory
@@ -232,6 +243,19 @@ def test_each_decode_layer_attends_through_its_own_leaves_stating_its_geometry(
             assert [op["stated"] for op in scorers] == [scored(index)]
         else:
             assert not scorers
+
+
+def test_a_prefill_that_unpacks_the_rows_a_selection_names_is_refused_by_name(
+    tmp_path_factory,
+):
+    # Its buffer is as long as the distinct pool rows the top-k's values name.
+    [(done, _)] = traced(tmp_path_factory, UNPACKS)
+
+    assert done.returncode and "published" not in done.stdout
+    refusal = last_line(done.stderr)
+    assert refusal.startswith("compass trace ops: prefill T=512 B=1: ATOM's attention")
+    assert "how many they are only a run's values tell" in refusal
+    assert "--kv_cache_dtype bf16" in refusal
 
 
 def test_a_dspark_draft_s_triton_attention_states_its_window_alone(tmp_path_factory):

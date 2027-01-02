@@ -14,7 +14,8 @@ binds the launches' slots by name (`ops.V41_NAMES`); the staging and the window
 write, which take no activation, read a ring a request and write a row a
 token. Rehearsed off the card (`v41_ops_rehearsal.py`) at gfx950 and gfx1250,
 each leaf of a prefill and a decode reaches its launch, but the cursors' copy
-to the host, which `measure ops` refuses by name.
+to the host, which `measure ops` refuses by name. At gfx942 a decode attends
+through ATOM's own operator, which takes both planes raw.
 """
 
 import json
@@ -35,6 +36,7 @@ from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 
 from compass.engines.atom.bench import ops
 from compass.engines.atom.capture import driverless
+from compass.engines.atom.capture.forward import V41_TRITON_ATTENTION
 
 ARCHES = ["gfx950", "gfx1250"]
 ATOM = "--kv_cache_dtype fp8"
@@ -44,7 +46,13 @@ SHAPES = {"prefill": "--prefill 512 1", "decode": "--width 16 --context 2048"}
 #: trace refuses by design at any KV dtype (#2560: `PeerEmbedding` has no
 #: contract), so its decode is traced and rehearsed on the path every other
 #: arch takes.
-ENV = {"gfx950": {"ATOM_MONO_ENABLE": "0"}, "gfx1250": {}}
+ENV = {
+    "gfx950": {"ATOM_MONO_ENABLE": "0"},
+    "gfx1250": {},
+    "gfx942": {"ATOM_USE_TRITON_MOE": "1", "ATOM_USE_TRITON_GEMM": "1"},
+}
+#: Each rehearsal; a gfx942 prefill does not trace.
+REHEARSED = [*((a, s) for a in ARCHES for s in SHAPES), ("gfx942", "decode")]
 PLANES = "atom.model_ops.attentions.deepseek_v41.planes"
 STAGE, WRITE = f"{PLANES}:_launch_stage_window", f"{PLANES}:_launch_write_planes"
 ROPE = "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window"
@@ -219,23 +227,27 @@ def test_a_ring_launch_reads_its_rings_whole_or_writes_a_row_a_token():
 
 @pytest.fixture(scope="module")
 def rehearsed(tmp_path_factory, model_dir):  # noqa: F811
-    """A prefill and a decode traced at each of `ARCHES` and `measure ops`
-    rehearsed off the card on each, at once: by arch and shape, its record of
-    each leaf (`v41_ops_rehearsal.py`)."""
+    """Each of `REHEARSED` traced and `measure ops` rehearsed off the card on
+    it, at once: by arch and shape, its record of each leaf
+    (`v41_ops_rehearsal.py`)."""
     prelude = {
         arch: "".join(f"import os; os.environ[{k!r}] = {v!r}\n" for k, v in env.items())
         for arch, env in ENV.items()
     }
-    shapes = " ".join(s.split(" --context")[0] for s in SHAPES.values())
-    keys = [(f"{shapes} -- {ATOM}", arch, prelude[arch]) for arch in ARCHES]
+    shapes = {a: {s: SHAPES[s] for b, s in REHEARSED if a == b} for a in ENV}
+    keys = [
+        (" ".join(p.split(" --context")[0] for p in points.values()) + f" -- {ATOM}",)
+        + (arch, prelude[arch])
+        for arch, points in shapes.items()
+    ]
     jobs = {}
-    for arch, (done, root) in zip(ARCHES, traced(tmp_path_factory, *keys)):
+    for arch, (done, root) in zip(shapes, traced(tmp_path_factory, *keys)):
         assert done.returncode == 0, done.stderr[-4000:]
         for name in ("tokenizer.json", "tokenizer_config.json"):
             shutil.copy(model_dir / name, root / "model" / name)
         atom = ["--model", root / "model", "-tp", "4", "--enforce-eager"]
         atom += ["--level", "0", *ATOM.split()]
-        for shape, point in SHAPES.items():
+        for shape, point in shapes[arch].items():
             out = root / f"{shape}.json"
             argv = [HARNESS, out, "--arch", arch, *point.split(), "--llc-mib", "512"]
             jobs[arch, shape] = out, argv + ["--store", root / "store", "--", *atom]
@@ -325,3 +337,26 @@ def test_each_layer_s_fp8_attention_binds_its_ratio_s_pool_and_row_pointers(
         kinds.add(gathered)
     assert ratios == set(RATIOS)
     assert kinds == ({False, True} if shape == "prefill" else {False})
+
+
+def test_gfx942_s_own_attention_binds_its_ratio_s_planes_lists_and_row_pointers(
+    rehearsed,
+):
+    """Before, it stated no geometry: a ratio's pool planes bound the window
+    ring and both row pointers ratio 0's first table, each by size alone."""
+    cache, ratios = "attn_metadata_builder.cache", set()
+    for r in rehearsed["gfx942", "decode"]:
+        if r["op"] != V41_TRITON_ATTENTION:
+            continue
+        ratio = json.loads(r["leaf"])["stated"]["compress_ratio"]
+        assert r["verdict"] == "reaches launch", r["why"]
+        assert r["bound"] == {
+            **{f"pool.{i}": f"{cache}.main_view.{ratio}.{i}" for i in (0, 1)},
+            **{f"kv.{i}": f"{RING}.{i}" for i in (0, 1)},
+            "kv_indices_prefix": f"attention_indices.{ratio}.0",
+            "kv_indptr_prefix": f"{TABLES}.{ratio}.0",
+            "kv_indices_extend": f"attention_indices.{ratio}.2",
+            "kv_indptr_extend": f"{TABLES}.{ratio}.1",
+        }
+        ratios.add(ratio)
+    assert ratios == set(RATIOS)

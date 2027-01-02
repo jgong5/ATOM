@@ -1327,6 +1327,11 @@ EXTRACTORS |= {
     "aiter.mla_sparse_prefill_v41.default": _v4_decode(
         "q", "attn_sink", "out", queries=_last
     ),
+    # ATOM's over the FP8 pool from a bf16 Q, its rows unpacked in registers.
+    "atom.model_ops.attentions.deepseek_v41.fp8_sparse_attention:"
+    "sparse_attn_v41_paged_2src_fp8kv": _v4_decode(
+        "query", "query", "attn_sink", queries=_last
+    ),
     # gfx950's FP8 attention fused with its Q's RoPE and its output's inverse
     # RoPE and MXFP8 cast: Q comes in bf16, but its products are counted at
     # FP8, the faster rate, so the count stays a lower bound. Its rotary
