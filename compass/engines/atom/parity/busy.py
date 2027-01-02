@@ -407,7 +407,8 @@ def floored(record, floor) -> list[dict]:
     drafts = (engine.get("speculative") or (None, 0))[1]
     held = population_steps([run], drafters=True, stage=stage, run_drafts=drafts)
     for shape, line in held:
-        shapes[line["step"]].append(str(shape))
+        if shape.phase == "prefill" or not line["is_dummy_run"]:
+            shapes[line["step"]].append(str(shape))
     rows = []
     for s, ranks in zip(read_jsonl(record), drafter(run, stage)):
         at, best, why = shapes[s["step"]], {}, defaultdict(set)

@@ -252,8 +252,13 @@ and under DP each leaf of a decode's drafter's graphs a run asks at its
 later passes' G at that G and the rows it ran there (`_drafter_at`), in
 place of its own shape's point, and each leaf of a decode step's shape
 stating G that the graphs at its width do not hold, those that hold G
-(`fit.ops.holds_g`) among them, at that shape,
-at the steps' lowest and highest row context (`_rows`); then each rung's and
+(`fit.ops.holds_g`) among them, at that shape, but for MORI's where every rank
+sends alike, which move a rung's bytes (`exchange_at`),
+and at a decode's rows no rung has, each leaf `fit ops` reads between no two
+rungs (`_unread`),
+at the steps' lowest and highest row context (`_rows`), and but for a
+collective at an idle rank's, its dummy forward's, at the rows it was padded
+to, each such point marked in plan.jsonl (`at_rest`); then each rung's and
 decode micro-batch's routed leaf whose ids are every row its MoE runs, a
 drafter's aside, at each count of real rows its MoE ran (`_real`) and at one
 row's tokens; then each leaf of a kind those show depends on context
@@ -261,7 +266,8 @@ row's tokens; then each leaf of a kind those show depends on context
 of the steps' row contexts, and, when some step's rows are ragged, at a
 shape of more than one row on ragged rows too (`_means`): the first at the
 context, the rest sharing a mean, each `GRID`th of it from the least the rows
-hold; and each prefill family (`_family`), under a speculative drafter each
+hold, at rows no rung has those around its own steps' means alone (`_around`);
+and each prefill family (`_family`), under a speculative drafter each
 leaf of its own prefill shape past a step's that the step's graphs do not
 hold too, at its rows padded to its W, and under DP each leaf of a prefill's
 drafter's graphs at each G a run asks it at, its later passes' among them
@@ -358,6 +364,7 @@ from compass.pricing.op.exchange import (
     _split,
     _values,
     _widest,
+    at_rest,
     at_rows,
     exchange,
     exchange_at,
@@ -4695,15 +4702,30 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                 own[shape].add((output, draft))
             if part == DRAFT:
                 draft_lines.setdefault(shape, (line, set()))[1].add(output)
+
+    # by each row count a decode step's graphs run at: an idle rank's contexts,
+    # its dummy forward's row holding none past the tokens it decodes, and every
+    # other rank's means. `busy` holds no idle rank's step, so it moves no context
+    # a busy rank is measured at
+    idle, ratios, busy = defaultdict(set), defaultdict(set), []
+    for line, reads in steps:
+        part, shape = reads[0][:2]
+        if shape.phase != "decode":
+            continue
+        rests = all(c <= q for q, c, _ in line["rows"])
+        for _, s, *_ in reads:
+            for rows in (s.tokens, s.seqs, s.width or s.seqs):
+                if rests:
+                    idle[rows].update(_rows(line, s.seqs))
+                else:
+                    ratios[rows].add(_mean(line, rows))
+        if not rests and not part:
+            busy.append((shape, line))
     steps = [(reads[0][1], line) for line, reads in steps if not reads[0][0]]
-    contexts = [
-        c for s, line in steps if s.phase == "decode" for c in _rows(line, s.seqs)
-    ]
+    contexts = [c for s, line in busy for c in _rows(line, s.seqs)]
     if not contexts:
         raise ValueError("the --plan records hold no decode step to read contexts of")
-    ragged = any(
-        _mean(line, s.seqs) < PERMILLE for s, line in steps if s.phase == "decode"
-    )
+    ragged = any(round(_mean(line, s.seqs)) < PERMILLE for s, line in busy)
     # the ladder at the drafts each decode step verifies: a producer's, none
     verifies = dict.fromkeys(s.verifies for s, _ in steps if s.phase == "decode")
     ladder = schedulable_ladder(config)
@@ -4724,10 +4746,14 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     # a decode step stating G: the leaves its width's graphs lack, those that
     # hold G among them, at its shape; a run prices the others at the width.
     # Both ordered as found, not by a per-process string hash
-    gathered = dict.fromkeys(
-        s for s, _ in steps if s.phase == "decode" and s.gathered is not None
-    )
-    apart = dict.fromkeys([*own, *gathered])
+    gathered = defaultdict(set)  # each with the most tokens a rank of its group ran
+    eager = {}  # a decode step stating none, at no rung: eager, at its own rows
+    for s, line in steps:
+        if s.phase == "decode" and s.gathered is not None:
+            gathered[s].add(line.get("group_max_tokens"))
+        elif s.phase == "decode" and s._replace(micro_batch=False) not in rungs:
+            eager[s] = None
+    apart = dict.fromkeys([*own, *gathered, *eager])
     # first, so a graph only `trace ops --population` traces refuses before any
     # point; the rungs too, which a decode's drafter's leaf below may join
     widths = {
@@ -4737,18 +4763,31 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     }
     shapes = prefills | set(apart) | widths | set(rungs)
     _load(store, config, args.store, shapes, graphs, None, atom_args, args.plan, own)
-    between = {}  # by a micro-batch's width no rung has, the leaves asked there
+    at_width = dict(graphs)  # the loop below cuts `graphs` down
+    between = {}  # by a decode's width no rung has, the leaves asked there
     for s in apart:
         if s.phase == "prefill":
             prefills.add(s)
             continue
         at = decode(s.seqs)._replace(verifies=s.verifies)
-        width = graphs[at]
-        if s.micro_batch and at not in rungs:
+        width = at_width[at]
+        if at not in rungs:
             between.setdefault(at, {}).update(
                 (sig, leaf) for sig, leaf in graphs[s].items() if sig in width
             )
-        graphs[s] = {sig: leaf for sig, leaf in graphs[s].items() if sig not in width}
+        # where every rank sends alike MORI moves a rung's bytes (`exchange_at`)
+        graphs[s] = {
+            sig: (op, n)
+            for sig, (op, n) in graphs[s].items()
+            if sig not in width
+            if s not in gathered
+            or not op["op"].startswith(MORI)
+            or any(
+                exchange_at(op, exchange(op), s.gathered, most) != exchange(op)
+                for most in gathered[s]
+            )
+        }
+    graphs.update({at: {} for at in between})
     # a leaf of a drafter's graphs is a point at each shape a run asks it at
     # (`_drafter_at`), its later passes' under DP among them: a prefill's at
     # their G, a decode's at their batch and G; and at its own shape only
@@ -4774,19 +4813,16 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                     graphs.setdefault(at, {})[sig] = leaf
                     moved[at] = None
     prefills |= {s for s in moved if s.phase == "prefill"}
-    # a run asks a micro-batch's leaves that hold no G at its own rows: where no
-    # rung has them, only the leaves `fit ops` reads off no rungs are points there
-    stated = {r: _integers(graphs[r]) for r in rungs} if between else {}
+    # a run asks a decode's leaves that hold no G at its own rows: where no rung
+    # has them, only the leaves `fit ops` reads off no rungs are points there
+    near = [(r.seqs, _integers(graphs[r])) for r in rungs] if between else []
     for at, held in between.items():
-        near = [
-            (r.seqs, read) for r, read in stated.items() if r.verifies == at.verifies
-        ]
-        kept = graphs[at] if at in own or at in moved else {}
-        graphs[at] = kept | _unread(held, at.seqs, near)
+        graphs[at] |= _unread(held, at.seqs, near)
         moved[at] = None
     # a run resumed into `out` keeps the rounds an earlier one wrote there
     rounds = [int(d.name[5:]) for d in out.glob("round*") if d.name[5:].isdigit()]
     first, layout = max(rounds, default=-1) + 1, layout_of(config)
+    asked, rested = set(), set()  # the points a busy rank asks, and an idle one
 
     def measure_round(want, n):
         dependent = _dependent(done.values())
@@ -4796,16 +4832,20 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
             found = {}
             for sig, (op, instances) in graphs[shape].items():
                 fam = _family(shape, context, op["op"], sig, dependent)[0]
-                if (
-                    (str(shape), context, sig) in done
-                    or families
-                    and fam not in families
-                ):
+                point = str(shape), context, sig
+                # None asks every leaf, a family in a tuple an idle rank's alone
+                works = None in families or fam in families
+                rests = (fam,) in families
+                if works:
+                    asked.add(point)
+                if rests:
+                    rested.add(point)
+                if point in done or not (works or rests):
                     continue
                 drawn = at_reach(reach, shape, op)
                 at = key(shape, context, sig, exchange(op) is not None, drawn)
                 if store.directory_for(at).exists():
-                    done[str(shape), context, sig] = _stored(store, at, shape)
+                    done[point] = _stored(store, at, shape)
                 else:
                     found[sig] = op, instances
             todo += [(shape, context, found)] if found else []
@@ -4818,6 +4858,10 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         (into := out / f"round{first + n}").mkdir()
         publish(store, key, config, run, command, results, into)
         done.update((_point(r), r) for r in results)
+        # which ranks ask it is this plan's to say, so the store holds no such mark
+        for point, r in done.items():
+            if point in rested:
+                r["idle"] = point not in asked
         with (out / "plan.jsonl").open("w") as lines:
             for r in done.values():
                 if "refused" not in r:  # a refused point is not in the store
@@ -4830,15 +4874,23 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         *rungs,
         *sorted({s for s in [*own, *moved, *gathered] if s.phase == "decode"}, key=str),
     ]
-    measure_round(
-        {(s, c): None for s in decodes for c in (min(contexts), max(contexts))}, 0
-    )
+    want = defaultdict(set)
+    for shape in decodes:
+        for c in (min(contexts), max(contexts)):
+            want[shape, c].add(None)
+        for c in sorted(idle.get(shape.seqs, ())):
+            for sig, (op, _) in graphs[shape].items():
+                if not exchange(op):
+                    want[shape, c].add((_family(shape, c, op["op"], sig, {})[0],))
+    measure_round(want, 0)
     dependent, want = _dependent(done.values()), defaultdict(set)
     for shape in decodes:
         for sig, (op, _) in graphs[shape].items():
             if dependent.get(op["op"], True) and not exchange(op):
+                means = _means(shape.tokens) if ragged else []
+                if shape in between:  # no other row count reads its points
+                    means = _around(means, ratios[shape.tokens])
                 for c in _ladder(contexts):
-                    means = _means(shape.tokens) if ragged else []
                     for at in [c, *((c, m) for m in means)]:
                         fam = _family(shape, at, op["op"], sig, dependent)[0]
                         want[shape, at].add(fam)
@@ -4869,7 +4921,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
             op = shape in real and graphs[held][sig][0]
             if not op or routed_rows(op) != full or op.get("drafted"):
                 continue
-            if context != min(contexts) and not dependent.get(r["op"], True):
+            moves = dependent.get(r["op"], True)
+            if at_rest(r) or context != min(contexts) and not moves:
                 continue
             for n in sorted({tokens, *real[shape]}):
                 if n < full:
@@ -4877,6 +4930,11 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                     graphs.setdefault(at, {})[sig] = graphs[held][sig]
                     fam = _family(at, context, r["op"], sig, dependent)[0]
                     want[at, context].add(fam)
+                    down = dependent.get(("idle", r["op"]), moves)
+                    rests = idle.get(shape.seqs, ()) if down else ()
+                    for c in sorted(rests):
+                        fam = _family(at, c, r["op"], sig, dependent)[0]
+                        want[at, c].add((fam,))
     seen = defaultdict(dict)
     for shape in sorted(prefills, key=str):  # G and W are None or a count
         for sig, (op, _) in graphs[shape].items():
@@ -4915,7 +4973,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         n += 1
         want = cached_ladder(top_only=False) if n == 2 else {}
         dependent = _dependent(done.values())
-        families = _families(done.values(), dependent)
+        families = _families((r for r in done.values() if not at_rest(r)), dependent)
         want = want or _densify(families, tried, step_tokens, dependent, drafts)
         want = want or _filled(families, tried, config.max_model_len)
     kinds = Counter(r["op"] for r in done.values() if "refused" not in r)
@@ -4987,7 +5045,7 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
     from compass.cost.artifacts import ArtifactRefusal
     from compass.cost.provenance import Refusal
     from compass.engines.atom.capture.forward import decode
-    from compass.pricing.op.fit.ops import PriceList, fit, held_out, ran_counts
+    from compass.pricing.op.fit.ops import PriceList, at_g, fit, held_out, ran_counts
     from compass.pricing.op.op_graph import band, counted_rows
 
     steps = parts(names, config)
@@ -5003,6 +5061,15 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
     targets = {shape for _, reads in steps for part, shape, *_ in reads if not part}
     _load(store, config, root, targets, {}, arch, atom_args, names)
 
+    def measured(at, op, sig):
+        """A leaf's `_family`, at no G where points were measured there alone."""
+
+        def family(g):
+            found = _family(at._replace(gathered=g), None, op, sig, dependent)
+            return found if g is None or found[0] in axes else None
+
+        return at_g(family, at.gathered)
+
     @functools.cache
     def families(shape, output, draft, own):
         try:  # a target's graph at output as `graph` reads it by default
@@ -5015,7 +5082,7 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
         except ArtifactRefusal as refused:
             return refused.what
         return [
-            (op["op"], *_family(at, None, op["op"], sig, dependent), op, at)
+            (op["op"], *measured(at, op["op"], sig), op, at)
             for sig, (op, _) in leaves(region).items()
             for at in [width if sig in held else shape]
         ]
@@ -5151,19 +5218,23 @@ def _unread(leaves: dict, rows: int, rungs) -> dict:
     between no two of `rungs`, each its rows and its graph's leaves (`_integers`):
     it reads one at each rung that holds its integers, but for those that are the
     rows there, or one more, as they are here. A collective it reads over its
-    bytes."""
+    bytes, which each rung holds."""
+    from compass.pricing.op.fit.ops import _ints, skeleton
+
     unread = {}
     for sig, leaf in leaves.items():
-        ((skel, (ints,)),) = _integers([sig]).items()
+        skel = skeleton("decode", sig)
+        ints = _ints(json.loads(sig))
         at = [
             n
             for n, found in rungs
-            if any(
+            if exchange(leaf[0])
+            or any(
                 all(a == b or a - n == b - rows in (0, 1) for a, b in zip(got, ints))
                 for got in found.get(skel, ())
             )
         ]
-        if not exchange(leaf[0]) and not (at and min(at) < rows < max(at)):
+        if not (at and min(at) < rows < max(at)):
             unread[sig] = leaf
     return unread
 
@@ -5250,11 +5321,11 @@ def _real(line) -> int | None:
     return real_rows(own, line.get("moe_rows"), line.get("moe_tokens"), dummies)
 
 
-def _mean(line, rung: int) -> int:
+def _mean(line, rung: int) -> float:
     """A decode step's rows' mean context over its rung, a pad row holding
     none, in `PERMILLE` of their max."""
     contexts = [row[1] for row in line["rows"]]
-    return round(PERMILLE * sum(contexts) / (rung * max(contexts)))
+    return PERMILLE * (sum(contexts) / rung) / max(contexts)
 
 
 def _means(rung: int) -> list:
@@ -5265,6 +5336,19 @@ def _means(rung: int) -> list:
     least = round(PERMILLE / rung)
     grid = (round(PERMILLE * k / GRID) for k in range(1, GRID))
     return [least, *(m for m in grid if m > least)] if rung > 1 else []
+
+
+def _around(means: list, ratios) -> list:
+    """Those of `means`, in order, on either side of each of `ratios`, where rows
+    alike lie past the last of them."""
+    means = [*means, PERMILLE]
+    near = {
+        means[i]
+        for x in ratios
+        for i in (bisect.bisect_right(means, x) - 1, bisect.bisect_left(means, x))
+        if 0 <= i < len(means)
+    }
+    return sorted(near - {PERMILLE})
 
 
 def _point(record) -> tuple:

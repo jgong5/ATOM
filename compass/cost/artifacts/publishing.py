@@ -60,12 +60,14 @@ def op_points(store, dirs) -> tuple[list[dict], dict, dict]:
     configuration, and the `price_list` key fields they name: their model,
     platform and source root at the layout each line states."""
     points, keys, named, config = {}, {}, {}, None
+    idle = {}  # by token, whether no listing plan's busy rank asks it (`at_rest`)
     key_of = store.keys_by_token(Kind.OP_MEASUREMENT)
     for d in dirs:
         run = json.loads((d / "run.json").read_text())
         engine = json.loads((d / "engine.json").read_text())
         config = {**run_fields(run, d / "run.json"), "engine_config": engine}
         config |= {k: run[k] for k in ("stack", "host_key", "ptl")}
+        marks = {}
         lines = sorted(d.glob("round*/ops.jsonl")) or [d / "ops.jsonl"]
         lines += [d / "plan.jsonl"] if (d / "plan.jsonl").is_file() else []
         for line in itertools.chain(*(f.read_text().splitlines() for f in lines)):
@@ -83,9 +85,11 @@ def op_points(store, dirs) -> tuple[list[dict], dict, dict]:
                 entry = store.read(key)
                 rank = entry.topology.ranks()[0]
                 points[key] = json.loads(entry.read_member("point", rank, "json"))
+            marks[token] = record.get("idle", False)  # plan.jsonl's is last
             fields = {k: v for k, v in keys[token].values.items() if k != "point"}
             fields |= record["layout"]
             named.setdefault(json.dumps(fields, sort_keys=True), d)
+        idle |= {t: mark and idle.get(t, True) for t, mark in marks.items()}
     if not points:
         raise ValueError("these directories list no measured point")
     if len(named) > 1:
@@ -93,6 +97,9 @@ def op_points(store, dirs) -> tuple[list[dict], dict, dict]:
             f"the points name {len(named)} price lists, by key fields: "
             + "; ".join(f"{k} in {d}" for k, d in named.items())
         )
+    for token, alone in idle.items():
+        if alone:
+            points[keys[token]]["idle"] = True
     return list(points.values()), config, json.loads(next(iter(named)))
 
 

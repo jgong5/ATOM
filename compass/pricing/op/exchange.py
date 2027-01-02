@@ -146,6 +146,13 @@ def _split(context) -> tuple:
     return tuple(context) if isinstance(context, (tuple, list)) else (context, None)
 
 
+def at_rest(point) -> bool:
+    """Whether an idle rank's dummy forward alone asks a `point`, as the plan that
+    lists it marks it (`bench.ops.plan`): a busy rank's price is read from no such
+    point. A plan from before the mark lists every point as a busy rank's."""
+    return bool(point.get("idle"))
+
+
 def _specs(args):
     """Each tensor argument in `args`, by its slot path."""
     return [(p, v) for p, v in _values(args) if isinstance(v, dict) and "role" in v]
@@ -285,7 +292,9 @@ def exchange_at(op: dict, ex: list, gathered, largest=None) -> list:
     times that sender's rows: `largest` where the caller states them, a
     run's step its DP group's most tokens, but never under this rank's; else
     the most `peers.split` gives a rank of G, as the capture splits it. `ex`
-    for any other leaf or shape."""
+    for any other leaf or shape, and where `largest` of every rank make up G,
+    as the ranks' padded rows of a micro-batch do: they send alike, as at a
+    shape stating none."""
     if gathered is None or not op["op"].startswith(MORI):
         return ex
     from compass.pricing.op.capture.peers import split
@@ -293,6 +302,8 @@ def exchange_at(op: dict, ex: list, gathered, largest=None) -> list:
     rows, ep, most = _mori_counts(op)
     if largest is None:  # the peers split the rest evenly
         largest = max(split(gathered, rows, gathered * ep // most))
+    elif largest * ep == most:
+        return ex
     fam, nbytes = json.loads(ex[0])[1], ex[1] // most * ep * max(largest, rows)
     return [json.dumps(["exchange G", fam], sort_keys=True), nbytes]
 
@@ -307,15 +318,21 @@ def _dependent(records) -> dict:
     cached tokens moves with its rows, its points there compared by their
     leaves as their family reads them (`fit.ops.prefill_leaf`): ATOM's runner
     sizes a kernel's metadata from the rows, so one family's leaves differ by
-    B."""
+    B. An idle rank's points (`at_rest`) judge its own price alone, keyed
+    ``("idle", name)``, beside the busy ranks' points."""
     from compass.pricing.op.fit.ops import prefill_leaf, shape_counts
 
+    records = list(records)
+    rested = {r["op"] for r in records if at_rest(r)}
     by = defaultdict(list)
     for r in records:
         if "refused" in r:
             continue
         if r["shape"].startswith("decode"):
-            by[r["op"], r["shape"], r["leaf"]].append(r)
+            if r["op"] in rested:
+                by[("idle", r["op"]), r["shape"], r["leaf"]].append(r)
+            if not at_rest(r):
+                by[r["op"], r["shape"], r["leaf"]].append(r)
         else:
             by[("prefill", r["op"]), r["shape"], r["leaf"]].append(r)
             at = shape_counts(r["shape"])["T"], r["context"]
@@ -329,6 +346,8 @@ def _dependent(records) -> dict:
             spread = max(cold) - min(cold)
             moved = spread > max(CONTEXT_MOVES * max(cold), CONTEXT_FLOOR_NS)
             kinds[kind] = kinds.get(kind, False) or moved or len(kernels) > 1
+    for kind in [k for k in kinds if k[0] == "idle"]:  # read as a busy rank's is
+        kinds[kind] |= kinds.get(kind[1], True)
     return kinds
 
 

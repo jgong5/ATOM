@@ -184,7 +184,7 @@ def _gathering(shape: Shape) -> Shape:
 
 def population_shapes(names, tbo=False, run_drafts=0, tbo_decode=False):
     """The shape of each step the record directories `names` hold, a DP
-    rank's dummy forward at a step its group prefills or splits among them; under
+    rank's dummy forward at a step its group prefills or decodes; under
     two-batch overlap (`tbo`) a split step's two
     micro-batches' (`population_steps`), and its whole step's under a drafter
     of `run_drafts` tokens; each drafter's too."""
@@ -233,8 +233,9 @@ def population_steps(
     line holding a prefill row, is one row of one token that samples, in each
     micro-batch of a split step too, at no
     padded width, as the op-level backend prices that rank
-    (`step_linear.dummy_view`); one at a decode step its group splits is its two
-    micro-batches, as a peer's are; any other dummy forward is no step."""
+    (`step_linear.dummy_view`); one at a decode step is a step as a peer's is,
+    its one row padded as its group's are, or the two micro-batches of a split
+    one; one whose line states no row is no step."""
     from compass.cost.features import provider
     from compass.cost.records import (
         group_draft_widths,
@@ -274,8 +275,6 @@ def population_steps(
                 if not held[0][2]:
                     line = line | {"rows": [[1, 1, False]], "produces_output": True}
                     line |= {"draft_bs": None, "target_bs": None}
-                elif not (tbo_decode and line.get("tbo_tokens")):
-                    continue
             line["group_dummies"] = dummies[line["step"]]
             if dp > 1:
                 line["group_max_tokens"] = peaks[line["step"]]

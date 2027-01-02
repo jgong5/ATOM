@@ -89,9 +89,9 @@ def test_a_prefill_dummy_s_shape_is_listed_as_the_op_backend_reads_it(tmp_path, 
 
 
 @pytest.mark.parametrize(
-    "dummy", [{"rows": [[1, 1, True]]}, {}], ids=["decode-row", "no-row"]
+    "dummy, steps", [({"rows": [[1, 1, True]]}, 2), ({}, 1)], ids=["decode-row", "none"]
 )
-def test_a_dummy_that_runs_no_prefill_row_lists_no_step(tmp_path, dummy):
+def test_a_dummy_that_decodes_a_row_lists_a_step_as_its_peer_s(tmp_path, dummy, steps):
     decode = {"rows": [[1, 90, True]], "moe_rows": 2}
     record = _record(tmp_path, decode, {"is_dummy_run": True} | dummy)
-    assert list(map(str, population_shapes([record]))) == ["decode B=1"]
+    assert list(map(str, population_shapes([record]))) == ["decode B=1"] * steps
