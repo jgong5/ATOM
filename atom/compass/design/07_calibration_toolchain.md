@@ -1685,11 +1685,14 @@ traces 0 to 255), projected from that round's step times
 | Segment | Points | Steps | Step time | Total |
 |---|---|---|---|---|
 | server start | | | | 125 s |
-| A | 16,384 | 2,195 rounds | 1.70 s | 3,732 s |
+| A | 17,556 | 2,195 rounds | 1.70 s | 3,732 s |
 | B, two rows | 768 | 96, 64 split | 3.97 s unsplit, 5.10 s split (medians) | 453 s |
 | B, TBO halves | 24 | 3 split | 5.10 s | 15 s |
 | B, chunked | 3,091 | 390: 246 on one earlier chunk, 36 each on 2, 4, 8 and 15 | 8.31 s on one, 2.1 s more for each further chunk | 5,131 s |
-| first round | 20,267 | | | 9,456 s, 2.63 h |
+| first round | 21,439 | | | 9,456 s, 2.63 h |
+
+Segment A's points are its 16,384 counts and 1,172 rows of one token, each keeping one round
+whole; they add no round, so its time stays as projected without them.
 
 The 2.1 s is a 16,384-token forward on a 32k to 131k context, flat across that range;
 past 131k it is unmeasured. Rounds 2 and 3 resent their few points in about 3 min each,

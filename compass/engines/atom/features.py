@@ -61,6 +61,7 @@ from compass.pricing.step.launch import (
     short_on,
     short_value,
 )
+from compass.pricing.step.step_labels import empty_dummies
 
 #: A step's routes: the mono kernels; the mono kernels with the original
 #: MegaMoE as their MoE (`experts_mega`, a target's only); the original path.
@@ -462,7 +463,8 @@ def tbo_split(lines):
     prefill. A decoding rank casts no prefill vote, so the step does not split.
     An idle rank, one with no rows or a dummy run, votes on the two tokens ATOM
     gives it, or one beside a peer of one, which cannot split itself. A dummy run
-    that states no `moe_tokens` predates that and votes on its row."""
+    of an older ATOM scheduled its row and votes on it: its step's `moe_tokens`
+    counts that row, or is not stated (`step_labels.empty_dummies`)."""
     from atom.utils.tbo import ubatching
 
     local = []
@@ -470,7 +472,7 @@ def tbo_split(lines):
         tokens = sum(q for q, _, d in s["rows"] if not d)
         if s["rows"] and not tokens:
             return None
-        if not s["rows"] or s.get("is_dummy_run") and "moe_tokens" in s:
+        if not s["rows"] or s.get("is_dummy_run") and empty_dummies(s, lines):
             tokens = max(tokens, 2)
         local.append(ubatching.prefill_tbo_vote(tokens))
     meets, can, first, second = zip(*local)

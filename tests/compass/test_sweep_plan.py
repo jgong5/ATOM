@@ -155,11 +155,12 @@ def test_an_idle_rank_splits_with_its_group_as_atom_splits_it(
 
     dummy = {"rows": [(1, 1, False)], "is_dummy_run": True}
     assert _synced(monkeypatch, tokens, decoding) == split
-    # The plan's idle rank, and a record's.
-    assert read({"rows": []}) == read(dummy | {"moe_tokens": 1003}) == split
-    # A record from before ATOM gave an idle rank a second token, which one
-    # token kept whole.
-    assert read(dummy) is None
+    # The plan's idle rank, and a record's, whose `moe_tokens` leaves it out.
+    scheduled = sum(tokens)
+    assert read({"rows": []}) == read(dummy | {"moe_tokens": scheduled}) == split
+    # A record of an older ATOM, whose dummy scheduled its one token and so kept
+    # the step whole: `moe_tokens` counts that token, or is not stated.
+    assert read(dummy | {"moe_tokens": scheduled + 1}) is read(dummy) is None
 
 
 @pytest.mark.parametrize("ranks, rounds", [(2, 769), (8, 138)])
@@ -178,10 +179,12 @@ def test_steps_split_by_atoms_rule_and_a_row_of_one_token_keeps_a_round_whole(
     splits = {n: _synced(monkeypatch, t) is not None for n, t in tokens.items()}
     a = [n for n, s in steps.items() if s[0].split is None]
     # ATOM runs every A round whole. One reaching the minimum would split, so it
-    # holds a row of one token beside its counts; every count runs once.
+    # holds a row of one token beside its counts, behind no parked decode; every
+    # count runs once.
     assert len(a) == rounds and not any(splits[n] for n in a)
     past = [[t for t in tokens[n] if t] for n in a if max(tokens[n]) >= TBO_MIN - 1]
     assert past[0][-2:] == [511, 1] and {t[-1] for t in past} == {1}
+    assert not any(p.held for n in a for p in steps[n])
     counts = [t for n in a for t in tokens[n] if t > 1]
     assert counts == list(range(2, 1025))
     # A B step is planned split where ATOM splits it, one with an idle rank and
