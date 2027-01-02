@@ -1095,6 +1095,8 @@ Owner's [ruling on #1489](https://github.com/jgong5/ATOM/issues/1489#issuecommen
   DeepSeek-V4.1's sparse attention (`capture.forward.V41_ATTENTION`, over its FP8 pool
   `V41_FP8_ATTENTION`, and on gfx950 `V41_FUSED_ATTENTION`, which also rotates and
   quantizes its query and casts its output, [#4603](https://github.com/jgong5/ATOM/issues/4603),
+  on gfx942 `V41_TRITON_ATTENTION`, whose prefill is refused by name,
+  [#7088](https://github.com/jgong5/ATOM/issues/7088),
   or a bf16 kernel of `V4_ATTENTIONS` that ATOM runs in their place,
   [#7045](https://github.com/jgong5/ATOM/issues/7045)),
   its index lists sized as V4's, states the same three of its

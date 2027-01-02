@@ -666,7 +666,12 @@ _FP8_ATTENTIONS = (
     "aiter.mla_sparse_prefill_v41.default",
     "aiter._fused_norm_rope_attn_rope_cast_fwd.default",
 )
-_ATTENTIONS = *dict.fromkeys(f for f, _ in V4_SHARED), *_FP8_ATTENTIONS
+# and ATOM's own over that pool, where aiter has none, which takes its planes raw
+_TRITON = (
+    "atom.model_ops.attentions.deepseek_v41.fp8_sparse_attention:"
+    "sparse_attn_v41_paged_2src_fp8kv"
+)
+_ATTENTIONS = *dict.fromkeys(f for f, _ in V4_SHARED), *_FP8_ATTENTIONS, _TRITON
 _DEFERRED = "atom.model_ops.decode_input_ids:fill_deferred_decode_ids"
 # an FP8 prefill's window staging, as `planes.prefill_window` splits it
 # (`_staging`): the launch that stages each request's ring into it, and the
@@ -716,6 +721,8 @@ V41_NAMES = {
         for i, slot in enumerate(("data", "scale"))
     },
     **{(f, "pool"): (f"{_RING}.0", f"{_RING}.1") for f in _ROPES},
+    (_TRITON, "kv"): (f"{_RING}.0", f"{_RING}.1"),
+    (_TRITON, "pool"): (f"{_MAIN}.{{ratio}}.0", f"{_MAIN}.{{ratio}}.1"),
     # its pool raw, paged, where its compressor writes the ratio's rows
     **{
         (_FUSED, slot): f"{_ROWS}.{{ratio}}.{i}"
