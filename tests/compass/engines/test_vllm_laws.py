@@ -762,6 +762,7 @@ def test_a_recordings_long_prompts_have_cached_text_before_the_longest_alone(
     for tokens, [prompt] in last:
         new, cached = split(prompt)
         assert tokens == 1 and 256 <= new <= 3072 and cached >= 25000
+    assert max(split(prompt)[0] for _, [prompt] in last) > 2000
 
 
 def test_an_encode_timed_on_two_texts_states_a_characters_rate(monkeypatch, tmp_path):

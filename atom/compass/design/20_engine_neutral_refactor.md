@@ -1265,26 +1265,31 @@ text. `vllm_laws.py record` now ends each load but the pair's with 80 prompts mo
 behind 25,000 to 84,000 cached. It times 20 of them, and no earlier step moves. These were recorded in short starts
 of their own, and both forms were fitted on them and the stored recordings together by the same code, each load held out. The
 [rule posted first](https://github.com/jgong5/ATOM/issues/7124#issuecomment-8301987570): vLLM takes both columns if the
-held-out p90 of all prompt steps rises by at most one point at each of TP1, TP2 and DP2. It rises at none. One column →
-both, then the steps:
+held-out p90 of all prompt steps rises by at most one point at each of TP1, TP2 and DP2. It rises at DP2 alone, by 0.1
+points. One column → both, each at the `at_once` of its own law, then the steps:
 
-| Prompt steps | TP1 | TP2 | DP2 |
+| Prompt steps | TP1, at 256 | TP2, at 256 | DP2, at 64 |
 |---|---|---|---|
-| All, p90 | 14.2% → 13.0%, 484 | 15.4% → 13.6%, 519 | 13.8%, both, 510 |
-| 256 to 3,072 new behind 25,000 or more cached, p90 | 18.4% → 11.4%, 46 | 41.5% → 21.5%, 44 | 12.9% → 11.9%, 44 |
-| The same, median of the signed errors | +2.9% → −0.3% | +5.5% → +1.5% | +2.0% → +0.4% |
-| All the others, p90 | 13.9%, both, 438 | 12.7% → 12.0%, 475 | 13.8%, both, 466 |
-| Lone prompts, p90 | 7.6% → **8.0%**, 229 | 13.9% → 9.6%, 225 | 8.7% → **9.3%**, 231 |
-| Lone prompts, median | 2.3% → 1.4% | 4.7% → 1.9% | 2.9% → 2.2% |
+| All, p90 | 14.2% → 13.0%, 484 | 15.4% → 13.6%, 519 | 13.8% → **13.9%**, 510 |
+| 256 to 3,072 new behind 25,000 or more cached, p90 | 18.4% → 14.7%, 46 | 41.5% → 21.5%, 44 | 12.9% → **17.2%**, 44 |
+| The same, median of the signed errors | +2.9% → +0.4% | +5.5% → +1.5% | +2.0% → +1.5% |
+| The same, median | 4.7% → **5.5%** | 9.6% → 8.2% | 5.1% → **5.7%** |
+| All the others, p90 | 13.9% → 12.8%, 438 | 12.7% → 11.9%, 475 | 13.8% → 13.6%, 466 |
+| Lone prompts, p90 | 7.6% → 6.7%, 229 | 13.9% → 9.6%, 225 | 8.7% → 8.0%, 231 |
+| Lone prompts, median | 2.3% → 1.4% | 4.6% → 1.9% | 2.9% → 2.2% |
 
-- *Worse, in bold:* the p90 of lone prompts rises by 0.3 points at TP1 and 0.6 at DP2, while their median falls.
+- *Worse, in bold:* at DP2 the short prompts behind long cached text, the steps the second column is for, get worse: their
+  p90 rises by 4.2 points. Those of 272 to 300 new tokens were priced 8% to 11% short and are now 12% to 18% short, while
+  those of 530 to 627, 21% to 28% long, still are 19% to 25% long. Their median error rises at TP1 too, by 0.8 points.
 - *What TP2 still misses* is a jump in the card's time between 593 and 658 new tokens: 228 ms behind 41,000 cached, and
   351 behind 35,000. Prompts of 523 to 593 new tokens are priced 19% to 31% long, of 658 to 760 15% to 23% short, and the
   rest within about 13%. A column for the jump would state a kernel's split rule, which no law does.
 - *The pair* has no such recording. On its stored ones every figure is the same, and its fit puts 0 on the excess.
 - *TP1's law* is fitted on its stored recordings alone, since the new ones are of another card and `fit` pools no two. It
   prices the 42 new steps 16.8% off at p90, where the law before it read 23.9%.
-- *`at_once`:* `fit` picks 256 at TP1 and TP2 and 64 at DP2, where every value reads within 0.2 points of the best.
+- *`at_once`:* `fit` picks it by all prompt steps, 256 at TP1 and TP2 and 64 at DP2. There 64, 128, 2,048 and 4,096 tie at
+  13.8%, with no value over 0.3 points above, and the first is taken. The short prompts read 11.9% at 2,048, but they are
+  44 of 510 steps, and the pick does not look at them apart.
 - *What else moves:* a law fitted before is refused by name. A prompt step's vector has seven free columns now, so its hull
   is the looser one over pairs, as SGLang's. The longer recordings move no decode's price by over 0.1%. Of the host laws
   they move the constant of a prompt step most, by up to 1 ms.
