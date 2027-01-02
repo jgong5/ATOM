@@ -257,6 +257,8 @@ def test_the_split_reads_both_sides_steps_in_the_order_run(monkeypatch, tmp_path
         ((1.0, 1.11, 1.0), 4, "ungradeable"),
         # It is within 10% of two serves, and 12% from the third.
         ((1.05, 1.06, 1.136), 3, "outside"),
+        # TTFT is `ungradeable` and requests/s `outside`, which decides the code.
+        ((3.0, 3.5, 3.0), 3, "ungradeable"),
         ((1.0, 1.08, 1.0), 0, "inside the real spread"),
         ((1.05, 1.06, 1.05), 0, "within target"),
         ((1.0,), "grade: takes three", None),

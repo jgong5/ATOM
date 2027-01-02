@@ -17,8 +17,9 @@ split SIM STAMPED LAWS: what part of each metric's gap between a simulated run a
     stamped serve, a pair's by the laws of each side, is of the step law, of the host law
     and of neither
 grade SIM REAL REAL REAL...: one simulated run's closed loops against three or more real
-    serves, each a directory with their streams.jsonl. Exits 3 where a metric is past the bar
-    on any serve, else 4 where the serves differ by more than it: the metric says nothing
+    serves, each a directory with their streams.jsonl. Exits 3 where a metric is `outside`, past
+    the bar on any serve while the serves agree within it, else 4 where one is `ungradeable`,
+    the serves differing by more, else 0
 """
 
 import heapq
