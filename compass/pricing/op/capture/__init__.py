@@ -230,7 +230,8 @@ def population_steps(
     and a decode step whose rows each decode one token verifies none
     (`op_graph.verified`), its shapes and its drafter's marked so
     (`Shape.verifies`). A dummy forward of a rank of a DP group, its
-    line holding a prefill row, is one row of one token that samples, at no
+    line holding a prefill row, is one row of one token that samples, in each
+    micro-batch of a split step too, at no
     padded width, as the op-level backend prices that rank
     (`step_linear.dummy_view`); one at a decode step its group splits is its two
     micro-batches, as a peer's are; any other dummy forward is no step."""
@@ -297,6 +298,7 @@ def population_steps(
                         moe_tokens=line.get("moe_tokens"),
                         micro_batch_tokens=split,
                         dp_rank=rank,
+                        dp_dummy=line["is_dummy_run"],
                     )
                     halves = micro_batches(view)
             except ValueError as exc:

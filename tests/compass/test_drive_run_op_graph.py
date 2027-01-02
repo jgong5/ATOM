@@ -269,8 +269,8 @@ def test_coverage_of_a_v4_pro_dpa_run_reads_graphs_at_the_widths_its_ranks_run(
 #: Each rank's lines, each its rows, the rows its MoE gathers and whether it is
 #: a dummy run. At step 0 each of two DP ranks prefills 9000 tokens, past the
 #: 8192-token bar the test sets, so the group splits it, each rank at its token
-#: midpoint. At step 1 rank 1 runs a dummy, which cannot split, so rank 0 runs
-#: whole.
+#: midpoint. At step 1 rank 1 runs a dummy decode, which cannot split, so rank 0
+#: runs whole.
 FIRST, SECOND = [6000, 6000, False], [3000, 3000, False]
 
 
