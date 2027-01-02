@@ -340,9 +340,8 @@ def _padded(
                 r |= {"exchange": moved, "kernels": ["moves"]}
             if r["shape"].startswith("decode"):  # a row's first, as `point_rows`'
                 r["rows"] = [[query, query + context - 1, True]]
-                if (
-                    context == 1 and r["op"] == "aiter.attn"
-                ):  # an idle rank's own kernels
+                # an idle rank's attention runs a kernel of its own
+                if context == 1 and r["op"] == "aiter.attn":
                     r["kernels"] = ["rests"]
         return got
 
@@ -496,9 +495,7 @@ def test_rows_between_two_rungs_are_measured_at_the_leaves_no_rung_states_alone(
 
     assert {r["op"] for r in records if r["shape"] == shape} == unread
     at_g = {r["op"] for r in records if r["shape"].startswith("decode B=3 G=")}
-    assert at_g == {FUSED, DISPATCH} - (
-        {DISPATCH} if None not in steps.values() else set()
-    )
+    assert at_g == {FUSED} | ({DISPATCH} if None in steps.values() else set())
     _priced(records, asked)
 
 
