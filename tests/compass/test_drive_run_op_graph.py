@@ -21,7 +21,7 @@ from test_drive_run_step_grid import recorded
 from test_drive_runfile_measured import published
 from test_drive_runfile_op_graph import price_list_key
 from test_memory_readings import DOCUMENT
-from test_op_graph import BENT, GEMM, g, listed, pt
+from test_op_graph import BENT, GEMM, HEAD, g, listed, pt
 from test_op_work_v4 import MORI
 from test_run_step_grid import deployment
 from test_step_grid_plan import (
@@ -325,7 +325,7 @@ def test_coverage_under_tbo_reads_a_step_its_dp_group_split_as_its_micro_batches
     def graph(phase, t, seqs, output, gathered=None, micro_batch=False, width=None):
         shape = Shape(phase, t, seqs, gathered, width, micro_batch)
         if shape.at(len(ranks)) in traced:
-            return {"seq": [g(t, 64, 64)]}
+            return {"seq": [g(t, 64, 64), HEAD, g(t, 64, 64)]}
 
     monkeypatch.setattr(compass_run, "_op_graphs", lambda *args, **kw: graph)
     monkeypatch.setattr(compass_run, "_price_list", lambda *args: Asked())

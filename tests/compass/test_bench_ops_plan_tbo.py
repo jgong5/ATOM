@@ -19,6 +19,8 @@ from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_bench_ops import KEY, _graph, _leaf, _measuring, _t
 from test_bench_ops_plan import CONFIG, _bench, _plan, bench  # noqa: F401  a fixture
 from test_bench_ops_real_rows import FUSED, _Asked
+from test_op_graph import HEAD
+from test_op_work import t
 from test_work import SPEC
 
 from compass.cost.artifacts import ArtifactRefusal, Rule
@@ -268,8 +270,8 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
     """The plan's records over decode `steps` of `query` tokens a row, the rows
     each rank holds to the `pads` all pad to and cut at half of, and what
     `OpGraphBackend` asks its price list of them: a MoE, a GEMM, an all-reduce,
-    an attention, an argument of which changes at each second row, and the head of
-    a micro-batch of one row, which no whole step runs. A rank that holds 0 is idle: its
+    an attention, an argument of which changes at each second row, and a GEMM
+    that only a micro-batch of one row runs. A rank that holds 0 is idle: its
     line holds its dummy forward's row, which the group's tokens leave out. A step
     to None pads and cuts none, and its ranks past the first prefill the tokens
     they hold."""
@@ -302,9 +304,11 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
         )
         gemm = _leaf("aiter.gemm", ("x", _t([shape.tokens, 8], "activation")))
         reduce = _leaf(REDUCE, ("tensor", _t([3 * shape.tokens, 8], "activation")))
-        head = [_leaf("aiter.gemm", ("head", _t([1, 8], "activation")))]
-        head = head if shape.micro_batch and shape.tokens == 1 else []
-        return _graph(attn, gemm, reduce, moe, *head, layers=2)
+        own = [_leaf("aiter.gemm", ("own", _t([1, 8], "activation")))]
+        own = own if shape.micro_batch and shape.tokens == 1 else []
+        graph = _graph(attn, gemm, reduce, moe, *own, layers=2)
+        head = HEAD | {"op": "aiter.gemm", "args": {"x": t([shape.tokens, 8])}}
+        return graph | {"region": {"seq": [graph["region"], HEAD, head]}}
 
     def measured(fn, config, todo, llc):
         got = _switching(fn, config, todo, llc)
@@ -357,7 +361,7 @@ def _padded(bench, tmp_path, monkeypatch, steps, query, sizes, pads="rung"):  # 
         # a second micro-batch of 3 rows, between two rungs
         ({(7, 7): 8}, 1, [1, 2, 4, 8]),
         ({(7, 7): 8}, 2, [1, 2, 4, 8]),
-        # a micro-batch of one row at three G, its head one leaf at one context
+        # a micro-batch of one row at three G, its own GEMM one leaf at one context
         ({(3, 0): 4, (5, 0): 8, (9, 0): 16}, 1, [1, 2, 4, 8, 16]),
     ],
     ids=["3", "3-beside-1", "2-alone", "5", "6", "2-and-3-verify"]
