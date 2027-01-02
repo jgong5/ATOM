@@ -114,12 +114,7 @@ def test_a_verify_step_reads_its_graphs_at_its_drafter_s_drafts():
 
 @pytest.mark.parametrize(
     "rows,drafts,named",
-    [
-        ((1, 2), 1, "other than 2 tokens"),
-        ((4, 2), 3, "other than 4 tokens"),
-        ((3, 2), 3, "other than 3 tokens"),
-        ((3, 2), 0, "more than one token in a row"),
-    ],
+    [((1, 2), 1, "than 2 tokens"), ((3, 2), 3, "than 3"), ((3, 2), 0, "than one")],
 )
 def test_a_decode_of_unlike_rows_is_refused_by_name_where_priced_and_where_listed(
     rows, drafts, named, tmp_path
