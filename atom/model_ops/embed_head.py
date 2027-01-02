@@ -341,6 +341,28 @@ class ParallelLMHead(VocabParallelEmbedding):
     def local_logits(self, x: torch.Tensor, out: torch.Tensor | None = None):
         """``x``'s logits over this rank's vocab shard [N, vocab/tp] (into
         ``out`` where given)."""
+        if (
+            envs.ATOM_QWEN4_LMHEAD_SKINNY
+            and x.shape[0] == 1
+            and x.dtype == self.weight.dtype == torch.bfloat16
+            and self.bias is None
+            and x.is_contiguous()
+            and self.weight.is_contiguous()
+            and tuple(self.weight.shape) == (248320, 2048)
+            and (
+                out is None
+                or (out.dtype == x.dtype and out.shape == (1, self.weight.shape[0]))
+            )
+        ):
+            from aiter import wvSpltK
+            from aiter.jit.utils.chip_info import get_cu_num
+
+            if out is None:
+                out = torch.empty(
+                    (1, self.weight.shape[0]), dtype=x.dtype, device=x.device
+                )
+            wvSpltK(self.weight, x, out, 1, get_cu_num())
+            return out
         return tgemm.mm(x, self.weight, self.bias, out=out)
 
     def argmax_of_logits(self, logits: torch.Tensor, *, out: torch.Tensor, draw=None):

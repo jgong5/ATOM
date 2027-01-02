@@ -470,9 +470,23 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # moe_gemm_a16w4 / a4w4 / a8w4 path. Defaults to on for gfx94x, and for
     # gfx95x when ATOM_USE_TRITON_GEMM is set.
     "ATOM_USE_TRITON_MOE": lambda: os.getenv("ATOM_USE_TRITON_MOE", "0") == "1",
-    # Qwen3.8-Flash-Next eager prefill on SGLang-ATOM: run QSA sparse attention
-    # with aiter's FlyDSL kernel (BF16 D256, one KV head per rank) instead of
-    # qsa_sparse_paged_gqa, where aiter reports it runs
+    # Qwen4-35B-A3B FP8 (per-1x128 Muon expert scales): serve matched MoE
+    # layers through aiter's gfx942 FlyDSL fused MoE kernels. Per-token-tier
+    # configurations live in atom/model_ops/moe.py; set 0 to fall back to the
+    # CK two-stage path for an A/B run or if a shape check refuses.
+    "ATOM_QWEN4_FLYDSL_MOE": lambda: os.getenv("ATOM_QWEN4_FLYDSL_MOE", "1") == "1",
+    # Qwen4 single-row lm_head (draft heads and a 1-request prefill head):
+    # use aiter's split-K skinny BF16 GEMM instead of the default hipBLASLt
+    # path. Same BF16 precision/format; measured 364us vs 490us per call on
+    # MI308X for the 248320x2048 head, and 0.25-0.34ms/step less decode GPU
+    # time in the real model. Enabled by default; 0 restores the default GEMM.
+    "ATOM_QWEN4_LMHEAD_SKINNY": lambda: (
+        os.getenv("ATOM_QWEN4_LMHEAD_SKINNY", "1") == "1"
+    ),
+    # Qwen3.8-Flash-Next / Qwen4 eager prefill (ATOM's runner and SGLang-ATOM):
+    # run QSA sparse attention with aiter's FlyDSL kernel (BF16 D256, any Q
+    # head count that is a multiple of the KV heads up to 16 per KV head)
+    # instead of qsa_sparse_paged_gqa, where aiter reports it runs
     # (aiter.ops.qsa.qsa_sparse_prefill_widths()). Other steps keep the native
     # kernel. On by default; 0 / false / off disables. qsa_attention imports
     # aiter's queries at module level, so aiter with ROCm/aiter#8083 is needed
@@ -1319,6 +1333,12 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # eager. Named for the draft, not a flavor -- see `DraftGraph.will_capture`.
     "ATOM_DRAFT_CUDAGRAPH": lambda: (
         os.getenv("ATOM_DRAFT_CUDAGRAPH", "1").lower() == "1"
+    ),
+    # Record the MTP drafter's step-0 decode pass (one graph per captured
+    # batch, running the target's verify stream) instead of launching it
+    # eagerly. 0 keeps step 0 eager; the mid-step graphs are unaffected.
+    "ATOM_DRAFT_STEP0_CUDAGRAPH": lambda: (
+        os.getenv("ATOM_DRAFT_STEP0_CUDAGRAPH", "1").lower() == "1"
     ),
     # --- MoE (DeepSeek-style shared experts) ---
     # 0 records every CUDA graph on one stream: the side-stream forks (dual-

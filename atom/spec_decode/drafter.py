@@ -429,8 +429,12 @@ class Drafter(abc.ABC):
                 context.is_prefill = False
                 context.running_tokens_are_unified = True
                 # The synthetic batch is full, so the pass's scheduled and
-                # running counts are the same number.
-                running_tokens = bs * self.draft_tokens_per_seq
+                # running counts are the same number. A pass that runs more
+                # rows per sequence (step 0) states its own width.
+                tokens_per_seq = getattr(
+                    pass_, "tokens_per_seq", self.draft_tokens_per_seq
+                )
+                running_tokens = bs * tokens_per_seq
                 runner.running_tokens_per_dp_rank.fill(running_tokens)
                 # A captured pass warms and records inside this context, as the
                 # target's capture loop does under in_hipgraph.
@@ -441,12 +445,19 @@ class Drafter(abc.ABC):
                     running_tokens_per_dp_rank=runner.running_tokens_per_dp_rank,
                     in_hipgraph=pass_.will_capture,
                 )
+                scheduled_slot = (
+                    slice(1, 2)
+                    if getattr(pass_, "variant", "") == "step0"
+                    else slice(2, 3)
+                )
                 self._publish_draft_shape(
                     get_forward_context(),
                     running_tokens,
                     running_tokens,
                     running_tokens_are_unified=True,
-                    scheduled_tokens_gpu=runner.forward_vars["batch_info"].gpu[2:3],
+                    scheduled_tokens_gpu=runner.forward_vars["batch_info"].gpu[
+                        scheduled_slot
+                    ],
                 )
                 pass_.warmup(bs)
                 if end_trace is not None:

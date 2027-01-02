@@ -821,8 +821,80 @@ class Qwen4ExpMetadataBuilder(GDNAttentionMetadataBuilder):
         attn_metadata.qsa_metadata = self._finish_qsa(
             attn_metadata, num_reqs, batch.total_tokens_num_prefill
         )
+        self._stage_qsa_flydsl_layout(
+            batch, attn_metadata.qsa_metadata, num_reqs, batch.total_tokens_num_prefill
+        )
         attn_metadata.ple_metadata = self._finish_ple(attn_metadata, num_reqs)
         self._attach_ple_checkpoints(attn_metadata)
+
+    def _stage_qsa_flydsl_layout(self, batch, qsa, num_reqs, num_tokens):
+        """Give an eager prefill the host lengths and context slot table that
+        aiter's FlyDSL QSA attention reads, when this engine's per-rank head
+        shape and BF16 KV support it. The layer's `_FlyDSLPrefill` consumes
+        both; another shape keeps the native Triton kernel."""
+        if not envs.ATOM_QSA_FLYDSL_ATTN or batch.is_dummy_run or batch.is_mixed:
+            return
+        if qsa is None or num_reqs <= 0 or num_tokens <= 0:
+            return
+        from aiter.dist.parallel_state import get_tensor_model_parallel_world_size
+
+        from atom.model_ops.qwen4_exp import qsa_attention
+
+        hf = self.model_runner.config.hf_config
+        num_heads, num_kv_heads = qsa_attention.qsa_rank_heads(
+            int(hf.num_attention_heads),
+            int(hf.num_key_value_heads),
+            get_tensor_model_parallel_world_size(),
+        )
+        kv_format, _ = qsa_cache_formats(self.model_runner.config)
+        reason = qsa_attention.flydsl_fallback_reason(
+            self._compress_ratio,
+            int(hf.indexer_budget),
+            num_heads,
+            num_kv_heads,
+            int(hf.head_dim),
+            kv_bf16=kv_format == "bf16",
+        )
+        if reason is not None:
+            qsa_attention.log_flydsl_fallback(reason)
+            return
+        if num_reqs > len(batch.num_scheduled_tokens) or num_reqs > len(
+            batch.context_lens
+        ):
+            return
+        query_lens = tuple(int(n) for n in batch.num_scheduled_tokens[:num_reqs])
+        seq_lens = tuple(int(n) for n in batch.context_lens[:num_reqs])
+        if sum(query_lens) != num_tokens or any(
+            q <= 0 or s < q for q, s in zip(query_lens, seq_lens)
+        ):
+            return
+        qsa.host_lens = (query_lens, seq_lens)
+        if all(s == q for q, s in zip(query_lens, seq_lens)):
+            return
+        # The kernel's slot table maps every request's full context (prefix +
+        # this chunk), request-major, to flat rows of the token cache.
+        block_tables = qsa.block_tables[:num_reqs]
+        if (
+            max(seq_lens) + self.block_size - 1
+        ) // self.block_size > block_tables.shape[1]:
+            qsa.host_lens = None
+            return
+        device = block_tables.device
+        lengths = torch.tensor(seq_lens, dtype=torch.int64, device=device)
+        total = int(lengths.sum())
+        requests = torch.repeat_interleave(
+            torch.arange(num_reqs, device=device), lengths, output_size=total
+        )
+        starts = torch.cumsum(lengths, 0) - lengths
+        local = torch.arange(total, device=device) - torch.repeat_interleave(
+            starts, lengths, output_size=total
+        )
+        pages = block_tables[requests, local // self.block_size].to(torch.int64)
+        qsa.context_slots = (
+            (pages * self.block_size + local % self.block_size)
+            .to(torch.int32)
+            .contiguous()
+        )
 
     def stage_decode(self, batch, running_bs, running_tokens, max_seqlen_q, group):
         built = super().stage_decode(

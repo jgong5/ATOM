@@ -121,10 +121,18 @@ def flydsl_fallback_reason(
         return "aiter's FlyDSL QSA prefill does not run on this GPU"
     if compress_ratio != 4 or token_topk + 3 not in widths:
         return f"indexer compress ratio {compress_ratio} / budget {token_topk}"
-    if num_kv_heads != 1 or num_heads not in (12, 6, 3) or head_dim != 256:
+    # aiter's FlyDSL sparse prefill takes any positive multiple of KV heads up
+    # to 16 Q heads per KV head; the kernel itself validates the exact shape.
+    if (
+        head_dim != 256
+        or num_heads <= 0
+        or num_kv_heads <= 0
+        or num_heads % num_kv_heads
+        or num_heads // num_kv_heads > 16
+    ):
         return (
             f"per-rank head shape {num_heads} q / {num_kv_heads} kv heads "
-            f"x {head_dim} (needs 12, 6 or 3 q / 1 kv x 256)"
+            f"x {head_dim} (needs a multiple of the KV heads, at most 16 q per kv, x 256)"
         )
     return None
 

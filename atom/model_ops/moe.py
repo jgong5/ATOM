@@ -3313,6 +3313,122 @@ class CompressedTensorsFp8MoEMethod(FusedMoEMethodBase):
             )
 
 
+# Per-token-tier FlyDSL configs for the Qwen4-35B-A3B FP8 MoE shape
+# (hidden 2048, intermediate 512, 256 routed experts, top-8, per-1x128 block
+# scales). Tuned on MI308X (gfx942, 80 CUs); tiers not listed (e.g. 32 tokens)
+# stay on AITER's selected CK path, which is faster there.
+_QWEN4_FLYDSL_MOE_CONFIGS = {
+    1: "16_16_16_False:default:0:sk",
+    2: "16_16_16_False_True:default:0",
+    4: "16_16_16_False_True:default:0:sk",
+    8: "16_256_256_True:default:0",
+    16: "16_256_256_True:default:0:nt",
+    64: "16_256_256_True:default:0:nt",
+    128: "16_256_256_True:default:0:nt",
+    256: "16_256_256_True:default:0:nt",
+    512: "32_128_128_True:default:0:nt",
+    1024: "32_128_128_True:default:0:nt",
+    2048: "64_128_128_True:default:0:nt",
+    4096: "64_128_128_True:default:0:nt",
+    8192: "64_128_128_True:default:0:nt",
+    16384: "64_128_128_True:default:0:nt",
+    32768: "64_128_128_True:default:0:nt",
+}
+_FLYDSL_MOE_RUNNER = None
+_FLYDSL_MOE_ANNOUNCED = False
+
+
+def _qwen4_flydsl_moe_config(tokens: int) -> str | None:
+    tier = 32768 if tokens >= 32768 else 1 << (int(tokens) - 1).bit_length()
+    return _QWEN4_FLYDSL_MOE_CONFIGS.get(tier)
+
+
+def _run_qwen4_flydsl_moe(
+    layer: nn.Module,
+    x: torch.Tensor,
+    topk_weights: torch.Tensor,
+    topk_ids: torch.Tensor,
+    activation,
+    apply_router_weight_on_input: bool,
+    x_scale: torch.Tensor | None,
+    expert_map: torch.Tensor | None,
+    scheduled_tokens_gpu: torch.Tensor | None,
+    quant_type,
+    block_quant: bool,
+) -> torch.Tensor | None:
+    """The matched Qwen4 MoE on AITER's gfx942 FlyDSL whole-graph backend.
+
+    Returns ``None`` when any condition the backend assumes is absent, so the
+    caller keeps the standard path. This runs only for the exact checkpoint
+    shape and quantization, and is gated by ``ATOM_QWEN4_FLYDSL_MOE``.
+    """
+    global _FLYDSL_MOE_RUNNER
+    if not envs.ATOM_QWEN4_FLYDSL_MOE:
+        return None
+    if (
+        x_scale is not None
+        or expert_map is not None
+        or not block_quant
+        or quant_type != QuantType.per_1x128
+        or activation != ActivationType.Silu
+        or x.dtype != torch.bfloat16
+        or layer.w13_weight.dtype != dtypes.fp8
+        or layer.w13_weight.dtype != torch.float8_e4m3fnuz
+        or tuple(layer.w13_weight.shape) != (256, 1024, 2048)
+        or tuple(layer.w2_weight.shape) != (256, 2048, 512)
+        or topk_ids.shape[1] != 8
+        or getattr(layer.w13_weight_scale, "dtype", None) != torch.float32
+        or getattr(layer.w2_weight_scale, "dtype", None) != torch.float32
+        or not getattr(layer.w13_weight, "is_shuffled", False)
+        or not getattr(layer.w2_weight, "is_shuffled", False)
+        or getattr(layer, "w13_bias", None) is not None
+        or getattr(layer, "w2_bias", None) is not None
+        or getattr(layer, "w13_input_scale", None) is not None
+        or getattr(layer, "w2_input_scale", None) is not None
+    ):
+        return None
+    from aiter.jit.utils.chip_info import get_gfx_runtime
+
+    if get_gfx_runtime() != "gfx942":
+        return None
+    from aiter.ops.moe_limits import normalize_swiglu_limit
+
+    if normalize_swiglu_limit(getattr(layer, "swiglu_limit", 0.0)) is not None:
+        return None
+    config = _qwen4_flydsl_moe_config(int(x.shape[0]))
+    if config is None:
+        return None
+    global _FLYDSL_MOE_ANNOUNCED
+    if _FLYDSL_MOE_RUNNER is None:
+        from aiter.ops.flydsl.fused_moe_gfx942 import run_flydsl_moe_gfx942
+
+        _FLYDSL_MOE_RUNNER = run_flydsl_moe_gfx942
+    if not _FLYDSL_MOE_ANNOUNCED:
+        _FLYDSL_MOE_ANNOUNCED = True
+        logger.info(
+            "Qwen4 MoE: gfx942 FlyDSL fused path, tokens=%d config=%s",
+            int(x.shape[0]),
+            config,
+        )
+    return _FLYDSL_MOE_RUNNER(
+        x,
+        layer.w13_weight,
+        layer.w2_weight,
+        topk_weights,
+        topk_ids,
+        activation,
+        quant_type,
+        layer.w13_weight_scale,
+        layer.w2_weight_scale,
+        None,
+        scheduled_tokens_gpu,
+        0,
+        config,
+        None,
+        bool(apply_router_weight_on_input),
+    )
+
+
 class Fp8MoEMethod(FusedMoEMethodBase):
     """MoE method for FP8.
     Supports three quantization strategies:
@@ -3696,6 +3812,21 @@ class Fp8MoEMethod(FusedMoEMethodBase):
         x_scale: torch.Tensor | None = None,
         scheduled_tokens_gpu: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        flydsl_out = _run_qwen4_flydsl_moe(
+            layer,
+            x,
+            topk_weights,
+            topk_ids,
+            activation,
+            apply_router_weight_on_input,
+            x_scale,
+            expert_map,
+            scheduled_tokens_gpu,
+            self.quant_type,
+            self.block_quant,
+        )
+        if flydsl_out is not None:
+            return flydsl_out
         # Match the 1x32 preshuffled layout above; other FP8 quant modes keep
         # the historical separated gate/up layout.
         gate_mode = (

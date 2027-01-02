@@ -102,6 +102,12 @@ class Qwen4ExpHyperConnection(nn.Module):
         # two-token batches then take norm + GEMMs like the larger ones
         self.row_chunks = hc_row_chunks(hidden_size, hc_count)
         self.rows_max = HC_ROWS_MAX if self.row_chunks else 0
+        # Qwen4's 2048 x 4 geometry keeps the fused row kernels ahead of the
+        # norm + GEMM path through five rows: measured graph time per HC call
+        # is 27.8/33.6/37.6us at M=3/4/5 versus 40.7/41.0/40.7us for the
+        # general path, and the outputs are bit-identical through M=6.
+        if self.row_chunks and hidden_size == 2048 and hc_count == 4:
+            self.rows_max = 5
         if not self.row_chunks:
             _log_no_row_kernel(hidden_size, hc_count)
         self.hc_norm = Qwen4ExpGroupedRMSNorm(

@@ -113,34 +113,25 @@ class EagleProposer(Drafter):
         return self.speculative_config.num_speculative_tokens or 0
 
     def _declare_draft_graphs(self):
-        """The mid-step pass: draft steps 1..k-1, one row per sequence.
+        """The mid-step pass (steps 1..k-1, one row per sequence) and, for a
+        model that declares it, the step-0 decode pass.
 
         Step 0 counts tokens, not sequences -- it runs the target's whole token
-        stream -- and is NOT declared: warming it needs a prefill-shaped
-        synthetic forward context, which the capture builder cannot produce. A
-        stub would claim to be warmable and not be.
-
-        Unlike DSpark's block, this pass does not carry its own metadata; it
-        reads the target's, which ``_enter_decode_metadata`` rewrites to one row
-        per sequence. That rewrite is what ``warmup_inputs`` replays, so the two
-        go through the same code rather than a copy that can drift.
-
-        MRoPE declares nothing, by the same rule Kimi-K3 does: its positions are
-        ``[3, N]``, so there is no leading batch axis to stage, hence nothing to
-        pad and nothing a graph could pin. Declaring anyway used to warm and
-        capture a ONE-dimensional-positions shape that serving never runs --
-        graphs nobody replays, paid for at every startup.
-        A draft model that sets ``draft_graph_supports_mrope`` is the exception:
-        ``StagedInput.batch_dim`` stages them with the batch at axis 1. Other
-        MRoPE drafts have not been validated with draft graphs and stay eager.
+        stream. A PREFILL step 0 stays eager (it has a prefill-shaped context
+        the capture builder cannot produce), but a DECODE step 0 runs the
+        target's verify stream, which is exactly the metadata the decode
+        capture builder already makes. The step-0 pass is therefore declared
+        only for the decode-shaped synthetic context, and `_propose` replays it
+        only on a pure decode step.
         """
         self.step = None
+        self.step0 = None
         mrope = self.runner.use_mrope
         if (
             mrope and not getattr(self.model, "draft_graph_supports_mrope", False)
-        ) or self.mtp_k < 2:
-            # mtp_k == 1 has no step 1+, so warming one would capture a graph
-            # `propose` can never reach.
+        ) or self.mtp_k < 1:
+            # mtp_k == 0 has no draft pass; an MRoPE model that does not
+            # declare MRoPE staging keeps every pass eager.
             self._reuse_step_buffers = False
             return ()
         draft_hf = self.speculative_config.draft_model_hf_config
@@ -153,34 +144,115 @@ class EagleProposer(Drafter):
             hidden_shape = (draft_hf.hidden_size,)
             if hc is not None:
                 hidden_shape = (hc, draft_hf.hidden_size)
-        inputs = {
-            # The same int32 the token buffer step 0 reads: the loop rebinds
-            # `input_ids` from that buffer to this one, and `stage` asserts the
-            # two agree.
-            "input_ids": StagedInput(dtype=torch.int32),
-            "positions": (
-                StagedInput(shape=(3,), dtype=torch.int64, batch_dim=1)
-                if mrope
-                else StagedInput(dtype=torch.int64)
-            ),
-            "hidden_states": StagedInput(
-                shape=hidden_shape,
-                dtype=self.dtype,
-            ),
-        }
-        # Only models with the fixed hidden-state and shared-head contracts
-        # can feed the staged buffers directly. Others own their output storage.
         self._reuse_step_buffers = getattr(
             self.model, "reuse_draft_graph_step_buffers", False
         )
-        self.step = DraftGraph(
-            forward=self._step_forward,
-            epilogue=self._step_head,
-            capture_epilogue=True,
-            inputs=inputs,
-            warmup_inputs=self._step_warmup_inputs,
+        graphs = []
+        if self.mtp_k >= 2:
+            inputs = {
+                # The same int32 the token buffer step 0 reads: the loop rebinds
+                # `input_ids` from that buffer to this one, and `stage` asserts
+                # the two agree.
+                "input_ids": StagedInput(dtype=torch.int32),
+                "positions": (
+                    StagedInput(shape=(3,), dtype=torch.int64, batch_dim=1)
+                    if mrope
+                    else StagedInput(dtype=torch.int64)
+                ),
+                "hidden_states": StagedInput(
+                    shape=hidden_shape,
+                    dtype=self.dtype,
+                ),
+            }
+            self.step = DraftGraph(
+                forward=self._step_forward,
+                epilogue=self._step_head,
+                capture_epilogue=True,
+                inputs=inputs,
+                warmup_inputs=self._step_warmup_inputs,
+            )
+            graphs.append(self.step)
+        if (
+            getattr(self.model, "draft_graph_supports_step0", False)
+            and envs.ATOM_DRAFT_STEP0_CUDAGRAPH
+            and self.config.parallel_config.data_parallel_size == 1
+            and not self.share_mtp_indices
+        ):
+            rows = self.mtp_k + 1
+            inputs = {
+                "input_ids": StagedInput(dtype=torch.int32, rows_per_seq=rows),
+                "positions": (
+                    StagedInput(
+                        shape=(3,),
+                        dtype=torch.int64,
+                        batch_dim=1,
+                        rows_per_seq=rows,
+                    )
+                    if mrope
+                    else StagedInput(dtype=torch.int64, rows_per_seq=rows)
+                ),
+                "hidden_states": StagedInput(
+                    shape=hidden_shape, dtype=self.dtype, rows_per_seq=rows
+                ),
+                "last_token_indices": StagedInput(dtype=torch.int32),
+            }
+            self._step0_sample = torch.empty(
+                (self.config.max_num_seqs, *hidden_shape),
+                dtype=self.dtype,
+                device=self.device,
+            )
+            self._step0_ids = torch.empty(
+                self.config.max_num_seqs, dtype=torch.int32, device=self.device
+            )
+            self.step0 = DraftGraph(
+                forward=self._step0_forward,
+                epilogue=self._step0_head,
+                capture_epilogue=True,
+                inputs=inputs,
+                warmup_inputs=self._step0_warmup_inputs,
+                variant="step0",
+                tokens_per_seq=rows,
+            )
+            graphs.append(self.step0)
+        return tuple(graphs)
+
+    def _step0_forward(
+        self, running_bs, *, input_ids, positions, hidden_states, last_token_indices
+    ):
+        """Step 0 of a pure decode: every verify row through the draft layer."""
+        return self.model(
+            input_ids=input_ids, positions=positions, hidden_states=hidden_states
         )
-        return (self.step,)
+
+    def _step0_head(
+        self,
+        fwd_out,
+        running_bs,
+        *,
+        input_ids,
+        positions,
+        hidden_states,
+        last_token_indices,
+    ):
+        """Step 0's row gather and draft head, recorded with its forward.
+
+        Writes into the pass's own buffers (outside the graph pool), so a
+        replay hands the same tensors back without a clone.
+        """
+        sample = self._step0_sample[:running_bs]
+        torch.index_select(fwd_out, 0, last_token_indices, out=sample)
+        ids = self._step0_ids[:running_bs]
+        self.model.compute_draft_ids(sample, out=ids)
+        return sample, ids
+
+    def _step0_warmup_inputs(self, running_bs, **staged):
+        """Keep the target's verify-width metadata the capture builder made.
+
+        Unlike the mid-step pass, step 0 runs at the target's stream width
+        (``rows_per_seq`` tokens a sequence), so its metadata must not be
+        rewritten to one row a sequence.
+        """
+        return
 
     def _step_forward(self, running_bs, *, input_ids, positions, hidden_states):
         """One mid-step draft forward at ``running_bs`` rows.
@@ -779,7 +851,33 @@ class EagleProposer(Drafter):
                 if self.share_mtp_indices and i == 0:
                     self.model.model.set_skip_topk(False)
                 head_input = None
-                if i and self.step is not None:
+                use_step0 = (
+                    i == 0
+                    and self.step0 is not None
+                    and not context.is_prefill
+                    and not pcp_draft_prefill
+                    and not self.share_mtp_indices
+                    and self.runner.config.parallel_config.data_parallel_size == 1
+                    and scheduled_bs == running_bs
+                    and self.step0.is_captured(running_bs)
+                )
+                if use_step0:
+                    staged = self.step0.stage(
+                        running_bs,
+                        {
+                            "input_ids": d_input_ids,
+                            "positions": d_positions,
+                            "hidden_states": d_hidden,
+                            "last_token_indices": last_token_indices,
+                        },
+                    )
+                    sample_hidden_states, next_input_ids = self.step0.run(
+                        running_bs, **staged
+                    )
+                    exported = draft_token_ids[0]
+                    exported.copy_(next_input_ids)
+                    graphed_ids = None
+                elif i and self.step is not None:
                     # Steps 1+ are the declared pass: one row per sequence, at
                     # a batch the startup sweep already warmed. The head rides
                     # in the recording, so this hands back both of its outputs.
@@ -809,55 +907,56 @@ class EagleProposer(Drafter):
                         hidden_states=d_hidden,
                     )
                     graphed_ids = None
-                if pcp_draft_prefill:
-                    ret_hidden_states = pcp_allgather_rerange(
-                        ret_hidden_states, pcp_ws
-                    )[:n_global_draft]
-                if self.share_mtp_indices and i == 0:
-                    self.model.model.set_skip_topk(True)
-                    self.runner.attn_metadata_builder.compact_topk_indices(
-                        last_token_indices
-                    )
+                if not use_step0:
+                    if pcp_draft_prefill:
+                        ret_hidden_states = pcp_allgather_rerange(
+                            ret_hidden_states, pcp_ws
+                        )[:n_global_draft]
+                    if self.share_mtp_indices and i == 0:
+                        self.model.model.set_skip_topk(True)
+                        self.runner.attn_metadata_builder.compact_topk_indices(
+                            last_token_indices
+                        )
 
-                # Step 0 gathers one row per sequence out of the token stream;
-                # steps 1+ already are one row per sequence.
-                if i == 0:
-                    hidden_out = (
-                        self.step.buffer("hidden_states", running_bs)
-                        if self._reuse_step_buffers
-                        else None
-                    )
-                    if head_input is not None:
-                        sample_hidden_states = (
-                            ret_hidden_states
-                            if hidden_out is None
-                            else hidden_out.copy_(ret_hidden_states)
+                    # Step 0 gathers one row per sequence out of the token stream;
+                    # steps 1+ already are one row per sequence.
+                    if i == 0:
+                        hidden_out = (
+                            self.step.buffer("hidden_states", running_bs)
+                            if self._reuse_step_buffers
+                            else None
+                        )
+                        if head_input is not None:
+                            sample_hidden_states = (
+                                ret_hidden_states
+                                if hidden_out is None
+                                else hidden_out.copy_(ret_hidden_states)
+                            )
+                        else:
+                            # out=None is index_select's own default: it allocates.
+                            sample_hidden_states = torch.index_select(
+                                ret_hidden_states, 0, last_token_indices, out=hidden_out
+                            )
+                    else:
+                        sample_hidden_states = ret_hidden_states[:running_bs]
+                    # This step's row is owned storage -- the assembled matrix's
+                    # async D2H reads it while later replays run.
+                    exported = draft_token_ids[i]
+                    if graphed_ids is not None:
+                        next_input_ids = graphed_ids[:running_bs]
+                        exported.copy_(next_input_ids)
+                    elif head_input is not None:
+                        next_input_ids = self.model.compute_draft_ids_from_head(
+                            head_input, out=exported
                         )
                     else:
-                        # out=None is index_select's own default: it allocates.
-                        sample_hidden_states = torch.index_select(
-                            ret_hidden_states, 0, last_token_indices, out=hidden_out
+                        # Every draft model EagleProposer can build implements this
+                        # (DSpark's do not, but they never reach here), and it is
+                        # token-identical to compute_logits().argmax(-1) because
+                        # is_draft suppresses the LM head's prefill last-token slice.
+                        next_input_ids = self.model.compute_draft_ids(
+                            sample_hidden_states, out=exported
                         )
-                else:
-                    sample_hidden_states = ret_hidden_states[:running_bs]
-                # This step's row is owned storage -- the assembled matrix's
-                # async D2H reads it while later replays run.
-                exported = draft_token_ids[i]
-                if graphed_ids is not None:
-                    next_input_ids = graphed_ids[:running_bs]
-                    exported.copy_(next_input_ids)
-                elif head_input is not None:
-                    next_input_ids = self.model.compute_draft_ids_from_head(
-                        head_input, out=exported
-                    )
-                else:
-                    # Every draft model EagleProposer can build implements this
-                    # (DSpark's do not, but they never reach here), and it is
-                    # token-identical to compute_logits().argmax(-1) because
-                    # is_draft suppresses the LM head's prefill last-token slice.
-                    next_input_ids = self.model.compute_draft_ids(
-                        sample_hidden_states, out=exported
-                    )
 
                 if i < self.mtp_k - 1:
                     # Read before step 0's rewrite below flips it to decode.

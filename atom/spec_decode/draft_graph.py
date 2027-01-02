@@ -34,11 +34,18 @@ def _owned(value: Any, clones: Any) -> Any:
 @dataclass(frozen=True)
 class StagedInput:
     """One staged input's type: everything but the batch axis, which sits at
-    ``batch_dim`` (``1`` for MRoPE positions, ``[3, N]``)."""
+    ``batch_dim`` (``1`` for MRoPE positions, ``[3, N]``).
+
+    ``rows_per_seq`` is how many rows one sequence contributes along the
+    batch axis: 1 for the mid-step pass (one row per sequence), and the
+    verify width (``mtp_k + 1``) for the step-0 pass, which runs the target's
+    whole token stream. Per-row values like ``last_token_indices`` keep 1.
+    """
 
     shape: tuple[int, ...] = ()
     dtype: torch.dtype = torch.int32
     batch_dim: int = 0
+    rows_per_seq: int = 1
 
 
 @dataclass
@@ -82,6 +89,9 @@ class DraftGraph:
     warmup_inputs: Callable[..., None] | None = None
     # Tells apart two passes declared over one forward, in `name` and `label`.
     variant: str = ""
+    # Tokens one sequence contributes to this pass's rows. 1 for the mid-step
+    # pass; the verify width for step 0, which runs the target's token stream.
+    tokens_per_seq: int = 1
 
     _buffers: dict[str, torch.Tensor] = field(init=False, default_factory=dict)
     # Keyed by `running_bs` alone: a pass drafts the same tokens per sequence
@@ -115,7 +125,7 @@ class DraftGraph:
             role: torch.zeros(
                 (
                     *staged.shape[: staged.batch_dim],
-                    config.max_num_seqs,
+                    config.max_num_seqs * staged.rows_per_seq,
                     *staged.shape[staged.batch_dim :],
                 ),
                 dtype=staged.dtype,
@@ -158,10 +168,19 @@ class DraftGraph:
             f"{self.name} has no staged inputs {undeclared}; "
             f"declared roles are {sorted(self._buffers)}"
         )
-        counts = {t.shape[self.inputs[role].batch_dim] for role, t in srcs.items()}
+        counts = set()
+        for role, t in srcs.items():
+            staged = self.inputs[role]
+            rows = t.shape[staged.batch_dim]
+            assert rows % staged.rows_per_seq == 0, (
+                f"draft input '{role}' of {self.name} arrived with {rows} rows "
+                f"along axis {staged.batch_dim}, not a multiple of "
+                f"rows_per_seq={staged.rows_per_seq}"
+            )
+            counts.add(rows // staged.rows_per_seq)
         assert len(counts) <= 1, (
-            f"{self.name} was handed batches of {sorted(counts)}; they "
-            f"describe one step, so one of them is not this step's"
+            f"{self.name} was handed batches of {sorted(counts)} sequences; "
+            f"they describe one step, so one of them is not this step's"
         )
         return {
             role: self._stage_one(role, running_bs, src) for role, src in srcs.items()
@@ -178,12 +197,14 @@ class DraftGraph:
             f"{self.name} has no staged input {role!r}; "
             f"declared roles are {sorted(self._buffers)}"
         )
-        buf, d = self._buffers[role], self.inputs[role].batch_dim
-        assert 0 <= bs <= buf.shape[d], (
+        staged = self.inputs[role]
+        buf, d = self._buffers[role], staged.batch_dim
+        capacity = buf.shape[d] // staged.rows_per_seq
+        assert 0 <= bs <= capacity, (
             f"{self.name} requested {bs} rows from draft input {role!r}, "
-            f"whose capacity is {buf.shape[d]}"
+            f"whose capacity is {capacity}"
         )
-        return buf.narrow(d, 0, bs)
+        return buf.narrow(d, 0, bs * staged.rows_per_seq)
 
     def _stage_one(self, role: str, running_bs: int, src: torch.Tensor | None):
         """Copy ``src`` into fixed storage and repeat its last row to ``running_bs``.
@@ -195,8 +216,10 @@ class DraftGraph:
         ``src=None`` hands back the view unwritten: warmup wants a well-formed
         batch, not a particular one.
         """
-        buf, d = self._buffers[role], self.inputs[role].batch_dim
-        out = buf.narrow(d, 0, running_bs)
+        staged = self.inputs[role]
+        rps = staged.rows_per_seq
+        buf, d = self._buffers[role], staged.batch_dim
+        out = buf.narrow(d, 0, running_bs * rps)
         if src is None:
             return out
         assert src.dtype == buf.dtype, (
@@ -205,17 +228,21 @@ class DraftGraph:
         )
         assert src.ndim == buf.ndim, (
             f"draft input '{role}' of {self.name} arrived as {tuple(src.shape)}, "
-            f"but this pass stages {self.inputs[role].shape} per sequence with "
+            f"but this pass stages {staged.shape} per sequence with "
             f"the batch at axis {d}"
         )
-        scheduled_bs = src.shape[d]
+        assert src.shape[d] % rps == 0, (
+            f"draft input '{role}' of {self.name} arrived with {src.shape[d]} "
+            f"rows along axis {d}, not a multiple of rows_per_seq={rps}"
+        )
+        scheduled_bs = src.shape[d] // rps
         assert scheduled_bs <= running_bs and (scheduled_bs > 0 or running_bs == 0), (
             f"draft input '{role}' of {self.name} arrived with {scheduled_bs} "
             f"rows for a running batch of {running_bs}; a pass widens one or "
             f"more real rows by repeating the last, so it needs "
             f"0 < rows <= running_bs (or both zero)"
         )
-        dst = out.narrow(d, 0, scheduled_bs)
+        dst = out.narrow(d, 0, src.shape[d])
         assert src.shape == dst.shape, (
             f"draft input '{role}' of {self.name} arrived as {tuple(src.shape)}, "
             f"but its fixed storage expects {tuple(dst.shape)}"
@@ -225,9 +252,9 @@ class DraftGraph:
         if src.data_ptr() != dst.data_ptr() or src.stride() != dst.stride():
             dst.copy_(src)
         if running_bs > scheduled_bs:
-            out.narrow(d, scheduled_bs, running_bs - scheduled_bs).copy_(
-                src.narrow(d, scheduled_bs - 1, 1)
-            )
+            last = src.narrow(d, (scheduled_bs - 1) * rps, rps)
+            for k in range(scheduled_bs, running_bs):
+                out.narrow(d, k * rps, rps).copy_(last)
         return out
 
     def is_captured(self, running_bs: int) -> bool:

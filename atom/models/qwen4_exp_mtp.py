@@ -196,6 +196,7 @@ class Qwen4ExpMTP(nn.Module):
     packed_modules_mapping = Qwen4ExpForConditionalGeneration.packed_modules_mapping
     get_expert_mapping = Qwen4ExpForConditionalGeneration.get_expert_mapping
     draft_graph_supports_mrope = True
+    draft_graph_supports_step0 = True
     reuse_draft_graph_step_buffers = True
 
     @staticmethod
