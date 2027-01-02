@@ -4709,7 +4709,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         part, shape = reads[0][:2]
         if shape.phase == "decode" and all(c <= q for q, c, _ in line["rows"]):
             for _, s, *_ in reads:
-                for rows in {s.tokens, s.seqs, s.width or s.seqs}:
+                for rows in (s.tokens, s.seqs, s.width or s.seqs):
                     idle[rows].update(_rows(line, s.seqs))
         elif shape.phase == "decode" and not part:
             busy.append((shape, line))
