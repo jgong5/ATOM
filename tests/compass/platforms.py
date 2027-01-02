@@ -27,13 +27,15 @@ from compass.cost.spec.fit_device import RANK
 from compass.cost.spec.layers import BANDWIDTH, CURVE, DATASHEET, NETWORK, RATES
 
 #: What a spec states that no readings entry holds: the document's header, the
-#: stack and PTL state its key states and the derates the composition makes.
+#: stack and PTL state its key states, the network card and the derates the
+#: composition makes.
 NOT_READINGS = (
     "schema_version",
     "name",
     "provenance.",
     "device.software_pinned_to",
     "device.ptl",
+    "interconnect.network_card",
     "device.memory.derate",
     *DATASHEET,
     *NETWORK,
