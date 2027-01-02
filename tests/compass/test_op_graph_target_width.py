@@ -660,8 +660,9 @@ def test_an_eager_dp_mtp1_drafter_asks_its_one_pass_at_its_own_g(monkeypatch):
 #: replay (`target_bs`): an eager decode of 3 rows padded to a peer's 4, and a
 #: prefill whose LM head samples at a peer's 2 rows; and under MTP2 two eager
 #: decodes so padded, each drafter's first pass gathering 9 + 12 tokens
-#: (`draft_moe_rows`) and its later passes run at 4 (`draft_bs`). A record's
-#: second line ties its host and device clocks, which cost accuracy reads.
+#: (`draft_moe_rows`) and its later passes run at 4 (`draft_bs`), then two whose
+#: rows run at a longer verify, 12 rows (`decode_tokens`): one of their own, a peer's.
+#: A record's second line ties its host and device clocks, which cost accuracy reads.
 PADDED = [
     {"rows": [[1, 90, True]] * 3, "moe_rows": 8, "target_bs": 4},
     {"rows": [[64, 64, False]], "moe_rows": 100, "target_bs": 2},
@@ -670,6 +671,10 @@ DRAFTED = [
     {"rows": [[3, context, True]] * 3, "moe_rows": 24, "target_bs": 4}
     | {"draft_moe_rows": 21, "draft_bs": 4}
     for context in (90, 93)
+]
+DRAFTED += [
+    DRAFTED[0] | {"rows": [[q, 90, True] for q in rows], "decode_tokens": 12}
+    for rows in ([3, 3, 2], [2, 2, 2])
 ]
 LINES = pytest.mark.parametrize(
     "drafts,lines", [(0, PADDED), (2, DRAFTED)], ids=["target", "mtp2"]
@@ -709,7 +714,7 @@ def padded_record(path, lines):
 def traced(record, drafts):
     """An op graph at DP2 under a drafter of `drafts`, over the graphs `trace ops
     --population` traces from `record`, one GEMM each, every leaf priced."""
-    shapes = set(population_shapes([str(record)]))
+    shapes = set(population_shapes([str(record)], run_drafts=drafts))
 
     def graph(phase, tokens, seqs, output=True, gathered=None, draft=False, width=None):
         if Shape(phase, tokens, seqs, gathered, width).at(2, drafts) in shapes:

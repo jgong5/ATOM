@@ -273,7 +273,9 @@ step of more rows than they were timed at.
 Each launch waits behind kernels that only read, so its products follow one another as in
 the recorded serve's held steps. Under 5 rows torch's `linear`, which times a layer's, picks a
 slower kernel than vLLM's function: 7.5 ms against 4.0 for a step of one row. So a decode step's are timed
-whole. A step with a prompt has too many row counts for that. A TP rank's are timed with `--tp`; the fitted terms hold its all-reduces.
+whole, each layer on weights of its own: one layer's, used for all, stay in the card's 256 MB cache and read
+up to 0.7 ms short at TP2. A step with a prompt has too many row counts for that. A TP rank's are timed with
+`--tp`; the fitted terms hold its all-reduces.
 
 The three runs that make the laws, in the image they are for:
 
@@ -293,6 +295,11 @@ makes the step take up to 8 times its own time, for no result
 29% low at the median. `fit` keeps every recorded step, and these pull the law for the others:
 26 of them among 668 timed prompt steps moved one serve's TTFT p90 error from +3.7% to +15.3%.
 
+**No term holds vLLM's copies ahead of each Q and K norm,** a defect of vLLM
+([#7066](https://github.com/jgong5/ATOM/issues/7066)). From two rows on a decode step runs 72 of them, 0.39 ms
+on an MI308X for Qwen3-8B. `rows` takes them and overshoots at many: on a pair's decode side, steps of 17 to
+32 rows are priced up to 18% high.
+
 `fit` prints, under `vif`, how far the other columns already hold each fitted column of a
 vector: 1 where they say nothing of it, 1e15 or more where they give it exactly. It
 refuses none. In the hundreds, these columns take each other's cost, so the law can be far
@@ -310,6 +317,26 @@ any other a `decode`. The engine core adds the two up by `laws.launch` and
 there, and ends no earlier than its last kernel is launched. A TP1 engine core, which
 runs its worker itself, is held until that launch ends, and takes the output of the
 step before no sooner.
+
+**A decode's launch takes one of two times, not a line in rows**
+([#6941](https://github.com/jgong5/ATOM/issues/6941)). Its `W_launch` has a fourth coefficient, for a step of over
+five tokens, and `fit` leaves its tokens and requests at 0. A law of three is priced as before. Past five tokens
+vLLM's `rocm_unquantized_gemm_impl` leaves its own kernel for torch's `linear`, which takes longer to launch. In one
+run on an MI308X, steps of 4, 5, 6 and 8 rows launch in 18.7, 18.7, 23.1 and 23.3 ms, and no call is added.
+
+- **Not explained:** the products hold 3.2 ms of the rise. The step's other launches take the rest, 1.3 ms, longer
+  too. The coefficient holds both.
+- **What is counted:** the tokens one rank multiplies, so the whole step's on a TP rank and its own on a DP rank. A
+  step that verifies drafted tokens is a `prefill`, and the laws refuse a start that drafts.
+- **Left over:** at the median one row is priced 3.5 to 4.3% high and two rows 1.9 to 3.5% low.
+
+It does not hold where another kernel is picked. A prompt step of five tokens or fewer takes vLLM's kernel, which
+the `prefill` law does not know, and no run has timed one. MI355X has a third kernel from ten rows on. A quantized
+layer does not call that function. By its source, a card with a cache under 192 MB sends Qwen3-8B's MLP to
+`linear` from two rows on.
+
+`fit` lists a launch of over five times its kind's median and leaves the step out: a kernel's first use, 0.3 to 2.7 s
+in the recordings so far.
 
 `W_loop` is the rest of the engine core's loop: from a launch's end to the update from the
 output it then takes, and from that output's hand-over to the next schedule. A law may leave
@@ -335,9 +362,10 @@ run without cards never takes: only a run with `--no-numa-bind` refuses it. The 
 law's key also states `--disable-log-stats`, without which each step counts its
 statistics. Both keys state each variable of `SIZING` (Memory readings, below) off its default:
 RCCL's move a TP rank's all-reduces. At a TP width over 1 they also state each variable of
-`CHOOSING` that is set, even to an empty value. A law recorded with one set before its key
-stated it still prices a start without it, and one whose key states a variable of `SIZING`
-at its default refuses every start: record either again.
+`CHOOSING` that is set, even to an empty value. A law an older Compass recorded may need
+recording again. One whose key misses a variable that was set still prices a start without
+it. One whose key states a buffer's variable at its default, such as `RCCL_CE_ALLREDUCE` at
+`0`, refuses every start.
 The start is eager. Refused too: one law without the
 other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two nodes or
 of none, and a host law of another kind, segment or number of coefficients. A step of a

@@ -543,7 +543,6 @@ def test_a_model_sglang_asks_the_card_about_is_refused_by_its_unpriced_layer(
     v3 = json.loads((Path(__file__).parents[1] / "deepseek_v3_config.json").read_text())
     config = v3 | {"num_hidden_layers": 3} | config
     (tmp_path / "config.json").write_text(json.dumps(config))
-    # On an MI308X SGLang itself fails at this Bailing's rotary embedding.
     with pytest.raises(subprocess.CalledProcessError):
         _under_a_run(tmp_path, STEP, tmp_path, machine="mi455-b0")
     assert layer in capfd.readouterr().err
@@ -969,6 +968,15 @@ def _initialize(
         ({"rt": False}, RuntimeError, "general plugin installed"),
         ({"tp_rank": 1}, RuntimeError, "general plugin installed"),
         ({}, ValueError, "matches no layer of class Mystery at 0"),
+        (
+            {
+                "layer": lambda: nn.Sequential(MLA(), Mystery()),
+                "mla": True,
+                "backends": ("aiter", "aiter"),
+            },
+            ValueError,
+            "matches no layer of class Mystery at 0.1",
+        ),
     ],
 )
 def test_the_runner_refuses_what_it_does_not_simulate(
@@ -1081,11 +1089,9 @@ def test_the_runner_refuses_aiter_for_the_latent_rows_its_kernel_refuses(
 ):
     built = mock.Mock()
     monkeypatch.setattr(runner, "build_backend", built)
-    # The published config's rotary layer is unmatched too: the backend is named first.
-    model = lambda: nn.Sequential(MLA(), Mystery())
     refused = "attention backend aiter: .* only 576-element rows, .* are 288"
     with pytest.raises(ValueError, match=refused):
-        _initialize(runner, monkeypatch, layer=model, mla=True, backends=backends)
+        _initialize(runner, monkeypatch, layer=MLA, mla=True, backends=backends)
     built.assert_not_called()
     _initialize(runner, monkeypatch, layer=_two_attentions, mla=True, backends=backends)
     [m] = built.call_args.args[1].modules

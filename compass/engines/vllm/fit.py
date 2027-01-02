@@ -19,16 +19,20 @@ LAWS is a new directory, given two files, each the run file's entry of its name:
   host.json          `key`, `node` and `laws[kind][segment]`, the coefficients
                      over `HOST_FEATURES` of `E`, `W_launch` and `W_post`, fitted
                      on the free steps; a step with a prefill row is `prefill`,
-                     and a kind lacking a segment is left out. `W_loop` is
+                     and a kind lacking a segment is left out. A decode's
+                     `W_launch` has a constant and a fourth coefficient, on
+                     `laws.path`, in place of its tokens and rows. `W_loop` is
                      there too where the record times it on enough of them
 
 Records under two keys, or of two nodes or cards, are refused. A kind or segment
 with too few steps is named under `unfitted` and gets no price. No step is dropped
-for its time. One of a vector with too few steps is printed with its tokens and
-seconds. So is a step near a stop of the queues, which neither law is fitted on, a free one by
-its `W_launch` and any other by its elapsed time, and each fitted vector's step
-furthest from the law, where a bad reading shows. A free step that met a burst of the
-host's CPUs is in no host law, by the CPUs' readings, and is only counted.
+for its time but one whose launch takes over 5 times its kind's median, by a kernel's
+first use: the host law leaves it out. It is printed with its tokens and seconds, and so
+is one of a vector with too few steps. So is a step near a stop of the queues, which
+neither law is fitted on, a free one by its `W_launch` and any other by its elapsed time,
+and each fitted vector's step furthest from the law, where a bad reading shows. A free
+step that met a burst of the host's CPUs is in no host law, by the CPUs' readings, and is
+only counted.
 
 `slots` in the step law states how uneven a batch's rows are read, `slot`'s `k`, and
 the error held out at each candidate: a RECORD is priced by the steps of the others,
@@ -53,7 +57,9 @@ def _kind(view: BatchView) -> str:
 
 
 def main(argv=None) -> None:
-    serve_fit.main(argv, __doc__, FORM, "vllm_key", laws.KINDS, _kind, laws.charge)
+    serve_fit.main(
+        argv, __doc__, FORM, "vllm_key", laws.KINDS, _kind, laws.charge, path=laws.path
+    )
 
 
 if __name__ == "__main__":

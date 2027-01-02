@@ -331,7 +331,7 @@ def http_server(monkeypatch):
     if importlib.util.find_spec("sglang") is None:
         server = types.SimpleNamespace(app=None, TokenizerManager=TokenizerManager)
         entrypoints = types.SimpleNamespace(http_server=server)
-        environ = types.SimpleNamespace(envs=None)
+        environ = types.SimpleNamespace(envs=mock.MagicMock())
         monkeypatch.setitem(sys.modules, "sglang.srt.entrypoints", entrypoints)
         monkeypatch.setitem(sys.modules, "sglang.srt.environ", environ)
     from sglang.srt.entrypoints import http_server

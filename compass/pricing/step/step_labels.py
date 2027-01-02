@@ -2258,6 +2258,7 @@ def _label(
             draft_bs=s.get("draft_bs"),
             draft_rows=s.get("draft_rows"),
             target_bs=s.get("target_bs"),
+            decode_tokens=s.get("decode_tokens"),
             produces_output=s["produces_output"],
             micro_batch_tokens=None if split is None else tuple(map(tuple, split)),
             moe_tokens=tokens,

@@ -48,11 +48,12 @@ OPERATORS = {
     "step_products_s": [1e-3 + 1e-3 * (rows // 8) for rows in range(1, 17)],
 }
 #: Host seconds per step, token and row, by kind and segment. A decode's rows are its
-#: tokens, so its fit gives the rows nothing.
+#: tokens, so its fit gives the rows nothing, and its launch is on the step and, past
+#: five tokens, torch's own product.
 HOST = {
     "decode": {
         "E": (3e-3, 2e-5, 0),
-        "W_launch": (2e-2, 4e-5, 0),
+        "W_launch": (2e-2, 0, 0, 5e-3),
         "W_post": (1e-3, 0, 0),
         "W_loop": (5e-4, 3e-6, 0),
     },
@@ -116,7 +117,9 @@ def serve(monkeypatch, start, request):  # noqa: F811
             host = HOST["prefill" if chunks else "decode"]
             x = (1, sum(q for q, _ in took), len(took))
             so.schedule_s = float(np.dot(host["E"], x))
-            so.launch_s = float(np.dot(host["W_launch"], x)) + 0.003  # 3 ms blocked
+            launch = host["W_launch"]
+            on = (*x, x[1] > 5)[: len(launch)]
+            so.launch_s = float(np.dot(launch, on)) + 0.003  # 3 ms blocked
             so.take_s = so.loop_s = float(np.dot(host["W_loop"], x)) / 2
             so.device_s = slow * _device_s(took)
             steps.append(so)
@@ -285,6 +288,19 @@ def test_a_step_near_a_queue_stop_is_out_of_the_laws_and_named(serve, capsys):
     assert launch == pytest.approx(price + 1000, abs=0.02)
     assert (stopped, step[0]) == ("queues stopped 500 ms", 112)
     assert _prompts(law) == 40
+
+
+def test_a_kernels_first_use_is_out_of_the_host_law_and_named(serve, capsys):
+    record = serve(324)
+    file = record / "worker-dp0-0.jsonl"
+    head, *lines = map(json.loads, file.read_text().splitlines())
+    lines[103]["blocked_s"] -= 0.1  # so its launch is 0.1 s longer, of some 5 ms
+    lines[107]["blocked_s"] -= 0.01  # under five times its kind's median
+    file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
+    law, *_, rows = _fit(record, capsys)
+    assert law["host_fit"]["prefill"]["W_launch"]["samples"] == 40 - 1
+    [(why, at, *_)] = _steps(rows)
+    assert (why, at) == ("host W_launch, a kernel's first use", 103)
 
 
 def test_a_free_step_that_met_a_burst_is_out_of_the_host_law_alone(serve, capsys):

@@ -141,8 +141,8 @@ UNSPLIT = (
 def steps(record, tbo=False, mtp=False, tbo_decode=False):
     """Each forward of `record`'s ranks but DP dummy runs, as its name, its
     batch view or the `Refusal` it is counted by, and its measured device
-    seconds. `tbo`, `tbo_decode`: ATOM's `enable_*`; `mtp` says the run drafts, which
-    any line with `d_target_ns` also says."""
+    seconds. `tbo`, `tbo_decode`: ATOM's `enable_tbo`, `enable_tbo_decode`; `mtp` says
+    the run drafts, which any line with `d_target_ns` also says."""
     paths = sorted(Path(record, "steps").glob("dp*[0-9].jsonl"))
     read = [list(map(json.loads, p.read_text().splitlines())) for p in paths]
     ranks = [{s["step"]: s for s in lines} for lines in read]

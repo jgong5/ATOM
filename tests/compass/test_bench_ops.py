@@ -181,6 +181,23 @@ def test_metadata_with_no_room_refuses_by_slot():
         ops._meta(spec, "indices", LIVE)
 
 
+def test_a_metadata_slot_that_several_ratios_lists_match_is_refused():
+    runner = _Runner()
+    kinds = [f"kv_indices_prefix_{k}" for k in ("swa", "csa", "hca")]
+    live = {name: torch.zeros(8, dtype=torch.int32) for name in kinds}
+    runner.forward_vars |= live
+    stub = ops.Stub(runner, 10_000)
+    spec = _t([6], "metadata", dtype="torch.int32")
+    leaf = _leaf("aiter.attend", ("kv_indices_prefix", spec))
+    stub.leaves = ops.leaves(_graph(leaf, layers=1)["region"])
+
+    stub._prepare((0, 0))
+
+    [(_, views)] = stub.placed
+    why = f"no table names the one of {kinds} that aiter.attend takes as kv_indices_prefix"
+    assert list(views.values()) == [(why, None)]
+
+
 @dataclasses.dataclass
 class _Meta:
     tables: torch.Tensor
@@ -1741,13 +1758,39 @@ def test_a_v4_placement_s_csa_top_k_names_rows_of_its_own_blocks():
 def test_a_v4_metadata_slot_is_a_view_of_the_buffer_atom_passes_or_refuses():
     # Each buffer ATOM passes is wider than one of its dtype `_meta`'s rules
     # take: one of the slot's own spec, or a tighter one its name also holds.
-    # No HCA indptr is live, so the persistent decode's refuses past a decoy.
+    # No HCA list is live, so an HCA layer's decode refuses past a decoy.
     nm, ps = "aiter.mla:mla_decode_fwd_v4_nm", "aiter.mla_decode_v4_ps_asm.default"
-    csa = "aiter.ops.flydsl.kernels.fused_compress_attn:flydsl_fused_compress_attn"
+    asm = "aiter.mla_decode_v4_asm.default"
+    sparse = "aiter.ops.triton.attention.pa_decode_sparse:pa_decode_sparse"
+    prefill = "aiter.mla_sparse_prefill_fp8_asm.default"
+    kernels = "aiter.ops.flydsl.kernels."
+    csas = (
+        f"{kernels}fused_compress_attn:flydsl_fused_compress_attn",
+        f"{kernels}fused_compress_attn_gfx1250:flydsl_fused_compress_attn_gfx1250",
+    )
+    hcas = (
+        f"{kernels}fused_compress_attn_hca:flydsl_hca_compress_attn",
+        f"{kernels}fused_compress_attn_hca_gfx1250:flydsl_hca_compress_attn_gfx1250",
+    )
     state = "atom.model_ops.v4_kernels.state_writes:update_compressor_states"
     qkn = "aiter._fused_qk_norm_rope_group_quant_kernel.default"
-    hca = "aiter.ops.flydsl.kernels.fused_compress_attn_hca:flydsl_hca_compress_attn"
     bf16 = "atom.model_ops.v4_kernels.paged_decode:_sparse_attn_v4_paged_decode_triton"
+    # Each decode's slots: the entries a leaf views and the buffer ATOM passes.
+    indptr = {"kv_indptr": (5, "kv_indptr_{}")}
+    bf16s = indptr | {"kv_indices": (6, "kv_indices_{}")}
+    split = {"split_indptr": (5, "split_plan_{}.1")}
+    lists = {
+        "kv_indices_prefix": (6, "kv_indices_{}"),
+        "kv_indptr_prefix": (5, "kv_indptr_{}"),
+        "kv_indices_extend": (0, "kv_indices_{}"),
+        "kv_indptr_extend": (5, "empty_kv_indptr"),
+    }
+    decodes = {
+        **dict.fromkeys((nm, asm), indptr | split),
+        ps: indptr,
+        **dict.fromkeys((bf16, sparse), bf16s),
+        prefill: lists,
+    }
 
     def i32(*shape):
         return torch.zeros(shape, dtype=torch.int32)
@@ -1765,8 +1808,14 @@ def test_a_v4_metadata_slot_is_a_view_of_the_buffer_atom_passes_or_refuses():
         "v4_write_plan_128": i32(8, 4),
     }
     v4 = {
+        "qo_indptr": i32(5),
         "kv_indptr_swa": i32(5),
         "kv_indptr_csa": i32(9),
+        "kv_indices_swa": i32(6),
+        "kv_indices_csa": i32(12),
+        "split_plan_swa": (5, i32(9)),
+        "split_plan_csa": (5, i32(9)),
+        "empty_kv_indptr": i32(9),
         "state_slot_in": i32(8),
         "state_slot_out": i32(8),
         "batch_id_per_q_token": i32(8),
@@ -1782,13 +1831,18 @@ def test_a_v4_metadata_slot_is_a_view_of_the_buffer_atom_passes_or_refuses():
     slots = meta("state_slot_mapping", 3)
     leaves = [
         dataclasses.replace(
-            _leaf(name, meta("kv_indptr", 5)), stated=(("compress_ratio", r),)
+            _leaf(name, *(meta(s, n) for s, (n, _) in passed.items())),
+            stated=(("compress_ratio", r),),
         )
-        for name, r in ((nm, 4), (ps, 128), (bf16, 4))
+        for name, passed in decodes.items()
+        for r in (0, 4, 128)
     ]
     leaves += [
-        _leaf(csa, ("ratio", 4), slots, meta("plan_gpu", 4, 4)),
-        _leaf(hca, ("ratio", 128), slots, meta("plan_gpu", 4, 4)),
+        _leaf(name, ("ratio", r), slots, meta("plan_gpu", 4, 4))
+        for r, names in ((4, csas), (128, hcas))
+        for name in names
+    ]
+    leaves += [
         _leaf(state, ("ratio", 128), slots, meta("write_plan", 4, 4)),
         _leaf(qkn, meta("batch_id_per_token", 3)),
     ]
@@ -1798,18 +1852,34 @@ def test_a_v4_metadata_slot_is_a_view_of_the_buffer_atom_passes_or_refuses():
     stub._prepare((0, 0))
 
     [(_, views)] = stub.placed
-    got = {(stub.leaves[s][0]["op"], p): n for (s, p), (n, _) in views.items()}
+    got = {}
+    for (s, path), (name, _) in views.items():
+        op = stub.leaves[s][0]
+        ratio = op.get("stated", op["args"]).get("compress_ratio")
+        got.setdefault((op["op"], ratio), {})[path] = name
+
+    def bound(slot, name):
+        return f"ATOM passes {slot} {name}: not live" if "hca" in name else name
+
     assert got == {
-        (nm, "kv_indptr"): "kv_indptr_csa",
-        (ps, "kv_indptr"): "ATOM passes kv_indptr kv_indptr_hca: not live",
-        (bf16, "kv_indptr"): "kv_indptr_csa",
-        (csa, "state_slot_mapping"): "state_slot_in",
-        (csa, "plan_gpu"): "v4_compress_plan_4",
-        (hca, "state_slot_mapping"): "state_slot_in",
-        (hca, "plan_gpu"): "v4_compress_plan_128",
-        (state, "state_slot_mapping"): "state_slot_out",
-        (state, "write_plan"): "v4_write_plan_128",
-        (qkn, "batch_id_per_token"): "batch_id_per_q_token",
+        **{
+            (name, r): {s: bound(s, b.format(kind)) for s, (_, b) in passed.items()}
+            for name, passed in decodes.items()
+            for r, kind in ((0, "swa"), (4, "csa"), (128, "hca"))
+        },
+        **{
+            (name, None): {
+                "state_slot_mapping": "state_slot_in",
+                "plan_gpu": f"v4_compress_plan_{r}",
+            }
+            for r, names in ((4, csas), (128, hcas))
+            for name in names
+        },
+        (state, None): {
+            "state_slot_mapping": "state_slot_out",
+            "write_plan": "v4_write_plan_128",
+        },
+        (qkn, None): {"batch_id_per_token": "batch_id_per_q_token"},
     }
 
 
@@ -1999,6 +2069,8 @@ def test_v4_index_leaves_write_the_indptrs_atom_passes_and_a_decode_its_split_pl
     [
         "aiter.pa_sparse_prefill_fp8_opus.default",
         "aiter.mla_sparse_prefill_fp8_asm.default",
+        "aiter.ops.triton.attention.pa_prefill_sparse:pa_prefill_sparse",
+        "atom.model_ops.v4_kernels.paged_2src:_sparse_attn_v4_paged_2src_triton",
     ],
 )
 def test_v4_prefill_index_leaves_take_atom_s_lists_whole_by_ratio_past_cached_tokens(
@@ -2195,13 +2267,26 @@ def test_a_cached_v4_prefill_repeats_gathers_and_writes_on_what_atom_passes(
     }
 
 
-def test_v4_bf16_prefill_attention_takes_v4_s_lists_by_ratio_and_v41_s_leaf_its_own():
+PREFILLS = [
+    "aiter.pa_sparse_prefill_opus.default",
+    "aiter.ops.triton.attention.pa_prefill_sparse:pa_prefill_sparse",
+    "atom.model_ops.v4_kernels.paged_2src:_sparse_attn_v4_paged_2src_triton",
+]
+DECODES = [
+    "aiter.ops.triton.attention.pa_decode_sparse:pa_decode_sparse",
+    "atom.model_ops.v4_kernels.paged_decode:_sparse_attn_v4_paged_decode_triton",
+]
+
+
+@pytest.mark.parametrize("attend", PREFILLS)
+def test_v4_bf16_prefill_attention_takes_v4_s_lists_by_ratio_and_v41_s_leaf_its_own(
+    attend,
+):
     # DeepSeek-V4's bf16-cache prefill attention is V4.1's sparse attention's
     # operator. On a V4 prefill past 8 cached tokens, bound by size, a CSA
     # layer's read the HCA list, an HCA layer's the SWA one, both the SWA
     # indptr, at the lists' captured spans. A V4.1 step holds none of V4's
     # lists, and its leaf takes V4.1's indptrs.
-    attend = "aiter.pa_sparse_prefill_opus.default"
     cache = "attn_metadata_builder.cache.indptr_buffers"
 
     def i32(n):
@@ -2288,14 +2373,17 @@ def test_v4_bf16_prefill_attention_takes_v4_s_lists_by_ratio_and_v41_s_leaf_its_
     }
 
 
+@pytest.mark.parametrize("prefills, decodes", zip(PREFILLS, DECODES + DECODES[:1]))
 def test_v41_attention_takes_the_lists_atom_s_index_build_writes_for_its_pass(
-    monkeypatch,
+    monkeypatch, prefills, decodes
 ):
     # V4.1's attention at ratio 2, its first layer there layer 2, over a
     # prefill's 4 rows and over its replay's query, whose row pointers ATOM
     # gathers at the query's rows (1, 0). ATOM's cache builds for the rows a
     # pass's batch ids keep lists `100 k` on, off a selection the bench
     # spreads over each row's visible rows, written on no step ATOM prepared.
+    # A decode reads the rows its caller gathered, in turn, and ratio 2's
+    # row pointers, not ratio 0's.
     from atom.model_ops.attentions.deepseek_v41.metadata import BatchStep
     from atom.models.deepseek_v41.config import AttentionMode, LayerAttentionSpec
 
@@ -2326,6 +2414,12 @@ def test_v41_attention_takes_the_lists_atom_s_index_build_writes_for_its_pass(
         query_ptrs=torch.tensor([1, 0], dtype=i32),
     )  # fmt: skip
     cache = SimpleNamespace(attention_indices=attention_indices)
+    cache.indptrs = lambda step: None
+    runner.kv_held = {
+        f"{ops._CACHE.format(ratio=r)}.{i}": torch.full((9,), 10 * r + i, dtype=i32)
+        for r in (0, 2)
+        for i in (0, 1)
+    }
     cache.geometry = SimpleNamespace(batch_topk=lambda ratio: 8)
     prepare = runner.prepare_model
 
@@ -2336,15 +2430,20 @@ def test_v41_attention_takes_the_lists_atom_s_index_build_writes_for_its_pass(
 
     runner.prepare_model = prepare_model
 
-    def attend(rows, *slots):
+    def attend(rows, *slots, kind=prefills, held=()):
         args = [(s, _t([n], "activation", dtype="torch.int32")) for s, n in slots]
+        args += [(s, _t([n], "kv", dtype="torch.int32")) for s, n in held]
         q = "q", _t([rows, 2, 4], "activation")
-        leaf = _leaf("aiter.pa_sparse_prefill_opus.default", q, *args)
+        leaf = _leaf(kind, q, *args)
         return dataclasses.replace(leaf, stated=(("compress_ratio", 2),))
 
     prefix = "kv_indices_prefix"
-    leaves = attend(4, (prefix, 4), ("kv_indices_extend", 12))
-    leaves = leaves, attend(1, (prefix, 1), ("kv_indptr_prefix", 2))
+    ptrs = ("kv_indptr_prefix", 5), ("kv_indptr_extend", 5)
+    leaves = (
+        attend(4, (prefix, 4), ("kv_indices_extend", 12), held=ptrs),
+        attend(1, (prefix, 1), ("kv_indptr_prefix", 2)),
+        attend(2, ("kv_indices", 6), kind=decodes, held=[("kv_indptr", 3)]),
+    )
     found = ops.leaves(_graph(*leaves, layers=1)["region"])
     placed = SimpleNamespace(block_size=32, batch=lambda *a: a[1:])
     ops.Stub(runner, 10_000).point(placed, prefill(4, 1), 1196, found)
@@ -2353,6 +2452,9 @@ def test_v41_attention_takes_the_lists_atom_s_index_build_writes_for_its_pass(
     assert taken[4]["kv_indices_extend"].tolist() == list(range(300, 312))
     assert taken[1]["kv_indices_prefix"].tolist() == [100]
     assert taken[1]["kv_indptr_prefix"].tolist() == [201, 200]
+    assert [taken[4][s].tolist() for s, _ in ptrs] == [[20] * 5, [21] * 5]
+    assert taken[2]["kv_indptr"].tolist() == [20] * 3
+    assert taken[2]["kv_indices"].tolist() == list(range(6))
     # each build layer 2's, its rows' 8 ids spread from 0, the newest last
     assert {b[0] for b in built} == {2} and step.selected == {}
     assert built[0][1] == [0, 86, 172, 257, 343, 428, 514, 599]

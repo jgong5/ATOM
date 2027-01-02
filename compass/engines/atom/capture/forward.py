@@ -126,16 +126,20 @@ UNDISPATCHED = ("profiler.", "prim.device")
 REBINDS = "aten.set_.source_Storage"
 #: DeepSeek-V4's attention leaves: decode over the fp8 KV cache, as aiter's routed
 #: operator from ROCm/aiter PR 9206 on, its asm kernel where that launches alone
-#: (a drafter's later pass), the bf16 one's and the persistent kernel; the fp8
-#: cache's prefill and gfx1250's for it; and its indexer's score and top-k.
+#: (a drafter's later pass), the bf16 ones and the persistent kernel; the fp8
+#: cache's prefill and gfx1250's for it; the bf16 cache's Triton prefills; and
+#: its indexer's score and top-k.
 V4_ATTENTIONS = (
     "aiter.mla:mla_decode_fwd_v4_nm",
     "aiter_routed.mla_decode_fwd_v4_nm.default",
     "aiter.mla_decode_v4_asm.default",
     "atom.model_ops.v4_kernels.paged_decode:_sparse_attn_v4_paged_decode_triton",
+    "aiter.ops.triton.attention.pa_decode_sparse:pa_decode_sparse",
     "aiter.mla_decode_v4_ps_asm.default",
     "aiter.pa_sparse_prefill_fp8_opus.default",
     "aiter.mla_sparse_prefill_fp8_asm.default",
+    "aiter.ops.triton.attention.pa_prefill_sparse:pa_prefill_sparse",
+    "atom.model_ops.v4_kernels.paged_2src:_sparse_attn_v4_paged_2src_triton",
 )
 V4_INDEXER = "aiter.indexer_score_topk.default"
 #: DeepSeek-V4's fused QK-norm and RoPE, the fp8 KV cache's and the bf16 one's,
@@ -1698,7 +1702,8 @@ def _v41(recorder, hf):
     judge.
 
     Its sparse attention (`V41_ATTENTION`, `V41_FP8_ATTENTION`,
-    `V41_FUSED_ATTENTION`) states the layer's `window_size`,
+    `V41_FUSED_ATTENTION`, or one of `V4_ATTENTIONS` ATOM runs in their
+    place) states the layer's `window_size`,
     `compress_ratio` and `index_topk` (None where it compresses nothing), and
     its indexer's scorers (`V41_SCORERS`) the `compress_ratio` and
     `index_candidates`, the most entries it scores where an earlier layer
@@ -1726,7 +1731,7 @@ def _v41(recorder, hf):
         scored = ("compress_ratio", ratio), ("index_candidates", candidates)
         stated = {
             **dict.fromkeys(
-                (V41_ATTENTION, V41_FP8_ATTENTION, V41_FUSED_ATTENTION),
+                (V41_ATTENTION, V41_FP8_ATTENTION, V41_FUSED_ATTENTION) + V4_ATTENTIONS,
                 (*geometry, ("index_topk", top)),
             ),
             **dict.fromkeys(V41_SCORERS, scored),
@@ -1742,7 +1747,8 @@ def _v41(recorder, hf):
 
     window = ("window_size", hf.sliding_window), ("compress_ratio", 0)
     drafted = dict.fromkeys(
-        (V41_ATTENTION, V41_FP8_ATTENTION), (*window, ("index_topk", None))
+        (V41_ATTENTION, V41_FP8_ATTENTION, *V4_ATTENTIONS),
+        (*window, ("index_topk", None)),
     )
 
     def draft(attend):

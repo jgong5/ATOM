@@ -468,12 +468,9 @@ class StepRooflineBackend(CostBackend):
         # Each half of a split step also runs the embedding, and a forward's final norm after
         # its last exchange.
         ends = {"embedding": 0, "norm": 1 + max((m.layer for m in target), default=-1)}
-        target = [
-            m
-            if m.layer >= 0 or m.logits
-            else dataclasses.replace(m, layer=ends.get(m.kind, -1))
-            for m in target
-        ]
+        for i, m in enumerate(target):
+            if m.layer < 0 and not m.logits:
+                target[i] = dataclasses.replace(m, layer=ends.get(m.kind, -1))
         self.outside = Counter(
             dataclasses.replace(m, name="") for m in target if m.layer < 0
         )
@@ -621,11 +618,15 @@ class StepRooflineBackend(CostBackend):
         layers: dict[int, list[list[float]]] = {}
         units: dict = {}
         notes = stated.setdefault("tbo", [])
+        # ATOM's halves take turns at an exchange alone.
+        exchanging = sorted({m.layer for m in self.layered if m.kind == "moe"})
         for m in self.layered:
             shape = dataclasses.replace(m, name="", layer=-1, replay=0)
             if not self._at(shape, view, 0):
                 continue
-            segments = layers.setdefault(m.layer, [[0.0, 0.0] for _ in range(4)])
+            last = max(exchanging, default=m.layer)
+            at = next((n for n in exchanging if n >= m.layer), last + 1)
+            segments = layers.setdefault(at, [[0.0, 0.0] for _ in range(4)])
             for k, half in enumerate(views):
                 if (shape, k) not in units:
                     unit = self._unit(shape, half, sum_tokens(half.requests), 0)
@@ -867,7 +868,8 @@ class StepRooflineBackend(CostBackend):
                 own = m  # the group shards its argmax
             # The first pass always runs eagerly; a later one replays its own graph
             # wherever `m.mailbox` holds its batch: 0 rows with graphs off.
-            at = BatchView(later, graph_rows=width, moe_routed_rows=gathered), width
+            dp = {"moe_routed_rows": gathered, "dp_dummy": view.dp_dummy}
+            at = BatchView(later, graph_rows=width, **dp), width
             runs.append((own, at, width, m.passes - 1))
         return runs
 

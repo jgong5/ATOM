@@ -122,6 +122,7 @@ def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_pa
 
     late, product_s = 0.2e-3, 1e-6
     card, behind, widths = NS(now=0.0, idle=True), [], set()
+    step_weights = set()
 
     def launch(seconds):
         """A kernel on the card, which starts `late` where the card is idle."""
@@ -131,6 +132,10 @@ def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_pa
     def product(x, weight, seconds=product_s):
         widths.add(tuple(weight.shape))
         launch(seconds * len(x))
+
+    def step_product(x, weight):
+        step_weights.add(weight.untyped_storage()._cdata)
+        product(x, weight)
 
     class Event:
         def __init__(self, enable_timing):
@@ -163,7 +168,7 @@ def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_pa
     monkeypatch.setattr(torch, "mm", lambda *_: pytest.fail("a kernel that writes"))
     slower = functools.partial(product, seconds=2 * product_s)
     monkeypatch.setattr(torch.nn.functional, "linear", slower)
-    kernels = NS(rocm_unquantized_gemm_impl=product)
+    kernels = NS(rocm_unquantized_gemm_impl=step_product)
     monkeypatch.setitem(sys.modules, "vllm.model_executor.layers.utils", kernels)
     monkeypatch.setattr(serve_record, "_card", lambda gpu: gpu)
     monkeypatch.setattr(node, "kfd_pid", lambda: "none")
@@ -201,6 +206,8 @@ def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_pa
     heads, kv, inner = 4096 // tp, 1024 // tp, 96 // tp
     layer = {(heads + 2 * kv, 64), (64, heads), (2 * inner, 64), (64, inner)}
     assert widths == layer | {(100 // tp, 64)}
+    # Four of each layer and the head's: no layer reads what another left in the cache.
+    assert len(step_weights) == 4 * 2 + 1
     assert told["passes"] == {"products": 9, "step_products": 5}
     assert {*told["operators"]} == {"layers", "products_s", "step_products_s"}
     # The kernels that only read are ahead of every timed launch.

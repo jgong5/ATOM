@@ -42,8 +42,10 @@ from compass.core.loop import (
     CompassEventLoop,
     CompassSelector,
     HttpChannel,
+    RouterPool,
     Station,
     charge,
+    conn_reads,
     intake_order,
     wrap_decode,
     wrap_encode,
@@ -1274,15 +1276,18 @@ def test_a_cancel_on_the_relay_hangs_its_request_up_at_its_arrival_never_the_soc
     ]
 
 
-def _relayed_to_decode(sends, bodies, serve=None):
-    """frontend-D behind a router LP: the router stamps a relay send at each
+def _relayed_to_decode(
+    sends, bodies, serve=None, relay="router->frontend-D:relay", table=None, answer=None
+):
+    """frontend-D, or the LP channel `relay` of `table` comes into, behind a
+    router LP: the router stamps a relay send at each
     LP time in `sends`; frontend-D serves a request per send, relay seq `k`
     with body ``bodies(k, arrival)``, with ``serve(body)``, by default through
     its `HttpChannel` to an app that records the seq it reads and the loop
-    time it is entered at. Returns those records in entry order, or with
-    `serve` what each call returned in seq order, and the relay channel's
-    lookahead."""
-    table = prefill_decode_table(
+    time it is entered at, then awaits ``answer(seq, send)``, where given.
+    Returns those records in entry order, or with `serve` what each call
+    returned in seq order, and the relay channel's lookahead."""
+    table = table or prefill_decode_table(
         admission_s=0.54e-3,
         ipc_s=0.001,
         stream_s=0.002,
@@ -1290,7 +1295,7 @@ def _relayed_to_decode(sends, bodies, serve=None):
         kv_write_req_s=2.0**-10,
         router_in_s=2.0**-14,
     )
-    relay, router, me = "router->frontend-D:relay", LpId("router"), LpId("frontend-D")
+    router, me = LpId("router"), LpId(relay.split("->")[1].split(":")[0])
     endpoint = f"inproc:test-compass-loop-{uuid.uuid4().hex}"
     server = clock_transport.serve(ClockAuthority(table), endpoint)
     for lp in table.registry.ids():
@@ -1318,7 +1323,13 @@ def _relayed_to_decode(sends, bodies, serve=None):
 
     async def app(scope, receive, send):
         body = (await receive())["body"]
-        entered.append((carriers.relay_carried(body)[0][1], loop.time()))
+        seq = carriers.relay_carried(body)[0][1]
+        entered.append((seq, loop.time()))
+        if answer:
+            await answer(seq, send)
+
+    async def answered(message):
+        pass
 
     def wire(body: bytes):
         parts = [{"type": "http.request", "body": body, "more_body": False}]
@@ -1330,8 +1341,14 @@ def _relayed_to_decode(sends, bodies, serve=None):
 
     async def go():
         channel = HttpChannel(app, _stamp)
-        scope = {"type": "http", "headers": []}
-        each = serve or (lambda body: channel(scope, wire(body), None))
+
+        def received(body):
+            arrival, seq = carriers.relay_carried(body)[0]
+            stamp = f"{arrival!r} {seq}"
+            headers = [(b"x-test-stamp", stamp.encode())]
+            return channel({"type": "http", "headers": headers}, wire(body), answered)
+
+        each = serve or received
         return await asyncio.gather(
             *(each(bodies(k, at + lookahead)) for k, at in enumerate(sends))
         )
@@ -1349,14 +1366,18 @@ def _relayed_to_decode(sends, bodies, serve=None):
     return (entered if serve is None else served), lookahead
 
 
-def test_relays_in_flight_together_take_decode_s_loop_one_service_at_a_time():
+def test_relays_in_flight_together_take_decode_s_loop_one_service_at_a_time(
+    monkeypatch,
+):
     """Prefill writes each relayed response's relay service time beside its
     stamp; frontend-D charges it on its loop at the request's turn. Relays 0-2
     arrive at one instant, serving 4, 2 and no ms: they take the loop
     smallest service first, each after those ahead of it, so relay 0 enters
     6 ms past its arrival, as relays queued on r256's decode frontend (#3720).
     Relay 3 arrives alone a second later and enters its own 3 ms past its
-    arrival, as the term's lone time delayed it before."""
+    arrival, as the term's lone time delayed it before. All come on
+    connections the router kept open, which are read at once."""
+    monkeypatch.setattr(RouterPool, "take", lambda *_: (False, 0))
     service = {0: 4e-3, 1: 2e-3, 3: 3e-3}
 
     def bodies(k, arrival):
@@ -1587,10 +1608,12 @@ def test_an_intake_jitter_orders_a_burst_as_if_each_body_were_that_much_longer(
     assert [t for _, t in entered] == pytest.approx(at)
 
 
-def _entered_in_turns(run, monkeypatch, tmp_path, sizes, jitters=None, news=()):
+def _entered_in_turns(
+    run, monkeypatch, tmp_path, sizes, jitters=None, news=(), late=lambda seq: seq
+):
     """The (seq, LP time) each request of a same-instant burst of bodies of
-    `sizes` bytes enters the app at, its larger bodies read first on the wall,
-    under an intake of 2 ms + 1 us a byte; and that arrival."""
+    `sizes` bytes enters the app at, read on the wall after ``late(seq)``
+    passes, under an intake of 2 ms + 1 us a byte; and that arrival."""
     _intake_run_file(monkeypatch, tmp_path, (2e-3, 1e-6))
     entered = []
 
@@ -1600,7 +1623,7 @@ def _entered_in_turns(run, monkeypatch, tmp_path, sizes, jitters=None, news=()):
 
     def receives(seq):
         async def receive():
-            for _ in range(seq):  # a later seq's body takes more socket reads
+            for _ in range(late(seq)):
                 await asyncio.sleep(0)
             return {"type": "http.request", "body": b"x" * sizes[seq]}
 
@@ -1696,6 +1719,68 @@ def test_a_new_connection_s_wall_read_order_does_not_move_its_turn(
     assert entered == [0, 1, 2, 3]
 
 
+#: Requests sent at once by 15 streams to an idle server, in bytes as sent.
+STREAMS = [140459, 1924, 10632, 1893, 6197, 301478, 2595, 9973, 12886]
+STREAMS += [2843, 1736, 3835, 3145, 3027, 17044]
+
+
+@pytest.mark.parametrize("wall", ["as sent", "reversed"])
+@pytest.mark.parametrize(
+    "sizes, order",
+    [
+        # What a real server logged: the first body finds the loop idle and is
+        # in first, the 301,478 bytes, three reads, behind the next one.
+        (STREAMS, [0, 1, 2, 3, 4, 6, 5]),
+        # The same behind another request: the 140,459 bytes wait as well.
+        ([4256] + STREAMS, [0, 2, 1, 3, 4, 5, 7, 6]),
+        # Six reads: four of those sent later are in first.
+        ([99, 99, 1_000_000] + [99] * 6, [0, 1, 3, 4, 5, 6, 2]),
+        # No body past the window's second read: as sent.
+        ([99, 65_536, 99, 131_072, 99, 99], [0]),
+    ],
+    ids=["idle", "busy", "1 MB", "two windows"],
+)
+def test_a_body_past_two_windows_is_in_after_those_it_lets_pass(
+    run, monkeypatch, tmp_path, sizes, order, wall
+):
+    n, t, at = len(sizes), 0.0, []
+    entered, arrival = _entered_in_turns(
+        run,
+        monkeypatch,
+        tmp_path,
+        sizes,
+        news=range(n),
+        late=lambda seq: seq if wall == "as sent" else n - seq,
+    )
+    order = order + list(range(len(order), n))
+    for seq in order:
+        t += 2e-3 + 1e-6 * sizes[seq]
+        at.append(arrival + t)
+    assert [seq for seq, _ in entered] == order
+    assert [t for _, t in entered] == pytest.approx(at, rel=1e-12)
+
+
+def test_a_body_is_passed_by_no_more_of_those_that_come_while_it_waits(monkeypatch):
+    # Request 1 takes six reads. 2 and 3 are in before it, then 4, 5 and 6 come:
+    # the loop has gone on by 3's read, so of them only 4 is.
+    monkeypatch.delenv(INTAKE_ORDER_ENV, raising=False)
+    fake = SimpleNamespace(
+        executor=SimpleNamespace(station=None),
+        turns=[],
+        conns={},
+        passes=0,
+        time=lambda: 1.0,
+        _read_first=lambda: CompassEventLoop._read_first(fake),
+    )
+    got = []
+    for seqs, turns in [(range(4), 3), (range(4, 7), 4)]:
+        for seq in seqs:
+            fake.conns[seq, "c"] = [conn_reads(1_000_000 if seq == 1 else 99), None]
+            fake.turns.append(((0.0, 0.0, seq, "c"), seq))
+        got += [CompassEventLoop.next_turn(fake)[1] for _ in range(turns)]
+    assert got == [0, 2, 3, 4, 1, 5, 6]
+
+
 @pytest.mark.parametrize("value", [None, "", "body"])
 def test_body_order_is_the_default_order(run, monkeypatch, tmp_path, value):
     # Unset, empty or ``body``: smallest body first, as with no switch at all.
@@ -1771,7 +1856,10 @@ def _turns_loop(held):
     ]
     heapq.heapify(turns)
     return SimpleNamespace(
-        executor=SimpleNamespace(station=station), turns=turns, time=lambda: 5.0
+        executor=SimpleNamespace(station=station),
+        turns=turns,
+        time=lambda: 5.0,
+        conns={},
     )
 
 
@@ -2796,7 +2884,7 @@ def test_under_uvloop_and_the_router_pool_a_pooled_burst_is_read_in_one_phase(
 ):
     # The router pool gives every request an established connection (its marks
     # drive the accept model): the burst is read in one poll phase.
-    from compass.core.loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV, RouterPool
+    from compass.core.loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(ROUTER_POOL_ENV, "1")

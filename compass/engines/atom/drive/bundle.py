@@ -31,7 +31,7 @@ GPU and starts no server. B, absent or empty, then holds:
   ``--lmcache-offload`` and ``--mooncake-store``, a law file ``--step-linear``
   or ``--host-laws`` names, ``--device`` or ``--network`` given as a path, the
   acceptance files of ``--acceptance-record`` under ``<name>/steps/``, and the
-  table of each ``AITER_CONFIG_*`` variable;
+  file of each variable of `FILED`;
 - ``manifest.json``: ``made``, the export's time, host, tree commit, ATOM
   digest and stack (`identity._stack`); ``command``; ``run``, the run flags
   less ``--store``, ``--export`` and the per-run ones (`PER_RUN`), each
@@ -62,7 +62,7 @@ it. Before any server, refused by name, in order:
   document or member digest; a listed file missing or at another sha256; and
   any file in ``store/`` or ``inputs/`` the manifest does not list;
 - the environment: each variable export records (`_recorded`) leaves this
-  process and the manifest's are set, a table at its copy in B; then a run
+  process and the manifest's are set, a file at its copy in B; then a run
   switch set refuses, as export refuses one;
 - the resolution: what `lacking.lacking` finds on ``B/store``, as export
   refuses it, a decode rung with no vector printed and passing;
@@ -104,12 +104,19 @@ from compass.cost import node
 from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Kind
 from compass.cost.artifacts.provenance import _run, _stamp
 from compass.cost.artifacts.store import recording
+from compass.cost.measure import CHOOSING, SIZING, rccl_env
 from compass.cost.records import MARKERS
 from compass.cost.spec import SpecRefusal
 from compass.cost.spec.layers import _locate
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import lacking, runfile, serve
-from compass.engines.atom.run.step_grid import COLLECTIVES, RCCL, TABLES, keyed_env
+from compass.engines.atom.run.step_grid import (
+    COLLECTIVES,
+    RCCL,
+    TABLES,
+    account_home,
+    keyed_env,
+)
 
 SCHEMA_VERSION = 1
 MANIFEST, STORE, INPUTS = "manifest.json", "store", "inputs"
@@ -120,7 +127,9 @@ MODEL = "{model}"
 #: The exporting process's variables the manifest holds beside ATOM's registry
 #: and those `keyed_env` reads: by prefix, and by name.
 PREFIXES = ("ATOM_", "OFFLOAD_", "LMCACHE_", *COLLECTIVES)
-NAMES = ("VLLM_PP_LAYER_PARTITION", *RCCL)
+NAMES = ("VLLM_PP_LAYER_PARTITION", "AITER_REUSE_IDENTICAL_COMM_GROUPS", *RCCL)
+#: Those that name a file a key states by its content, by prefix.
+FILED = (TABLES, "NCCL_TOPO_FILE", "NCCL_GRAPH_FILE")
 #: Those it leaves out: this machine's address, and the image's own name for
 #: its base, which nothing under atom/ reads.
 UNCARRIED = ("ATOM_HOST_IP", "ATOM_BASE_IMAGE")
@@ -516,7 +525,7 @@ def _held(b: Path, manifest: dict) -> None:
 def _environment(b: Path, manifest: dict) -> None:
     """This process's variables as the bundle `b`'s replay takes them: each one
     export records (`_recorded`) leaves, each of `DEPLOYED` too on a
-    deployment's, and `manifest`'s are set, a table or router log at its place
+    deployment's, and `manifest`'s are set, a file or router log at its place
     in `b` or this tree; then a run switch set refuses."""
     deployed = DEPLOYED if manifest["command"] == DEPLOY else ()
     for name in [*_recorded(), *deployed]:
@@ -524,10 +533,13 @@ def _environment(b: Path, manifest: dict) -> None:
     held = manifest["env"]["process"] | {
         k: v for k, v in manifest["env"].items() if k != "process"
     }
-    places = (TABLES, DEPLOYED[-1])
+    places = (*FILED, DEPLOYED[-1])
     os.environ.update(
         {k: _at(v, b) if k.startswith(places) else v for k, v in held.items()}
     )
+    # A directory on every machine, since `lacking` prints it in a command: RCCL then
+    # reads no user's file, and so not this account's.
+    os.environ["NCCL_CONF_FILE"] = "/"
     _refuse_switches(f"--bundle {b}")
 
 
@@ -776,22 +788,25 @@ def _sha256(body: bytes) -> str:
 
 def _recorded() -> dict:
     """Each variable of this process ATOM's registry names, `keyed_env` reads,
-    `PREFIXES` or `NAMES` take, less `UNCARRIED`: those export records."""
+    `PREFIXES` or `NAMES` take, less `UNCARRIED`, and each of them in `SIZING` or
+    `CHOOSING` that RCCL's configuration files alone set: those export records."""
     from atom.utils.envs import environment_variables
 
     named = {*environment_variables, *keyed_env(), *NAMES}
+    env = rccl_env(account_home())
+    filed = {k: env[k] for k in (*SIZING, *CHOOSING) if k in env}
     return {
         k: v
-        for k, v in sorted(os.environ.items())
+        for k, v in sorted((filed | os.environ).items())
         if (k in named or k.startswith(PREFIXES)) and k not in UNCARRIED
     }
 
 
 def _process_env(inputs: _Inputs) -> dict:
-    """The variables export records (`_recorded`), a `TABLES` variable naming a
+    """The variables export records (`_recorded`), a `FILED` variable naming a
     file as `inputs` places its copy."""
     return {
-        k: inputs.place(v) if k.startswith(TABLES) and Path(v).is_file() else v
+        k: inputs.place(v) if k.startswith(FILED) and Path(v).is_file() else v
         for k, v in _recorded().items()
     }
 

@@ -427,7 +427,10 @@ SGLang renders the template once as it starts, so no request pays the 19 ms of i
 
 `sglang_image` is the digest of the image the simulated serve runs in. The server compares
 it, and the rest of the start, with each law's key (`laws.key`, `laws.host_key`), and
-refuses the run naming each field that differs. The host law's key states the schedule, so
+refuses the run naming each field that differs. Each key states the variables of `SIZING`
+(Memory readings, above) off their default and, above one TP rank, those of `CHOOSING` that
+are set, even to an empty value. Record again a law whose key misses one that was set as it
+was recorded: it still prices a start without it. The host law's key states the schedule, so
 each schedule needs its own recording. Without overlap a graph's step starts on an idle
 card and gives no `D`: name that recording first and one of the same server with overlap
 after it. `fit` takes `D` from both, and the host law and `http_intake` from the first's

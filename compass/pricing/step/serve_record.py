@@ -341,6 +341,8 @@ def _step(
             step["E"] = launched - engine["now"]
         launch = worker["launch_end"] - launched
         step["W_launch"] = launch - worker["read_s"] - worker["blocked_s"]
+        if engine["now"] < free_at:  # queued: what the worker takes to turn to it
+            step["W_launch"] += launched - worker.get("left_before", launched)
         step["W_post"] = engine["handed"] - engine["arrived"]
         # One that starts behind a running step is not charged it.
         if worker["exposed"] and "graph_s" in worker:
@@ -576,14 +578,16 @@ def products(
 ) -> Callable[[int], None]:
     """What launches the four matrix products of a layer of `config` over a number
     of rows, to `rows`, by `layer` if given; with `step`, every layer's and the head's,
-    by it. Either is the function the engine's layers call, which picks the kernel by
-    the rows and the weight."""
+    by it, each on a weight of its own, for a card's last-level cache can hold a layer's.
+    Either is the function the engine's layers call, which picks the kernel by the rows
+    and the weight."""
     hidden, inner = config["hidden_size"], config["intermediate_size"]
     size, kv = config["head_dim"], config["num_key_value_heads"]
     out = config["num_attention_heads"] * size
     half = {"device": "cuda", "dtype": torch.bfloat16}
     weights = [
         torch.randn(shape, **half)
+        for _ in range(config["num_hidden_layers"] if step else 1)
         for shape in (
             (out + 2 * kv * size, hidden),
             (hidden, out),
@@ -593,7 +597,6 @@ def products(
     ]
     product = step or layer or torch.nn.functional.linear
     if step:
-        weights *= config["num_hidden_layers"]
         weights.append(torch.randn(config["vocab_size"], hidden, **half))
     x = {w.shape[1]: torch.randn(rows, w.shape[1], **half) for w in weights}
 

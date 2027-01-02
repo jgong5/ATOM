@@ -90,7 +90,8 @@ the token ids ATOM prepared (`TOKEN_IDS`), or of the field of DeepSeek-V4's
 HCA decode workspace an `HCA_DECODE` slot names, or of the buffer
 `V4_METADATA` names for a DeepSeek-V4 slot, and on a V4 prefill's step
 `V4_SHARED` for one of an operator V4.1 runs too and `V4_PREFILL` for one
-ATOM passes another buffer there than at a decode, or beside a DeepSeek-V4
+ATOM passes another buffer there than at a decode, and on any other step
+`V4_DECODE` for one of gfx1250's prefill attention, or beside a DeepSeek-V4
 CSA layer `V4_CSA_SHARED` for one of an operator other models run too, or
 ATOM's batch-id build's repeats (`BATCH_IDS`), refused when it is not live,
 a prefill's index list whole (`V4_LISTS`), or,
@@ -490,14 +491,25 @@ _NM = "aiter.mla:mla_decode_fwd_v4_nm"
 #: The same decode as aiter's routed operator, which `mla_decode_fwd_v4_nm` calls
 #: from ROCm/aiter PR 9206 on, and which a capture then records.
 _NM_ROUTED = "aiter_routed.mla_decode_fwd_v4_nm.default"
+_NM_ASM = "aiter.mla_decode_v4_asm.default"
 _INDICES = "atom.model_ops.v4_kernels.paged_decode_indices"
 _WRITE = f"{_INDICES}:write_v4_paged_decode_indices"
 _CSA = "aiter.ops.flydsl.kernels.fused_compress_attn:flydsl_fused_compress_attn"
 _HCA = "aiter.ops.flydsl.kernels.fused_compress_attn_hca:flydsl_hca_compress_attn"
+_CSA_GFX1250 = (
+    "aiter.ops.flydsl.kernels.fused_compress_attn_gfx1250:"
+    "flydsl_fused_compress_attn_gfx1250"
+)
+_HCA_GFX1250 = (
+    "aiter.ops.flydsl.kernels.fused_compress_attn_hca_gfx1250:"
+    "flydsl_hca_compress_attn_gfx1250"
+)
 _STATE = "atom.model_ops.v4_kernels.state_writes:update_compressor_states"
 _QKN = "aiter._fused_qk_norm_rope_group_quant_kernel.default"
 _QKN_BF16 = "aiter.ops.flydsl.kernels.qk_norm_rope_quant:flydsl_qk_norm_rope_quant"
 _BF16 = "atom.model_ops.v4_kernels.paged_decode:_sparse_attn_v4_paged_decode_triton"
+_BF16_GFX1250 = "aiter.ops.triton.attention.pa_decode_sparse:pa_decode_sparse"
+_BF16_DECODE = _BF16, _BF16_GFX1250
 _FILL = "atom.model_ops.v4_kernels.paged_prefill_indices:write_v4_paged_prefill_indices"
 #: The fp8 KV cache's prefill attention and gfx1250's for it, passed the same slots.
 _PREFILL = (
@@ -508,6 +520,8 @@ _DESTS = {0: "dense", 4: "csa", 128: "hca"}
 V4_METADATA = {
     **{(nm, "kv_indptr"): "kv_indptr_{kind}" for nm in (_NM, _NM_ROUTED)},
     **{(nm, "split_indptr"): "split_plan_{kind}.1" for nm in (_NM, _NM_ROUTED)},
+    (_NM_ASM, "kv_indptr"): "kv_indptr_{kind}",
+    (_NM_ASM, "split_indptr"): "split_plan_{kind}.1",
     (_WRITE, "state_slot_per_seq"): "v4_meta_state_slot_out",
     **{
         (_WRITE, f"dest_rows.{ratio}"): f"v4_swa_dest_{dest}"
@@ -520,10 +534,16 @@ V4_METADATA = {
     },
     (HCA_DECODE, "kv_indptr"): "kv_indptr_{kind}",
     (_BF16, "kv_indptr"): "kv_indptr_{kind}",
+    (_BF16_GFX1250, "kv_indptr"): "kv_indptr_{kind}",
+    **{(op, "kv_indices"): "kv_indices_{kind}" for op in _BF16_DECODE},
     (_CSA, "state_slot_mapping"): "state_slot_in",
     (_CSA, "plan_gpu"): "v4_compress_plan_{ratio}",
     (_HCA, "state_slot_mapping"): "state_slot_in",
     (_HCA, "plan_gpu"): "v4_compress_plan_{ratio}",
+    (_CSA_GFX1250, "state_slot_mapping"): "state_slot_in",
+    (_CSA_GFX1250, "plan_gpu"): "v4_compress_plan_{ratio}",
+    (_HCA_GFX1250, "state_slot_mapping"): "state_slot_in",
+    (_HCA_GFX1250, "plan_gpu"): "v4_compress_plan_{ratio}",
     (_STATE, "state_slot_mapping"): "state_slot_out",
     (_STATE, "write_plan"): "v4_write_plan_{ratio}",
     (_QKN, "batch_id_per_token"): "batch_id_per_q_token",
@@ -546,10 +566,16 @@ V4_METADATA = {
 V4_KINDS = {0: "swa", 4: "csa", 128: "hca"}
 #: DeepSeek-V4's arguments, keyed as `V4_METADATA`'s, of an operator
 #: DeepSeek-V4.1 runs too on buffers of its own (`V41_NAMES`): its prefill
-#: attention under the bf16 KV cache, passed the fp8 one's buffers. They bind
-#: as `V4_METADATA`'s on a step whose metadata holds V4's prefill lists.
+#: attention under the bf16 KV cache and the Triton ones that replace it,
+#: passed the fp8 one's buffers. They bind as `V4_METADATA`'s on a step whose
+#: metadata holds V4's prefill lists.
 V4_SHARED = {
-    ("aiter.pa_sparse_prefill_opus.default", slot): name
+    (shared, slot): name
+    for shared in (
+        "aiter.pa_sparse_prefill_opus.default",
+        "aiter.ops.triton.attention.pa_prefill_sparse:pa_prefill_sparse",
+        "atom.model_ops.v4_kernels.paged_2src:_sparse_attn_v4_paged_2src_triton",
+    )
     for (op, slot), name in V4_METADATA.items()
     if op in _PREFILL
 }
@@ -565,6 +591,14 @@ V4_PREFILL = {
     (_PACK, "kv_indptr_csa"): "kv_indptr_prefix_csa",
     (_PACK, "kv_indices_csa"): "kv_indices_prefix_csa",
     (_PACK, "skip_prefix_len_per_token"): "skip_prefix_len_csa",
+}
+#: What ATOM passes gfx1250's prefill attention where it decodes with it: the
+#: decode's lists as the prefix and an empty list as the extend source.
+V4_DECODE = {
+    (_PREFILL[1], "kv_indptr_prefix"): "kv_indptr_{kind}",
+    (_PREFILL[1], "kv_indices_prefix"): "kv_indices_{kind}",
+    (_PREFILL[1], "kv_indptr_extend"): "empty_kv_indptr",
+    (_PREFILL[1], "kv_indices_extend"): "kv_indices_{kind}",
 }
 #: DeepSeek-V4's prefill index lists, which ATOM allocates each step at the
 #: entries its rows read (`_build_paged_prefill_meta`). A capture's prefill
@@ -632,6 +666,8 @@ _FP8_ATTENTIONS = (
     "aiter.mla_sparse_prefill_v41.default",
     "aiter._fused_norm_rope_attn_rope_cast_fwd.default",
 )
+_ATTENTIONS = *dict.fromkeys(f for f, _ in V4_SHARED), *_FP8_ATTENTIONS
+_DEFERRED = "atom.model_ops.decode_input_ids:fill_deferred_decode_ids"
 # an FP8 prefill's window staging, as `planes.prefill_window` splits it
 # (`_staging`): the launch that stages each request's ring into it, and the
 # launches that write the step's own rows past the rings: its KV row's RoPE,
@@ -685,10 +721,11 @@ V41_NAMES = {
         (_FUSED, slot): f"{_ROWS}.{{ratio}}.{i}"
         for i, slot in enumerate(("kv_cache", "cache_scale"))
     },
-    ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_prefix"): f"{_CACHE}.0",
-    ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_extend"): f"{_CACHE}.1",
-    **{(f, "kv_indptr_prefix"): f"{_CACHE}.0" for f in _FP8_ATTENTIONS},
-    **{(f, "kv_indptr_extend"): f"{_CACHE}.1" for f in _FP8_ATTENTIONS},
+    # every model's overlapped decode, a V4.1 step's own first
+    (_DEFERRED, "cu"): ("step.cu_seqlens_q", "cu_seqlens_q"),
+    **{(f, "kv_indptr"): f"{_CACHE}.0" for f in _BF16_DECODE},
+    **{(f, "kv_indptr_prefix"): f"{_CACHE}.0" for f in _ATTENTIONS},
+    **{(f, "kv_indptr_extend"): f"{_CACHE}.1" for f in _ATTENTIONS},
     (_SCAN, "pptrs"): f"{_CACHE}.0",
     (_SCAN, "eptrs"): f"{_CACHE}.1",
     **{(f, "out_logits"): "workspace._logits" for f in _SCORERS},
@@ -873,8 +910,8 @@ _WRITTEN = {
         for f in ("candidate_block_table", "lift_candidate_selection")
     },
 }
-#: DeepSeek-V4.1's sparse attention over its BF16 pool, and over its FP8 one,
-#: unfused or fused, by slot: the item of
+#: DeepSeek-V4.1's sparse attention over its BF16 pool, aiter's or Triton's, and
+#: over its FP8 one, unfused or fused, by slot: the item of
 #: what its forward's index build returns (`PagedAttentionCache.
 #: attention_indices`, `(prefix, pptr, second, sptr)`) an activation slot
 #: takes, a list or, at a bounded replay's queries, a pointer table.
@@ -885,7 +922,7 @@ LISTS = {
     (_ATTEND, "kv_indices_extend"): 2,
     (_ATTEND, "kv_indptr_extend"): 3,
 }
-LISTS |= {(f, s): i for f in _FP8_ATTENTIONS for (_, s), i in LISTS.items()}
+LISTS |= {(f, s): i for f in _ATTENTIONS for (_, s), i in LISTS.items()}
 #: DeepSeek-V4.1's FP8 attention's KV slots, which ATOM passes its planes whole
 #: (`PagedAttentionCache.main_view`, `ring_view`): aiter widens the kernel's
 #: offsets where a plane's rows times their stride pass 4 GiB
@@ -1733,7 +1770,9 @@ class Stub:
                 block = self.specs and drafted and BLOCK.get((op["op"], path))
                 replayed = act and not block and REPLAYED.get((op["op"], path))
                 stages = act and (op["op"], path) == STAGE_LAYERS
+                turns = act and op["op"] in _BF16_DECODE and path == "kv_indices"
                 built = listed is not None or window or block or replayed or stages
+                built = built or turns
                 if spec["role"] == "metadata" or index or built:
                     token = (op["op"], path) in TOKEN_IDS
                     pool = {"input_ids": input_ids} if token else live
@@ -1745,6 +1784,8 @@ class Stub:
                     wanted = self.names.get(key)
                     if "kv_indptr_extend" in named:  # a V4 prefill's step
                         wanted = wanted or V4_SHARED.get(key) or V4_PREFILL.get(key)
+                    else:
+                        wanted = V4_DECODE.get(key, wanted)
                     if wanted:
                         what = wanted.format(
                             ratio=ratio,
@@ -1790,10 +1831,13 @@ class Stub:
                         if stages:  # as `window_target` gives them its pass
                             step = passes.get(at, passes[None])[0]
                             pool = self._stage_layers(md.cache, step)
+                        if turns:  # as `packed_decode` numbers the rows it gathers
+                            rows = torch.arange(spec["shape"][0], device=device)
+                            pool = {"local_indices": rows.int()}
                         if not pool:
                             raise ValueError(f"ATOM passes {path} {what}: not live")
                         skip = 0 if path == plane else first
-                        name, view = _meta(spec, path, pool, what, skip)
+                        name, view = _meta(spec, path, pool, what, skip, op["op"])
                         if what in V4_LISTS or listed is not None:
                             view = pool[name]  # whole, as ATOM passes it
                         # leaves share a view's clone: DeepSeek-V4's decode
@@ -3407,11 +3451,13 @@ def _spread(spans, ratio, k) -> int:
     return named
 
 
-def _meta(spec, slot, live, what="metadata", skip=0) -> tuple[str, torch.Tensor]:
+def _meta(spec, slot, live, what="metadata", skip=0, op=None) -> tuple:
     """The live metadata tensor a metadata argument is a view of, and its name:
     one of its dtype with room for its span: one whose name the slot holds or
     that holds the slot's first, then one of its shape and stride, then the
-    tightest; viewed `skip` rows past its start, a band's (`_band_op`)."""
+    tightest; viewed `skip` rows past its start, a band's (`_band_op`). A slot
+    of `op` that starts several names and is none of them is refused: each may be
+    another ratio's."""
     at = skip and skip * spec["stride"][0]
     need = at + _span(spec["shape"], spec["stride"])
     fits = [
@@ -3422,6 +3468,9 @@ def _meta(spec, slot, live, what="metadata", skip=0) -> tuple[str, torch.Tensor]
     if not fits:
         raise ValueError(f"ATOM's live {what} has no room for {slot} {_text(spec)}")
     slot = slot.split(".")[0]
+    near = [name for name, _ in fits if name.startswith(f"{slot}_")]
+    if op and len(near) > 1 and slot not in dict(fits):
+        raise ValueError(f"no table names the one of {near} that {op} takes as {slot}")
     name, t = min(
         fits,
         key=lambda f: (
@@ -4688,11 +4737,17 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     }
     shapes = prefills | set(apart) | widths | set(rungs)
     _load(store, config, args.store, shapes, graphs, None, atom_args, args.plan, own)
+    between = {}  # by a micro-batch's width no rung has, the leaves asked there
     for s in apart:
         if s.phase == "prefill":
             prefills.add(s)
             continue
-        width = graphs[decode(s.seqs)._replace(verifies=s.verifies)]
+        at = decode(s.seqs)._replace(verifies=s.verifies)
+        width = graphs[at]
+        if s.micro_batch and at not in rungs:
+            between.setdefault(at, {}).update(
+                (sig, leaf) for sig, leaf in graphs[s].items() if sig in width
+            )
         graphs[s] = {sig: leaf for sig, leaf in graphs[s].items() if sig not in width}
     # a leaf of a drafter's graphs is a point at each shape a run asks it at
     # (`_drafter_at`), its later passes' under DP among them: a prefill's at
@@ -4719,6 +4774,16 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                     graphs.setdefault(at, {})[sig] = leaf
                     moved[at] = None
     prefills |= {s for s in moved if s.phase == "prefill"}
+    # a run asks a micro-batch's leaves that hold no G at its own rows: where no
+    # rung has them, only the leaves `fit ops` reads off no rungs are points there
+    stated = {r: _integers(graphs[r]) for r in rungs} if between else {}
+    for at, held in between.items():
+        near = [
+            (r.seqs, read) for r, read in stated.items() if r.verifies == at.verifies
+        ]
+        kept = graphs[at] if at in own or at in moved else {}
+        graphs[at] = kept | _unread(held, at.seqs, near)
+        moved[at] = None
     # a run resumed into `out` keeps the rounds an earlier one wrote there
     rounds = [int(d.name[5:]) for d in out.glob("round*") if d.name[5:].isdigit()]
     first, layout = max(rounds, default=-1) + 1, layout_of(config)
@@ -4792,6 +4857,9 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         real = defaultdict(set)
         for s, line in steps:
             half = s.phase == "decode" and s.micro_batch
+            # padded to a rung it replays no graph of: its MoE runs at that width
+            if s.phase == "decode" and s.width:
+                s = s._replace(tokens=s.width, seqs=s.width, width=None)
             if (half or s in rungs) and (n := _real(line)) is not None:
                 real[s._replace(micro_batch=False)].add(n)
         for (text, context, sig), r in routed:
@@ -5063,6 +5131,39 @@ def parts(names, config) -> list:
             reads += [(DRAFT_KV, shape, True, KV)] * (samples and spec.use_dspark())
         steps.append((line, reads))
     return steps
+
+
+def _integers(graph) -> dict:
+    """The integers of each leaf `graph` holds, by the leaf less its integers, as
+    `fit ops` groups leaves over the decode's rows."""
+    from compass.pricing.op.fit.ops import _ints, skeleton
+
+    found = defaultdict(list)
+    for sig in graph:
+        found[skeleton("decode", sig)].append(_ints(json.loads(sig)))
+    return found
+
+
+def _unread(leaves: dict, rows: int, rungs) -> dict:
+    """Those of a graph's `leaves`, by signature, that `fit ops` reads at `rows`
+    between no two of `rungs`, each its rows and its graph's leaves (`_integers`):
+    it reads one at each rung that holds its integers, but for those that are the
+    rows there, or one more, as they are here. A collective it reads over its
+    bytes."""
+    unread = {}
+    for sig, leaf in leaves.items():
+        ((skel, (ints,)),) = _integers([sig]).items()
+        at = [
+            n
+            for n, found in rungs
+            if any(
+                all(a == b or a - n == b - rows in (0, 1) for a, b in zip(got, ints))
+                for got in found.get(skel, ())
+            )
+        ]
+        if not exchange(leaf[0]) and not (at and min(at) < rows < max(at)):
+            unread[sig] = leaf
+    return unread
 
 
 def _ran_on(names) -> int:
@@ -5518,13 +5619,14 @@ def _bent(points, steps=()) -> set:
     """The lower ends of the gaps either side of each middle point of three
     neighbours that launched one kernel and whose cold time the line through
     the outer two's prices more than `BENDS` off, over that cold time; and,
-    for a leaf of a kind in `steps`, of each gap whose ends are `_apart`."""
+    for a leaf of a kind in `steps`, of each gap whose ends are `_apart`. Three
+    may lie at one context, a leaf that holds no G measured at three."""
     ends = set()
     if steps and points[0][2]["op"] in steps:
         ends = {p[0] for p, q in itertools.pairwise(points) if _apart(p, q)}
     for p, q, r in zip(points, points[1:], points[2:]):
         y = [point[2]["cold_ns"] for point in (p, q, r)]
-        line = y[0] + (y[2] - y[0]) * (q[0] - p[0]) / (r[0] - p[0])
+        line = y[0] + (y[2] - y[0]) * (q[0] - p[0]) / (r[0] - p[0] or 1)
         if p[1] == q[1] == r[1] and abs(line - y[1]) > BENDS * y[1]:
             ends |= {p[0], q[0]}
     return ends

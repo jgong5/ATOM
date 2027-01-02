@@ -218,13 +218,14 @@ def _linear_attention(op, view, tp, kv) -> Work:
 
 def _gather(table):
     """A lookup of `out`'s rows in the `table` slot: the rows it writes and
-    the indices. The rows it reads are not counted: a masked lookup reads only
-    its shard's ids, and a repeated id reads its row once."""
+    the indices, an `out` argument once. The rows it reads are not counted: a
+    masked lookup reads only its shard's ids, and a repeated id reads its row
+    once."""
 
     def extract(op, view, tp, kv) -> Work:
         args = op["args"]
         rows = sum(math.prod(s) for s in op["out"]) * _size(args[table]["dtype"])
-        rest = [v for slot, v in args.items() if slot != table]
+        rest = [v for slot, v in args.items() if slot not in (table, "out")]
         return Work({}, sum(map(_bytes, _tensors(rest))) + rows)
 
     return extract
@@ -550,11 +551,12 @@ def _v4_decode(q, *slots, out=None, queries=_pass, products=None):
     entries each row reads at the window, compression ratio and top-k its
     leaf states, as the step roofline counts them: two products of `q`'s head
     width per head and entry, at the wider of the `products` format (Q's
-    where unset) and the KV cache's, each entry read once at that width in the
+    where unset) and the KV format, each entry read once at that width in the
     KV format, and an int32 index read per query and entry: a traced prefill's
-    own lists, with nothing cached, hold too few. The rotary part's products
-    and bytes are left out, which only lowers both. The view's rows are as
-    `queries` says `q` runs them."""
+    own lists, with nothing cached, hold too few. The KV format is bf16 where
+    `unified_kv` is, as the rows unpacked from an fp4 cache are, and else the
+    cache's. The rotary part's products and bytes are left out, which only
+    lowers both. The view's rows are as `queries` says `q` runs them."""
     boundary = _only(q, *slots, out=out)
 
     def extract(op, view, tp, kv) -> Work:
@@ -562,6 +564,8 @@ def _v4_decode(q, *slots, out=None, queries=_pass, products=None):
         x = op["args"][q]
         _, heads, dim = x["shape"]
         fmt, rows = products or _fmt(x["dtype"]), queries(view, x)
+        if op["args"].get("unified_kv", {}).get("dtype") == "torch.bfloat16":
+            kv = "bf16"
         work = _sparse_products(rows, heads, dim, fmt, kv, *geometry)
         lists = Work({}, 4 * _sparse_reads(rows, *geometry)[0])
         return boundary(op, view, tp, kv) + work + lists
@@ -1034,8 +1038,12 @@ EXTRACTORS = {
         ("aiter.mla:mla_decode_fwd_v4_nm", "aiter_routed.mla_decode_fwd_v4_nm.default"),
         _v4_decode("q", "qrope", "sink", "output"),
     ),
+    # Their output, of Q's shape and dtype, may be in no argument: Q twice.
     f"{V4}paged_decode:_sparse_attn_v4_paged_decode_triton": _v4_decode(
-        "q", "attn_sink"
+        "q", "q", "attn_sink"
+    ),
+    "aiter.ops.triton.attention.pa_decode_sparse:pa_decode_sparse": _v4_decode(
+        "q", "q", "attn_sink"
     ),
     FLYDSL + "fused_compress_attn:flydsl_fused_compress_attn": COMPRESS,
     FLYDSL + "fused_compress_attn_hca:flydsl_hca_compress_attn": COMPRESS,
@@ -1124,6 +1132,8 @@ EXTRACTORS = {
     "aiter.replicated_embedding.default": _gather("weight"),
     "aten.embedding.default": _gather("weight"),
     "aten.index.Tensor": _gather("self"),
+    "aten.index_select.default": _gather("self"),
+    "aten.index_select.out": _gather("self"),
     "aiter.all_reduce_.default": _all_reduce("tensor"),
     # the all-reduce with the residual add after it, `other` read once
     "aiter.all_reduce_add_.default": _all_reduce("tensor"),
@@ -1223,14 +1233,18 @@ EXTRACTORS |= {
     ),
     f"{V41}index_write:write_index_rows": _only("keys", "plan"),
     f"{V4}indexer_weights:scale_indexer_weights": _only("weights", "q_scale"),
-    # V4.1's sparse attention, bf16's (V4's bf16 prefill attention too) and
-    # gfx1250's FP8 with an FP8 Q.
+    # V4.1's sparse attention, bf16's (V4's bf16 prefill attention too), which
+    # may return its output as the bf16 decodes do, and gfx1250's FP8 with an FP8 Q.
     **dict.fromkeys(
         (
             "aiter.pa_sparse_prefill_opus.default",
-            "aiter.mla_sparse_prefill_v41.default",
+            "aiter.ops.triton.attention.pa_prefill_sparse:pa_prefill_sparse",
+            f"{V4}paged_2src:_sparse_attn_v4_paged_2src_triton",
         ),
-        _v4_decode("q", "attn_sink", "out", queries=_last),
+        _v4_decode("q", "q", "attn_sink", queries=_last),
+    ),
+    "aiter.mla_sparse_prefill_v41.default": _v4_decode(
+        "q", "attn_sink", "out", queries=_last
     ),
     # gfx950's FP8 attention fused with its Q's RoPE and its output's inverse
     # RoPE and MXFP8 cast: Q comes in bf16, but its products are counted at
