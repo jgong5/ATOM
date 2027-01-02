@@ -232,7 +232,9 @@ def export_deployment(b: Path, flags, sides: dict, router) -> None:
         if log := env.get(DEPLOYED[-1]):
             env[DEPLOYED[-1]] = inputs.place(log)
         for name in [k for k in DEPLOYED[:2] if k in env]:
-            env[name] = _side_words(env[name], inputs.place_value)
+            env[name] = "".join(
+                _filed(re.split(r"(\s+)", env[name]), inputs.place_value)
+            )
         return {
             "command": DEPLOY,
             "run": _run_flags(parser, args, lambda d, v: _placed(d, v, inputs, ranks)),
@@ -554,7 +556,9 @@ def _environment(b: Path, manifest: dict) -> None:
         {k: _at(v, b) if k.startswith(places) else v for k, v in held.items()}
     )
     for name in [k for k in DEPLOYED[:2] if k in held]:
-        os.environ[name] = _side_words(held[name], lambda v: _at(v, b))
+        os.environ[name] = "".join(
+            _filed(re.split(r"(\s+)", held[name]), lambda v: _at(v, b))
+        )
     # A directory on every machine, since `lacking` prints it in a command: RCCL then
     # reads no user's file, and so not this account's.
     os.environ["NCCL_CONF_FILE"] = "/"
@@ -606,12 +610,6 @@ def _filed(words, place) -> list[str]:
         for word in words
         for name, _, value in [word.partition("=")]
     ]
-
-
-def _side_words(text: str, place) -> str:
-    """A side's variables `text`, its words as `_filed` gives them, the
-    whitespace between them as it is."""
-    return re.sub(r"\S+", lambda word: _filed([word[0]], place)[0], text)
 
 
 def _model(b: Path, atom_args) -> tuple[str, list[str]]:
