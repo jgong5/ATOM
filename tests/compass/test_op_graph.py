@@ -646,7 +646,7 @@ def test_an_exchange_rides_the_comm_stream_and_its_norm_the_compute(
     exchange, norm, decodes
 ):
     # Each leaf and each of a fused one's two launches takes a second.
-    region = {"seq": [g(1, 8, 8), exchange, g(1, 8, 8), g(1, 8, 8)]}
+    region = {"seq": [g(1, 8, 8), exchange]}
     split = replace(SPLIT, micro_batch_tokens=((3,), (4,)))
     if decodes:
         rows = tuple(RequestShape(1, 9, True) for _ in range(7))
@@ -655,13 +655,14 @@ def test_an_exchange_rides_the_comm_stream_and_its_norm_the_compute(
         SECOND, lambda *at, **_: {"repeat": region, "count": 2}, kv="bf16", tp=2
     )
 
-    # Compute, the exchange and, before the next layer's, the rest: in each layer the
-    # second micro-batch's compute hides the first one's exchange.
-    run = [(1, 1), (1, 1), (3 + norm, 3 + norm), (1, 1), (2 + norm, 2 + norm)]
-    assert by_name(ops.price(split)) == {"op.tbo": overlap([run])}
+    # The halves take turns, each compute after its own exchange. Without a norm the first
+    # half computes at 0 and 2 s and exchanges at 1 and 3, the second a second later each.
+    # With one they compute to 1, 2, 4 and 6 s, the last exchanges end at 5 and 7, and the
+    # last two norms at 7 and 8; a norm before its exchange would end at 9.
+    assert by_name(ops.price(split)) == {"op.tbo": 8.0 if norm else 5.0}
     # Whole, the step runs the fused launch.
     assert by_name(ops.price(replace(split, micro_batch_tokens=None))) == {
-        f"op.{GEMM}": 6.0,
+        f"op.{GEMM}": 2.0,
         f"op.{exchange['op']}": 2.0,
     }
 

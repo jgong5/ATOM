@@ -304,18 +304,20 @@ def _run_order(modules, alone: bool) -> list[Module]:
     """`modules`, in the walk's order, in a split step's run order: a layer's MoE exchange
     last. `alone`, on one data-parallel rank, whose TP all-reduces part a layer too, each
     block's reducing module runs last in it, and the layer's own norms, which the walk
-    reads past its blocks, each before its block."""
+    reads past its blocks, and residual mixes, which it reads ahead of them by the layer's
+    one name, each before its block."""
     seen: dict = {}
 
     def place(m: Module) -> tuple:
         reduces = alone and m.kind == "gemm" and m.ranks > 1 and not m.gathers
         last = m.kind == "moe" or reduces
         path = m.name.partition(f".{m.layer}.")[2].split(".")
-        if not alone or path == [""]:
+        mix = m.kind == "mhc"
+        if not alone or path == [""] and not mix:
             return m.layer, 0, False, last
-        inner = m.kind != "norm" or len(path) > 1
+        inner = not mix and (m.kind != "norm" or len(path) > 1)
         blocks = seen.setdefault((m.layer, inner), {})
-        block = blocks.setdefault(path[0], len(blocks) + 1)
+        block = blocks.setdefault(len(blocks) if mix else path[0], len(blocks) + 1)
         return m.layer, block, inner, last
 
     return sorted(modules, key=place)
