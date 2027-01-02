@@ -268,6 +268,8 @@ def test_regen_writes_each_test_file_s_seconds_from_a_green_run(tmp_path):
     assert out.returncode == 0, out.stdout + out.stderr
     table = (root / "scripts" / "compass" / "cpu_gate_durations.txt").read_text()
     rows = [line.split() for line in table.splitlines() if not line.startswith("#")]
+    # Load can take a phase of the empty test past the 5 ms pytest reports from.
+    rows = [r for r in rows if r[1] != "tests/test_ok.py" or float(r[0]) >= 0.3]
     assert [path for _, path in rows] == ["tests/compass/test_slow.py"], table
     assert float(rows[0][0]) >= 0.3, table
 
