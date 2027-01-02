@@ -311,8 +311,7 @@ def test_a_population_s_micro_batch_is_traced_as_one_forward(
 
 
 def test_a_decode_no_population_ran_is_refused_above_the_cut(tmp_path):
-    # `--whole` traces a prefill as one forward, not a decode.
-    done = trace(tmp_path, f"--width 4 --whole{DPA_TP8} --enable-tbo all")
+    done = trace(tmp_path, f"--width 4{DPA_TP8} --enable-tbo all")
 
     assert done.returncode != 0
     assert "decode B=4 runs two micro-batches under --enable-tbo" in done.stderr

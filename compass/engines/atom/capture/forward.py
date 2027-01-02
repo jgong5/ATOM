@@ -2136,7 +2136,7 @@ def capture(
     (`population_shapes`), under two-batch overlap a split one's two
     micro-batches, each keyed as one (`structure`), and under a drafter its
     whole step, where its drafter runs; each of them runs as one forward, as it
-    ran; with `whole`, each prefill of `shapes` too. Under a P/D producer's
+    ran; with `whole`, each of `shapes` too. Under a P/D producer's
     drafter each decode of `shapes` verifies none, as its decode does. With
     `symbolic`, each prefill's (T, B) of a DP group with no drafter, at its
     width, is then traced with G a symbol, as a run's lookup traces it
@@ -2164,8 +2164,7 @@ def capture(
     if not shapes:
         raise ValueError(f"{', '.join(population)} hold no step to trace")
     with contextlib.closing(tracer):
-        asked = [s for s in shapes if whole and s.phase == "prefill"]
-        yield from tracer.trace(shapes, {*ran, *asked})
+        yield from tracer.trace(shapes, shapes if whole else set(ran))
         held = (s for s in shapes if symbolic and s.phase == "prefill")
         for shape in dict.fromkeys(s._replace(gathered=None) for s in held):
             try:

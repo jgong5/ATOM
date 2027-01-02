@@ -369,8 +369,9 @@ mean context drawn apart. A decode's `D` also holds the device's time between tw
 the median of its kind's, less the recorder's own part. A prompt step's does not. `fit` picks
 the decode vectors' one `k` from two recordings or more, and takes 1 with one. `slots` in the law
 says why for decodes and prompts.
-A prompt step too short to fill the card costs one pass over its longest cached context. `longest_excess`
-is what that context exceeds the step's new times cached tokens over `at_once` by, at least 0. `fit` picks
+A prompt step pays for one pass over its longest cached context beside its new times cached tokens, and one too
+short to fill the card costs that whole pass. So its vector has two columns: `longest_cached`, that context, and
+`longest_excess`, what that context exceeds the step's new times cached tokens over `at_once` by, at least 0. `fit` picks
 `at_once` by the held-out errors of two recordings or more; with one it is 0, and so is the column.
 A law fitted before these columns or vectors is refused: fit it again. One with no `graph` vector is
 refused as a server that replays graphs starts; one from a recording without the time between steps loads and
@@ -429,7 +430,8 @@ it, and the rest of the start, with each law's key (`laws.key`, `laws.host_key`)
 refuses the run naming each field that differs. Each key states the variables of `SIZING`
 (Memory readings, above) off their default. Above one TP rank it also states those of
 `CHOOSING` that are set, even to an empty value or unread by SGLang's RCCL, but for
-`NCCL_GRAPH_REGISTER` at `0`, which SGLang sets itself. Record again a law made above one TP
+`NCCL_GRAPH_REGISTER` at `0`, which SGLang sets itself, and refuses `NCCL_NET_DISABLE_INTRA`
+or `RCCL_P2P_NET_DISABLE` off its default of `1`. Record again a law made above one TP
 rank whose key misses one that was set: it still prices a start without it.
 
 The host law's key states the schedule, so

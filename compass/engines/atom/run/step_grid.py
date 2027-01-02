@@ -73,6 +73,7 @@ from atom.benchmarks.results.metadata import performance_env
 from compass.cost.artifacts import Conditions, machine_platform
 from compass.cost.artifacts.provenance import readings
 from compass.cost.measure import CHOOSING, SIZING, sizing_env
+from compass.engines import IDLE_ENV, environment
 from compass.engines.atom.features import KEY as MONO
 from compass.engines.atom.run.mono_plan import keyed_entry
 from compass.engines.atom.runner.overrides import schedulable_ladder
@@ -417,13 +418,19 @@ def keyed_env(engine: Mapping = {}) -> dict:
     client's variables and the device selection, each of `READ_OFF_DEFAULT` in
     it only where ATOM reads it off its default, each of `KERNEL_SWITCHES` only
     where set off its default (`_switches`), each `TABLES` variable by its
-    file's content (`_tables`), torch's allocator's as `sizing_env` states them, and
-    where `engine`, one rank wide where it states no width, has more, each of `RCCL`
-    as `sizing_env` states it and of `COLLECTIVES` set and not empty."""
+    file's content (`_tables`), torch's allocator's as `sizing_env` states them,
+    HIP's and HSA's that `environment` of `compass.engines` gives, and where `engine`,
+    one rank wide where it states no width, has more, each of `RCCL` as `sizing_env`
+    states it and of `COLLECTIVES` set and not empty."""
     held = performance_env() | _off_default() | _switches() | _tables()
     widths = "tensor_parallel_size", "data_parallel_size", "pipeline_parallel_size", PCP
     ranks = math.prod(engine.get(width, 1) for width in widths)
     held |= sizing_env(ranks, account_home(), CHOOSING)
+    # ATOM starts its workers with this at 0. And some of its images set the one left
+    # out, which changes only how a process opens the memory another shares.
+    own = {"HSA_USERPTR_FOR_PAGED_MEM": "0"}
+    hip = environment(own, f"{IDLE_ENV} HSA_ENABLE_IPC_MODE_LEGACY")
+    held |= {name: os.environ[name] for name in hip if name in os.environ}
     if ranks > 1:
         held |= {k: v for k, v in os.environ.items() if v and k.startswith(COLLECTIVES)}
     return {

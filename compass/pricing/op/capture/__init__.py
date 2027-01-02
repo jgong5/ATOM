@@ -25,7 +25,7 @@ prices that rank (`step_linear.dummy_view`). Under
 micro-batches, each at its own tokens and the group's rows of it; a population's
 prefill is traced as one forward, as it ran, where ATOM would split a step of
 its tokens, a micro-batch's MoE on one stream as under overlap, and with
-`--whole` each `--prefill` too. Each is traced at that
+`--whole` each `--width` and `--prefill` too. Each is traced at that
 concrete shape (`forward`), decoder layers folded
 into `Repeat` and forked streams into `Par` (`graph`). Under DP with no
 drafter, `--symbolic` then traces each prefill's (T, B) once more, at its

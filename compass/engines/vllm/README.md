@@ -376,7 +376,8 @@ run without cards never takes: only a run with `--no-numa-bind` refuses it. The 
 law's key also states `--disable-log-stats`, without which each step counts its
 statistics. Both keys state each variable of `SIZING` (Memory readings, below) off its default:
 RCCL's move a TP rank's all-reduces. At a TP width over 1 they also state each variable of
-`CHOOSING` that is set, even to an empty value. A law an older Compass recorded may need
+`CHOOSING` that is set, even to an empty value, and refuse `NCCL_NET_DISABLE_INTRA` or
+`RCCL_P2P_NET_DISABLE` off its default of `1`. A law an older Compass recorded may need
 recording again. One whose key misses a variable that was set still prices a start without
 it. One whose key states a buffer's variable at its default, such as `RCCL_CE_ALLREDUCE` at
 `0`, refuses every start.

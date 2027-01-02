@@ -1598,11 +1598,15 @@ serves all of them, and a per-rank walk compiles nothing more.
   parked decode, one count to each rank a round. A tuned config is selected by the token
   count, and only a walk over every count reaches every config with certainty. Count t is
   covered by any rank's prefill step of t tokens that TBO did not split, since a split
-  step runs its halves, not t. A round TBO would split leaves one rank without a row,
-  since a rank with no prefill vetoes the split
-  ([Ruling on #2689](https://github.com/jgong5/ATOM/issues/2689#issuecomment-6595541171)):
-  on #975's cell a round past `ATOM_TBO_PREFILL_MIN_TOKENS` carries seven counts, not
-  eight. With no decode running the delayer fires for whichever
+  step runs its halves, not t. A round TBO would split leaves one rank without a row
+  ([Ruling on #2689](https://github.com/jgong5/ATOM/issues/2689#issuecomment-6595541171)),
+  because the plan still counts on an idle rank to keep the round whole. ATOM splits it
+  all the same: an idle rank counts as able to split
+  (`atom/utils/tbo/ubatching.py::sync_dp_metadata`), and only a decoding rank prevents it.
+  The round's token counts then run as halves, and stay uncovered until
+  [#7145](https://github.com/jgong5/ATOM/issues/7145). On #975's cell a
+  round past `ATOM_TBO_PREFILL_MIN_TOKENS` carries seven counts, not eight.
+  With no decode running the delayer fires for whichever
   ranks have arrived and the rest follow a few steps later (`FIRE (nodecode)`): 1 to 3
   prefill groups a round on #2687's probe.
 - **B: designed compositions**, because a token count does not select the alignment and
@@ -1618,10 +1622,12 @@ serves all of them, and a per-rank walk compiles nothing more.
     `ATOM_TBO_PREFILL_MIN_TOKENS` and every rank's step splits. Under ATOM's default
     `ATOM_TBO_PREFILL_TOKEN_SPLIT=1` a rank's prefill is cut at its token midpoint,
     inside a row as readily as between two, so one row of two tokens or more splits too;
-    a rank with no prefill vetoes the split (`atom/utils/tbo/ubatching.py`). The plan
-    predicts every step's split, a chunked row's included, by that rule
-    (`compass.engines.atom.features.tbo_split`). With the short row first the cut falls
-    inside the second row, so the second micro-batch starts on the second sequence. TBO
+    a decoding rank prevents the split and an idle one does not
+    (`atom/utils/tbo/ubatching.py::sync_dp_metadata`). The plan predicts every step's
+    split, a chunked row's included (`compass.engines.atom.features.tbo_split`), but
+    still counts an idle rank as preventing it (#7145). With the short row first
+    the cut falls inside the second row, so the second micro-batch starts on
+    the second sequence. TBO
     on therefore takes two orders: the short row first, and swapped, every rank's
     first row past the minimum, so the cut falls inside it at every offset mod 16 and the
     second micro-batch starts on the first sequence's state slot: an aligned slot with
@@ -2134,7 +2140,7 @@ The layouts and the step kinds no vector fits:
 | DP attention | decode as above; prefill, T128 |
 | EP | as DP above DP 1 and as TP at DP 1, its law keyed apart by `enable_expert_parallel` (`15` D92.1); validated on cell A |
 | a DSpark drafter | the rows above that name it; validated on cell A |
-| two-batch overlap | a decode splits only under `--enable-tbo all`, a bare `--enable-tbo` being prefill only (`atom/model_engine/arg_utils.py`), and only where every rank runs more than two rows and none a dummy (`atom/utils/tbo/ubatching.py::local_tbo_precompute`, `ubatch_splitting.py::decode_bucket_splits`): then a group splits by request count into halves in scheduled order, as a real batch of its size, and the half-long pair gives it balanced and unbalanced halves; its validation, T125. Prefill splits, T128 |
+| two-batch overlap | a decode splits only under `--enable-tbo all`, a bare `--enable-tbo` being prefill only (`atom/model_engine/arg_utils.py`), and only where no rank prefills and the group's batch, its busiest rank's rows padded to their rung, is more than two (`atom/utils/forward_context.py::ForwardMode.decide`): then every rank, an idle one too, runs that batch in two halves, its own rows filling the first before the second (`atom/utils/tbo/ubatch_splitting.py::cut_decode_ubatches`), and the half-long pair gives a full rank balanced and unbalanced halves; its validation, T125. Prefill splits, T128 |
 | DP dummy forwards, and decodes beside a prefilling peer | no record fits either: a dummy rank gives no row, and a step whose ranks fall to different vectors is cut (`step_linear_fit.py::_groups`); T131 |
 | a pipeline stage | prefill from the record list's trace runs, each stage reduced on its own ([`09` D54.1](09_fitting_and_law_selection.md#d541-a-step-linear-law-of-a-pipeline-stage)); designed load at a stage and a stage's decode, T129 |
 | a 1P1D side | [`19` D123](19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration): IRSW4's designed real 1P1D records of the side pair and its fits, from `scripts/compass/pair/`, not designed load on one server (T121, settled) |
@@ -2536,7 +2542,7 @@ load-bearing assumptions and their check plans, is [`12_open_items.md`](12_open_
 | T122 | A design group's tail: random forced acceptance ends its rows over several steps, at lower rungs (D119) | the mechanism check measures it |
 | T123 | Whether a design group's fill, or a cut an earlier group or point filled, is still cached when its rows arrive: the cap leaves 20% of the pool for output, the lower cuts' own blocks and a model's other pools, the state checkpoints a cut resumes from among them (D119) | the mechanism check measures it; an evicted session's row prefills its whole context, an evicted cut fills again, and a cut whose checkpoint is gone fills from the one before, which the estimate does not count |
 | T124 | Whether designed rows stand for real raggedness and row order, which alone move decode attention 1.77x (D39), and the calibration traces for the graded ones' contexts (D119) | the real record's fold and the validation check it |
-| T125 | Decode two-batch overlap's validation: whether the law's features carry how a group's rows divide between a decode's halves, its scheduled order's first and second half, under `--enable-tbo all`, where a group with an empty rank, or a rank at two rows or fewer, runs unsplit on every rank; the half-long pair gives balanced and unbalanced halves (D119) | cell A runs no two-batch overlap, its records stating `enable_tbo` off ([#3720](https://github.com/jgong5/ATOM/issues/3720)), so it waits for a configuration the GPU plan runs under `--enable-tbo all`, another model's, since DeepSeek-V4.1 refuses decode TBO (`atom/models/deepseek_v41/config.py::validate_runtime_config`) |
+| T125 | Decode two-batch overlap's validation: whether the law's features carry how a group's rows divide between a decode's halves under `--enable-tbo all`, each rank's rows filling the first half of the group's padded batch before the second; it needs no idle rank, which splits with its group but holds no row to divide and gives the fit none (T131); the half-long pair gives balanced and unbalanced halves (D119) | cell A runs no two-batch overlap, its records stating `enable_tbo` off ([#3720](https://github.com/jgong5/ATOM/issues/3720)), so it waits for a configuration the GPU plan runs under `--enable-tbo all`, another model's, since DeepSeek-V4.1 refuses decode TBO (`atom/models/deepseek_v41/config.py::validate_runtime_config`) |
 | T126 | Pacing: whether a design group's rows enter decode together at the deployment's own pacing, a wide group's taking several prefill steps, else D106's parked decodes, and whether a trace design point's rows share one step at DP 1 under D106's pacing variables; and the frontend's spread of a group's rows: the event loop takes requests in one at a time, the chat template's render among it (`api_server.py::chat_completions`), on cell A some 2.2 s for a rung-64 top-level group's 256 bodies against their 40 decode steps of about 2 s, and a row under 100,000 characters, most of the bottom level's, encodes whole, up to 30 ms on the default executor's threads; rows that do not enter together decode until the last has (D119) | the mechanism check measures the first two; cell A's validation the frontend's spread, from each group's sends and acknowledgements; D106 measured the second at DP 8 only |
 | T127 | The `slot(k)` column at a rung the real record reaches with fewer steps than `SLOT_CELL_STEPS`: its rule holds every record to that many there, so the column stays off at that rung (D119) | a change to the rule of its own, if the validation shows the column missing where it pays |
 | T128 | Designed prefill under DP: `moe_rows`, `serial_moe_rows`, and a DP drafter's prefill and `propose`, from the trace design points in #3509's gated record once it lands (D119) | `compass record --trace` refuses DP (#3010), so a DP law's prefill stays unfitted, as a DP list's is, but where `COMPASS_PREFILL_LABEL=record` labels untraced prefill steps from their windows, as cell A's laws are fitted |

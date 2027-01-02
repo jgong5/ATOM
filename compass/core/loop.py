@@ -2737,6 +2737,8 @@ class HttpChannel:
         self.head_end = -math.inf
         # http seq -> its hang-up, for each stamped request the app is serving
         self.hangups: dict[int, asyncio.Event] = {}
+        # http seq -> done once read to its end, for each not yet (`uv_read`)
+        self.uv_unread: dict[int, asyncio.Future] = {}
         self.cancel_s: float | None = None  # a relayed cancel's (`_cancel_s`)
         # The router's pool to this instance (`ROUTER_POOL_ENV`), the requests
         # not yet given a connection ((channel, seq) -> (arrival, body read)),
@@ -2866,6 +2868,16 @@ class HttpChannel:
                     taken[0] = nbytes
                     if uv:
                         # read in the poll phases, charged read by read
+                        read_in = loop.create_future()
+                        if cancelled is None:
+                            self.uv_unread[seq] = read_in
+                        elif (its := self.uv_unread.get(cancelled)) is not None:
+                            # A hang-up ends its request's stream: a phase
+                            # after the body's last read reads it. The clock may
+                            # move meanwhile: that body may be still to come.
+                            with rt.lock:
+                                rt.count_done_locked(ch, seq)
+                            await asyncio.wait([its])
                         charged = cancelled is None and self.intake is not None
                         if charged and self.uv_steps is not None:
                             loop.uv_step_s = tuple(
@@ -2896,8 +2908,10 @@ class HttpChannel:
                                     if charged
                                     else _no_read_charge
                                 ),
-                                loop.create_future(),
-                                new=self._connection(at, (ch, seq)),
+                                read_in,
+                                # a hang-up takes none: it closes its request's own
+                                new=cancelled is None
+                                and self._connection(at, (ch, seq)),
                             )
                         )
                     if service and cancelled is None and not uv:
@@ -2946,6 +2960,7 @@ class HttpChannel:
                 logger.error("%s: %s rejected: its messages have no stamp", rt.me, why)
                 return await send({"type": "websocket.close"})
             hangup = self.hangups[seq] = asyncio.Event()
+            self.uv_unread.pop(seq, None)
             inner = receive
 
             async def receive():

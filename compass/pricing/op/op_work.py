@@ -237,10 +237,15 @@ def _in_place(*slots):
     return lambda op, view, tp, kv: _boundary(op, slots)
 
 
-def _all_reduce(slot):
+#: What an RMSNorm with the residual add and fp8 quantization after it in its kernel
+#: writes: the quantized rows, the new residual, the scales and, where kept, the normed rows.
+QUANTIZED = "torch.float8_e4m3fn", "torch.bfloat16", "torch.float32", "torch.bfloat16"
+
+
+def _all_reduce(slot, outs=None):
     """An all-reduce of the `slot` tensor over the TP group: its bytes, and
     each tensor read and written once."""
-    return lambda op, view, tp, kv: _boundary(op) + allreduce(
+    return lambda op, view, tp, kv: _boundary(op, outs=outs) + allreduce(
         tp, _bytes(op["args"][slot])
     )
 
@@ -899,6 +904,16 @@ def _fused_route(op, view, tp, kv) -> Work:
     return _boundary(op, outs=["torch.float32", "torch.int32"])
 
 
+def _grouped_topk(op, view, tp, kv) -> Work:
+    """ATOM's grouped top-k (`topK.rocm_aiter_grouped_topk`): each tensor
+    argument read once, and each row's `topk` weights and ids written, fp32 and
+    int32. `out` is wider where shared experts are fused: the kernel leaves
+    their columns, filled once at the start, alone."""
+    args = op["args"]
+    picks = args["gating_output"]["shape"][0] * args["topk"]
+    return _boundary(op, outs=[]) + Work({}, picks * (4 + 4))
+
+
 def _peer_stream_state(op, view, tp, kv) -> Work:
     """V4.1 DSpark's draft block state with its anchors read off the peers'
     vocab shards (`mhc.write_peer_stream_state`): the stream state, the ids and
@@ -1095,6 +1110,8 @@ EXTRACTORS = {
     ),
     "aiter.topk_gating_fwd.default": _in_place(),
     "aiter_routed.topk_gating.default": _in_place(),
+    "aiter.rocm_aiter_biased_grouped_topk_impl.default": _grouped_topk,
+    "aiter.rocm_aiter_grouped_topk_impl.default": _grouped_topk,
     "atom.model_ops.triton_hash_topk:hash_topk_triton": _gather("tid2eid"),
     "aiter.fused_moe_.default": _fused_moe,
     "aiter.rocm_aiter_fused_moe.default": _fused_moe,
@@ -1173,6 +1190,13 @@ EXTRACTORS = {
     "aiter.fused_allreduce_rmsnorm_.default": _all_reduce("inp"),
     # ATOM's TP all-reduce under two-batch overlap
     "aiter.tbo_all_reduce.default": _all_reduce("x"),
+    "aiter.tbo_fused_allreduce_rmsnorm.default": _all_reduce("x"),
+    "aiter.tbo_fused_allreduce_rmsnorm_quant.default": _all_reduce("x", QUANTIZED),
+    # the norms of those two as a micro-batch runs them, after its all-reduce
+    "atom.model_ops.layernorm:add_rms_norm": _in_place(),
+    "atom.model_ops.layernorm:add_rms_norm_fp8_quant": lambda op, view, tp, kv: (
+        _boundary(op, outs=QUANTIZED)
+    ),
     "_c10d_functional.all_gather_into_tensor.default": _all_gather,
     "_c10d_functional.broadcast.default": _broadcast,
     "_c10d_functional.wait_tensor.default": lambda op, view, tp, kv: None,

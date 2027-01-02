@@ -252,6 +252,33 @@ def test_the_lm_head_pick_reads_its_logits_and_writes_a_packed_fp32_pair_a_row()
     assert work(op, ONE, 8, "bf16") == Work({}, 3 * 16160 * 2 + 3 * 2 * 4)
 
 
+@pytest.mark.parametrize(
+    "kind, tokens, bias, moved",
+    [
+        # 4,096 B of logits, 512 of bias, the row count's 4, 256 each of weights and ids
+        ("biased_grouped_topk", 8, {"correction_bias": t([256])}, 5_124),
+        ("biased_grouped_topk", 1024, {"correction_bias": t([256])}, 590_340),
+        ("grouped_topk", 8, {}, 4_612),
+    ],
+    ids=["decode", "prefill", "no-bias"],
+)
+def test_a_grouped_top_k_writes_each_row_s_picks_but_not_its_shared_expert(
+    kind, tokens, bias, moved
+):
+    # DeepSeek-V3's: 8 of 256 experts a row, its shared expert in a ninth column.
+    op = leaf(
+        f"aiter.rocm_aiter_{kind}_impl.default",
+        [[tokens, 9], [tokens, 9]],
+        gating_output=t([tokens, 256]),
+        **bias,
+        topk=8,
+        num_fused_shared_experts=1,
+        num_valid_rows=t([1], I32, role="metadata"),
+    )
+
+    assert work(op, ONE, 2, "bf16") == Work({}, moved)
+
+
 def test_the_verify_head_s_pick_reads_its_logits_and_writes_a_packed_fp32_pair_a_row():
     draw = {"object": "atom.model_ops.verify_ids:HeadDraw", "state": [["rq", 3]]}
     op = leaf(
@@ -410,23 +437,43 @@ def test_a_collective_spans_its_group():
     assert work(cast, ONE, 2, "bf16").comm == (Collective(2, 64 * 4),)
 
 
-def test_a_fused_all_reduce_norm_reduces_its_input_and_moves_each_tensor_once():
+@pytest.mark.parametrize(
+    "kind, x, scales, reduces",
+    [
+        ("aiter.fused_allreduce_rmsnorm_.default", "inp", [], True),
+        ("aiter.tbo_fused_allreduce_rmsnorm.default", "x", [], True),
+        ("aiter.tbo_fused_allreduce_rmsnorm_quant.default", "x", [[64, 40], [0]], True),
+        ("atom.model_ops.layernorm:add_rms_norm", "x", [], False),
+        (
+            "atom.model_ops.layernorm:add_rms_norm_fp8_quant",
+            "x",
+            [[64, 40], [0]],
+            False,
+        ),
+    ],
+    ids=["aiter", "tbo", "tbo-quant", "after-tbo-reduce", "after-tbo-reduce-quant"],
+)
+def test_a_fused_all_reduce_norm_reduces_its_input_and_moves_each_tensor_once(
+    kind, x, scales, reduces
+):
     # A row-parallel reduce fused with the residual add and RMSNorm after it:
-    # `inp` all-reduced, `inp`, `res_inp` and the weight read, and the normed
-    # rows and the new residual written, each once.
+    # the input all-reduced, it, the residual and the weight read, and the normed
+    # rows and the new residual written, each once. One that quantizes writes the
+    # rows in fp8 with an fp32 scale for each 128 of a row, and no bf16 ones.
+    # A micro-batch's all-reduce is a launch before the norm.
     op = leaf(
-        "aiter.fused_allreduce_rmsnorm_.default",
-        [[64, 5120], [64, 5120]],
-        inp=t([64, 5120]),
-        res_inp=t([64, 5120]),
-        w=t([5120], role="weight"),
+        kind,
+        [[64, 5120], [64, 5120], *scales],
+        **{x: t([64, 5120])},
+        residual=t([64, 5120]),
+        weight=t([5120], role="weight"),
         eps=1e-6,
-        group_name="tp:0",
     )
     buffer = 64 * 5120 * 2
+    written = 3 * 64 * 5120 + 64 * 40 * 4 if scales else 2 * buffer
 
     assert work(op, ONE, 2, "bf16") == Work(
-        {}, 4 * buffer + 5120 * 2, (Collective(2, buffer),)
+        {}, 2 * buffer + 5120 * 2 + written, (Collective(2, buffer),) * reduces
     )
     assert work(op, ONE, 1, "bf16").comm == ()
 
