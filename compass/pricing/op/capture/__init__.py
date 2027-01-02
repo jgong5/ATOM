@@ -184,7 +184,7 @@ def _gathering(shape: Shape) -> Shape:
 
 def population_shapes(names, tbo=False, run_drafts=0, tbo_decode=False):
     """The shape of each step the record directories `names` hold, a DP
-    rank's dummy forward at a step its group prefills or splits among them; under
+    rank's dummy forward at a step its group prefills or decodes; under
     two-batch overlap (`tbo`) a split step's two
     micro-batches' (`population_steps`), and its whole step's under a drafter
     of `run_drafts` tokens; each drafter's too."""

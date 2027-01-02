@@ -12,6 +12,7 @@ The bench and graphs are `test_bench_ops_plan`'s stand-ins.
 """
 
 import json
+from collections import defaultdict
 from types import SimpleNamespace
 
 import pytest
@@ -23,6 +24,7 @@ from test_fit_ops_mori_gathered import DISPATCH
 from test_work import SPEC
 
 from compass.cost.artifacts import ArtifactRefusal, Rule
+from compass.cost.artifacts.publishing import op_points
 from compass.engines.atom.bench import ops
 from compass.engines.atom.capture import forward
 from compass.engines.atom.drive.run import op_coverage
@@ -279,6 +281,7 @@ def _padded(
     sizes,
     pads="rung",
     drafts=None,
+    contexts=None,
 ):
     """The plan's records over decode `steps` of `query` tokens a row, the rows
     each rank holds to the `pads` all pad to and cut at half of, and what
@@ -288,7 +291,8 @@ def _padded(
     a micro-batch of one row, which no whole step runs. A rank that holds 0 is idle: its
     line holds its dummy forward's row, which the group's tokens leave out. A step
     to None pads and cuts none, and its ranks past the first prefill the tokens
-    they hold. A drafter drafts what a row's tokens verify, or `drafts`."""
+    they hold. A drafter drafts what a row's tokens verify, or `drafts`. A row holds
+    900 tokens of context, or its own of `contexts`, by step and rank."""
     (tmp_path / "pad" / "steps").mkdir(parents=True)
     (tmp_path / "pad" / "run.json").write_text("{}")
     drafts, lines = query - 1 if drafts is None else drafts, []
@@ -300,7 +304,9 @@ def _padded(
         line |= {"moe_rows": full or real, "moe_tokens": real, "produces_output": True}
         line |= {"tbo_tokens": [[bs // 2 * query] * dp] * 2} if bs else {}
         for r, n in enumerate(held):
-            rows = [[query, 900, True]] * n if bs or not r else [[n, n, False]]
+            at = (contexts or {}).get((step, r), [900] * n)
+            rows = [[query, c, True] for c in at]
+            rows = rows if bs or not r else [[n, n, False]]
             own = {"dp_rank": r, "rows": rows or [[query, query, True]]}
             lines.append(line | own | {"is_dummy_run": not n})
             with (tmp_path / "pad" / "steps" / f"dp{r}.jsonl").open("a") as file:
@@ -369,14 +375,14 @@ def _padded(
     return records, noted.bounds
 
 
-def _priced(records, asked):
-    """Each asked leaf is priced at what its stand-in takes."""
+def _priced(records, asked, rel=1e-6):
+    """Each asked leaf is priced at what its stand-in takes, within `rel`."""
     held_out(params := fit(records))
     listed = PriceList(params)
     for leaf, bound, work in asked:
         got = listed.price((leaf, bound, work))
         us = _us(leaf, bound[6], bound[4])
-        assert getattr(got, "seconds", got) == pytest.approx(us * 1e-6)
+        assert getattr(got, "seconds", got) == pytest.approx(us * 1e-6, rel=rel)
 
 
 @pytest.mark.parametrize(
@@ -497,6 +503,106 @@ def test_rows_between_two_rungs_are_measured_at_the_leaves_no_rung_states_alone(
     at_g = {r["op"] for r in records if r["shape"].startswith("decode B=3 G=")}
     assert at_g == {FUSED} | ({DISPATCH} if None in steps.values() else set())
     _priced(records, asked)
+
+
+@pytest.mark.parametrize(
+    "steps, contexts, split, marks",
+    [
+        ({(1, 16): 16}, {(0, 0): [100], (0, 1): [101] * 16}, False, {None}),
+        ({(1, 16): 16, (16, 0): 16}, {(0, 0): [100]}, False, {None, True}),
+        # a busy rank's least context, 128 over 16 rows, is the idle rank's 8
+        ({(1, 16): 16, (16, 0): 16}, {(0, 0): [128]}, False, {None, True, False}),
+        # the busy ranks' contexts alone show no kind to depend on context
+        ({(1, 16): 16}, {(0, 0): [100], (0, 1): [101] * 16}, True, {None, True}),
+    ],
+    ids=["no-idle-rank", "beside-idle", "at-the-idle-rank-s-context", "split"],
+)
+def test_a_busy_rank_s_short_row_in_a_wide_rung_is_no_idle_rank_s(
+    bench, tmp_path, monkeypatch, steps, contexts, split, marks  # noqa: F811
+):
+    """Padded to 16 rows, a row of 100 tokens holds a mean of 6, under the 8 it
+    decodes, as an idle rank's row does."""
+    monkeypatch.setattr(CONFIG, "enable_tbo", True)
+    monkeypatch.setattr(CONFIG, "enable_tbo_decode", split)
+
+    records, asked = _padded(
+        bench, tmp_path, monkeypatch, steps, 8, [1, 2, 4, 8, 16], contexts=contexts
+    )
+
+    # attention at 100 and at 101 tokens is one price, their mean
+    _priced(records, asked, rel=0.01)
+    # a kind no busy rank's context moves takes no ladder of them
+    ragged = {r["op"] for r in records if isinstance(r["context"], list)}
+    assert ragged <= {"aiter.attn"}
+    assert {r.get("idle") for r in records} == marks
+
+
+def test_a_busy_rank_at_an_idle_rank_s_context_is_refused_below_its_own_points(
+    bench, tmp_path, monkeypatch  # noqa: F811
+):
+    monkeypatch.setattr(CONFIG, "enable_tbo", True)
+    records, asked = _padded(bench, tmp_path, monkeypatch, {(2, 0): 2}, 8, [1, 2])
+    held_out(params := fit(records))
+    leaf, bound, work = next(
+        a for a in asked if a[0]["op"] == "aiter.attn" and a[1][4] == 8
+    )
+
+    one = (((1, 8), 1),)  # a row that decodes one token past 7 it holds
+    got = PriceList(params).price((leaf, (*bound[:8], one, *bound[9:]), work))
+
+    assert "context = 8 is outside the measured 900 to 900" in str(got)
+
+
+def test_rows_between_two_rungs_are_measured_at_the_means_their_steps_hold_alone(
+    bench, tmp_path, monkeypatch  # noqa: F811
+):
+    monkeypatch.setattr(CONFIG, "enable_tbo", True)
+    monkeypatch.setattr(CONFIG, "enable_tbo_decode", True)
+    held = [800] * 5 + [425] * 2  # the second micro-batch's mean: 687.5 permille
+
+    records, asked = _padded(
+        bench,
+        tmp_path,
+        monkeypatch,
+        {(7, 7): 8},
+        1,
+        [1, 2, 4, 8],
+        contexts={(0, 0): held, (0, 1): held},
+    )
+
+    means = defaultdict(set)
+    for r in records:
+        if r["op"] == "aiter.attn" and isinstance(r["context"], list):
+            means[r["shape"]].add(r["context"][1])
+    assert means["decode B=3"] == {656, 688} < means["decode B=4"]
+    _priced(records, asked)
+
+
+def test_fit_ops_reads_which_ranks_ask_a_point_in_every_plan_that_lists_it(
+    bench, tmp_path, monkeypatch  # noqa: F811
+):
+    """Each of two plans' ranks idle or not at a point the store holds once."""
+    store, _, _, run = bench
+    records, _ = _padded(bench, tmp_path, monkeypatch, {(1, 0): 1}, 1, [1])
+    plan = [r for r in records if "refused" not in r]
+    alone = {(r["op"], str(r["context"])) for r in plan if r.get("idle")}
+    assert alone and {r.get("idle") for r in plan} == {None, True}
+    both = []
+    for name, drop in ("idle", ()), ("old", ("idle",)):
+        (d := tmp_path / name).mkdir()
+        (d / "run.json").write_text(json.dumps(run))
+        (d / "engine.json").write_text(json.dumps({"level": 0}))
+        lines = [{k: v for k, v in r.items() if k not in drop} for r in plan]
+        for to in "ops.jsonl", "plan.jsonl":
+            (d / to).write_text("".join(json.dumps(x) + "\n" for x in lines))
+        both.append(d)
+
+    def marked(*dirs):
+        points = op_points(store, dirs)[0]
+        return {(p["op"], str(p["context"])) for p in points if p.get("idle")}
+
+    assert marked(both[0]) == alone
+    assert not marked(*both) and not marked(*both[::-1]) and not marked(both[1])
 
 
 def test_coverage_reads_a_leaf_with_a_fixed_size_of_g_at_its_own_rows(

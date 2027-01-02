@@ -46,9 +46,9 @@ runs on its own rows, as attention does, and its point is keyed as at the
 shape less its G, in one family with the leaf's points at every G and at
 none.
 
-An idle rank's points (`exchange.at_rest`), of a kind that depends on context,
-are families of their own, ``decode idle``: a busy rank's line starts at its own
-least context, as without them.
+An idle rank's points (`exchange.at_rest`), of a kind that depends on context
+down to them, are families of their own, ``decode idle``: a busy rank's line
+starts at its own least context, as without them.
 
 A family's dimensions are the shape's counts its masked integers follow, a
 decode's B always, at its T where it states one (a drafter's own leaves at the
@@ -468,6 +468,9 @@ def fit(points) -> dict:
     )
 
     dependent = _dependent(points)
+    points = [
+        p for p in points if not at_rest(p) or dependent.get(("idle", p["op"]), True)
+    ]
     groups: dict[str, list] = {}
     free_of, families, left_out, draws = {}, {}, [], {}
     for p in points:
@@ -545,7 +548,7 @@ def fit(points) -> dict:
             at_p = ns[0] | {"context": _context(p)}
             if p["shape"].startswith("decode") and "T" in at_p:
                 at_p["B"] = at_p.pop("T")  # a drafter's own rows, padded to B
-            moves = dependent.get(p["op"], True)
+            moves = at_rest(p) or dependent.get(p["op"], True)
             if "T" in at_p:
                 moves = dependent.get(("prefill", p["op"]), moves)
             dims = ["B"]  # a decode step's graph is per B
@@ -578,7 +581,7 @@ def fit(points) -> dict:
                     dims += ["completes", "past"]
                     at_p["completes"], at_p["past"] = completion(p["rows"], ratio)
             dims += ["context"] if moves else []
-            if moves and at_rest(p):
+            if at_rest(p):
                 name = name.replace('["decode', '["decode idle', 1)
             if len({tuple(n.get(d) for d in dims) for n in ns}) > 1:
                 left_out.append(
@@ -917,10 +920,14 @@ class PriceList(CostSource):
             # `_read`'s T, and G, which keys its family where the leaf holds it
             shape = f"{phase} T={bound[1]}" if phase == "prefill" else phase
             name, at = at_g(lambda g: self._family(shape, sig, g), bound[3]), {}
-            if phase == "decode" and name:  # an idle rank's, up to its most context
+            if phase == "decode" and name:  # an idle rank's, at a context of its own
                 idle = name.replace('["decode', '["decode idle', 1)
-                if idle in self.params["families"]:
-                    name = idle if bound[4] <= self._table(idle)[1][-1][-1] else name
+                if (
+                    idle in self.params["families"]
+                    and bound[4] in self._table(idle)[1][-1]
+                    and all(c <= q for (q, c), _ in bound[ROWS])
+                ):
+                    name = idle
         if name is None:
             why = "no point of its signature was measured"
             if "rest" in split:

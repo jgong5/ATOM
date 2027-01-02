@@ -147,11 +147,10 @@ def _split(context) -> tuple:
 
 
 def at_rest(point) -> bool:
-    """Whether a decode `point` stands for an idle rank's dummy forward, whose
-    row holds no context past the tokens it decodes: a busy rank's always does,
-    so its price is read from no such point."""
-    rows = point["shape"].startswith("decode") and point.get("rows")
-    return bool(rows) and _split(point["context"])[0] <= rows[0][0]
+    """Whether an idle rank's dummy forward alone asks a `point`, as the plan that
+    lists it marks it (`bench.ops.plan`): a busy rank's price is read from no such
+    point. A plan from before the mark lists every point as a busy rank's."""
+    return bool(point.get("idle"))
 
 
 def _specs(args):
@@ -319,15 +318,21 @@ def _dependent(records) -> dict:
     cached tokens moves with its rows, its points there compared by their
     leaves as their family reads them (`fit.ops.prefill_leaf`): ATOM's runner
     sizes a kernel's metadata from the rows, so one family's leaves differ by
-    B. An idle rank's points (`at_rest`) judge no kind."""
+    B. An idle rank's points (`at_rest`) judge its own price alone, keyed
+    ``("idle", name)``, beside the busy ranks' points."""
     from compass.pricing.op.fit.ops import prefill_leaf, shape_counts
 
+    records = list(records)
+    rested = {r["op"] for r in records if at_rest(r)}
     by = defaultdict(list)
     for r in records:
-        if "refused" in r or at_rest(r):
+        if "refused" in r:
             continue
         if r["shape"].startswith("decode"):
-            by[r["op"], r["shape"], r["leaf"]].append(r)
+            if r["op"] in rested:
+                by[("idle", r["op"]), r["shape"], r["leaf"]].append(r)
+            if not at_rest(r):
+                by[r["op"], r["shape"], r["leaf"]].append(r)
         else:
             by[("prefill", r["op"]), r["shape"], r["leaf"]].append(r)
             at = shape_counts(r["shape"])["T"], r["context"]
@@ -341,6 +346,8 @@ def _dependent(records) -> dict:
             spread = max(cold) - min(cold)
             moved = spread > max(CONTEXT_MOVES * max(cold), CONTEXT_FLOOR_NS)
             kinds[kind] = kinds.get(kind, False) or moved or len(kernels) > 1
+    for kind in [k for k in kinds if k[0] == "idle"]:  # read as a busy rank's is
+        kinds[kind] |= kinds.get(kind[1], True)
     return kinds
 
 
