@@ -2154,7 +2154,9 @@ would name no configuration until then, and the same rows could give another set
   `--step-linear` or `--host-laws` names, `--device` given as a path, the acceptance files
   of `--acceptance-record` (`<record>/steps/dp<r>.acceptance.json`, as
   `atom/compass/drive/run.py::with_measured_rates` reads them), the router log
-  `COMPASS_SIM_ROUTER_LOG` names, and each `AITER_CONFIG_*` variable's table. What the tree
+  `COMPASS_SIM_ROUTER_LOG` names, and the file each `AITER_CONFIG_*`, `NCCL_TOPO_FILE` and
+  `NCCL_GRAPH_FILE` variable names, in the process's environment, a side's variables or an
+  instance's `--env`, where the word then names the copy. What the tree
   holds stays the tree's: a datasheet or network file named by its name, a committed
   platform readings copy, a checked-in law file.
 - **The command** goes in whole: its run flags; each instance's ATOM arguments and own words
@@ -2209,7 +2211,9 @@ would name no configuration until then, and the same rows could give another set
   each lacking input with the command that makes it; what the run would refuse step by step,
   as a decode rung with no vector, it carries and prints as `--check` prints it. It refuses
   by name `--op-graph` and `--coverage`, whose entries a run reads by step shape or from
-  records; `--on`, naming the homes of its uses, `--kv-over-network`, which prices the KV on
+  records; `NCCL_CONF_FILE` among a side's variables or an instance's own, since a bundle
+  carries only the settings of the process's file; `--on`, naming the homes of its uses,
+  `--kv-over-network`, which prices the KV on
   `--network`'s link on one node, and the side's variables (above); and a run switch set
   in its environment (below). It needs no GPU. `calibrate.sh`,
   once its store holds every input its configuration's run reads, ends by exporting
@@ -2220,7 +2224,7 @@ would name no configuration until then, and the same rows could give another set
 - **Use**, on a CPU machine with no GPU device: `compass run --bundle B --out D -- --model
   DIR`, or `scripts/compass/deploy.sh D run --bundle B -- --model DIR`. `--bundle` replays
   the manifest's command, its store `B/store`, each file from `B/inputs/`, a variable that
-  names one (`COMPASS_SIM_ROUTER_LOG`, `AITER_CONFIG_*`) set to its copy, and each `{model}`
+  names one (above) set to its copy, and each `{model}`
   the user's DIR, under the user's environment less each variable the command records
   (above) and `PREFILL_ENV`, `DECODE_ENV`, `PREFILL_KV_EXTRA`, `DECODE_KV_EXTRA` and
   `SEED`, with the manifest's set. Each command

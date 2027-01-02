@@ -34,13 +34,20 @@ def _unswitched() -> dict:
     return {k: v for k, v in os.environ.items() if k not in compass_run.RUN_SWITCHES}
 
 
-def test_a_deployment_s_export_records_each_side_s_kv_setting(tmp_path, monkeypatch):
+#: A side's variables as set, one naming a file that is not there.
+WORDS = {"PREFILL_ENV": " ATOM_A=1  AITER_CONFIG_B=/gone/t.csv ", "DECODE_ENV": "C="}
+
+
+@pytest.mark.parametrize("held", [KV, WORDS], ids=["kv", "words"])
+def test_a_deployment_s_export_records_each_side_s_setting_as_set(
+    tmp_path, monkeypatch, held
+):
     ranks = {compass_run.DP_WIDTHS["D"]: 1}
     monkeypatch.setattr(bundle, "_deployed", lambda *_: ranks)
-    held = {}
+    manifest = {}
 
     def written(b, read, run, body) -> None:
-        held.update(body(bundle._Inputs(tmp_path / "inputs")))
+        manifest.update(body(bundle._Inputs(tmp_path / "inputs")))
 
     monkeypatch.setattr(bundle, "_written", written)
     sides = {"prefill": ([], [[]]), "decode": ([], [[]])}
@@ -49,10 +56,13 @@ def test_a_deployment_s_export_records_each_side_s_kv_setting(tmp_path, monkeypa
     flags = [*platforms.flags(store, DOCUMENT, tmp_path), "--store", str(store)]
     flags += ["--step-stub", str(stub)]
 
-    with mock.patch.dict(os.environ, _unswitched() | KV, clear=True):
+    with mock.patch.dict(os.environ, _unswitched() | held, clear=True):
         bundle.export_deployment(tmp_path / "b", flags, sides, [])
+    with mock.patch.dict(os.environ, _unswitched(), clear=True):
+        bundle._environment(tmp_path / "b", manifest)
+        replayed = {name: os.environ.get(name) for name in held}
 
-    assert {k: held["env"].get(k) for k in KV} == KV
+    assert {k: manifest["env"].get(k) for k in held} == replayed == held
 
 
 def test_a_deployment_s_replay_runs_under_the_bundle_s_kv_settings_alone(tmp_path):

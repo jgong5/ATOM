@@ -76,7 +76,10 @@ beside ``--bundle`` refuses.
 A deployment's bundle (`deploy`) holds ``sides`` in place of ``args``, each
 side's ``args`` and its ``instances``' own words; in ``env``, beside
 ``process``, each of `DEPLOYED` as set, the router log copied into
-``inputs/``; and ``router``, ``{model}`` for ``--model-path``'s value. Its
+``inputs/``; and ``router``, ``{model}`` for ``--model-path``'s value. A file
+a `FILED` variable names among a side's variables or an instance's own goes
+into ``inputs/`` too, and its word names the copy; a side's ``NCCL_CONF_FILE``
+refuses, since the replay sets this variable itself. Its
 export and check resolve each instance as ``--check prefill|decode`` resolves
 its side, under its own ``--env`` too (`_deployed`), into
 `runfile.deployment`'s run file; its replay refuses ``--prefill``,
@@ -212,6 +215,14 @@ def export_deployment(b: Path, flags, sides: dict, router) -> None:
     parser = _deploy_parser()
     args = parser.parse_args(flags)
     _refuse(args, b, refuser)
+    words = [w for name in DEPLOYED[:2] for w in os.environ.get(name, "").split()]
+    words += itertools.chain(*(own for _, owns in sides.values() for own in owns))
+    if named := [w for w in words if w.startswith("NCCL_CONF_FILE=")]:
+        raise ValueError(
+            f"{refuser} refuses {' '.join(named)}: a bundle carries the settings of "
+            "the deployment's own RCCL file, not of a side's; give each one the "
+            "file sets in PREFILL_ENV, DECODE_ENV or an instance's --env"
+        )
     with recording() as read:
         run = _deployed(args, sides, router, refuser)
     ranks = run[compass_run.DP_WIDTHS["D"]]
@@ -220,11 +231,16 @@ def export_deployment(b: Path, flags, sides: dict, router) -> None:
         env = {k: os.environ[k] for k in DEPLOYED if os.environ.get(k)}
         if log := env.get(DEPLOYED[-1]):
             env[DEPLOYED[-1]] = inputs.place(log)
+        for name in [k for k in DEPLOYED[:2] if k in env]:
+            env[name] = _side_words(env[name], inputs.place_value)
         return {
             "command": DEPLOY,
             "run": _run_flags(parser, args, lambda d, v: _placed(d, v, inputs, ranks)),
             "sides": {
-                side: {"args": _model_free(atom_args), "instances": owns}
+                side: {
+                    "args": _model_free(atom_args),
+                    "instances": [_filed(own, inputs.place_value) for own in owns],
+                }
                 for side, (atom_args, owns) in sides.items()
             },
             "env": {"process": _process_env(inputs), **env},
@@ -393,7 +409,7 @@ def _deployment(b: Path, manifest: dict, words, atom_args) -> list[str]:
     sides = {
         side: (
             _changed(_modelled(held["args"], model), [*both, *changes.get(side, [])]),
-            held["instances"],
+            [_filed(own, lambda v: _at(v, b)) for own in held["instances"]],
         )
         for side, held in manifest["sides"].items()
     }
@@ -537,6 +553,8 @@ def _environment(b: Path, manifest: dict) -> None:
     os.environ.update(
         {k: _at(v, b) if k.startswith(places) else v for k, v in held.items()}
     )
+    for name in [k for k in DEPLOYED[:2] if k in held]:
+        os.environ[name] = _side_words(held[name], lambda v: _at(v, b))
     # A directory on every machine, since `lacking` prints it in a command: RCCL then
     # reads no user's file, and so not this account's.
     os.environ["NCCL_CONF_FILE"] = "/"
@@ -578,6 +596,22 @@ def _at(word: str, b: Path) -> str:
     if word.startswith(IN_TREE):
         return str(TREE / word.removeprefix(IN_TREE))
     return str(b / word) if word.startswith(f"{INPUTS}/") else word
+
+
+def _filed(words, place) -> list[str]:
+    """`words`, each NAME=VALUE among them whose NAME is of `FILED` with
+    `place(VALUE)` for its VALUE."""
+    return [
+        f"{name}={place(value)}" if name.startswith(FILED) else word
+        for word in words
+        for name, _, value in [word.partition("=")]
+    ]
+
+
+def _side_words(text: str, place) -> str:
+    """A side's variables `text`, its words as `_filed` gives them, the
+    whitespace between them as it is."""
+    return re.sub(r"\S+", lambda word: _filed([word[0]], place)[0], text)
 
 
 def _model(b: Path, atom_args) -> tuple[str, list[str]]:
@@ -781,6 +815,11 @@ class _Inputs:
                 self.digests[str(kept)] = _sha256(body)
         return f"{INPUTS}/{self.names[source]}"
 
+    def place_value(self, value: str) -> str:
+        """A `FILED` variable's `value` as the manifest writes it: a file it names
+        as `place` does, any other as it is."""
+        return self.place(value) if Path(value).is_file() else value
+
 
 def _sha256(body: bytes) -> str:
     return "sha256:" + hashlib.sha256(body).hexdigest()
@@ -806,7 +845,7 @@ def _process_env(inputs: _Inputs) -> dict:
     """The variables export records (`_recorded`), a `FILED` variable naming a
     file as `inputs` places its copy."""
     return {
-        k: inputs.place(v) if k.startswith(FILED) and Path(v).is_file() else v
+        k: inputs.place_value(v) if k.startswith(FILED) else v
         for k, v in _recorded().items()
     }
 
