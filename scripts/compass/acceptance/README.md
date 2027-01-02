@@ -447,14 +447,15 @@ all first, as in the pair's serve.
   do the same, since its router opens a connection for each request its idle ones cannot take
   ([#7060](https://github.com/jgong5/ATOM/issues/7060)). In a stamped serve the real one took the twelve
   prompts of its second step in by another order, which moves no figure: one scheduler takes them in one batch.
-- **Laws of the table below:** fitted on recordings of seeds 6588 and 7588 on these cards, with the matrix products of a
-  decode step timed on weights of its own for each layer ([#6962](https://github.com/jgong5/ATOM/issues/6962)), a decode's launch priced
-  by the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)), a constant and slopes for each
+- **Laws of the table below:** fitted on recordings of seeds 6588 and 7588 on these cards, with the matrix products
+  of a decode step timed on weights of its own for each layer
+  ([#6962](https://github.com/jgong5/ATOM/issues/6962)), a decode's launch priced by
+  the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)), a constant and slopes for each
   request count of decodes ([#7095](https://github.com/jgong5/ATOM/issues/7095)), and both columns of the longest cached text
   ([#7124](https://github.com/jgong5/ATOM/issues/7124)). TP2's and DP2's laws are also
   fitted on 42 timed steps a layout of a short prompt behind a long cached text, the last part of `record`'s load, sent in
-  starts of their own. TP1's were on another card, so its laws leave them out. Only the
-  pair's recordings hold its calls of prompts without cached text.
+  starts of their own. TP1's were on another card, so its laws leave them out.
+  Only the pair's recordings hold its calls of prompts without cached text.
 - **DP2's unequal streams have no verdict.** Its three valid serves, of one load and the same order, differ by more than
   10% on each graded metric, output tokens/s as requests/s. The router gives a request to the rank with the fewest in
   flight and breaks a tie in turn, so one swap moves every later request. No load shows yet whether DP2's prices hold

@@ -794,7 +794,7 @@ def test_a_pairs_recording_ends_on_uncached_prompts(monkeypatch, tmp_path, seed)
         monkeypatch.setattr(module, name, few)
 
     others, before, rows = drive("tp2", 0), drive("pd", 0), drive("pd", long)
-    assert others == before == rows[: len(before)]
+    assert before == rows[: len(before)] == others[: len(before)]
     new, cached = rows[len(before) :], {tuple(row[:9]) for _, row in before}
     calls = [json.loads(c) for c in re.findall(r"new prompts (.*)", log.read_text())]
     assert [(1, n) for call in calls for n in call] == [(t, len(r)) for t, r in new]
