@@ -271,12 +271,13 @@ def test_a_population_names_a_split_step_s_micro_batches(tbo, tmp_path):
         # 1024 tokens split 512 and 512, at the bar a 512-token step would
         # split again.
         ([[1024, 1024, False]], 512, "prefill", ["prefill T=512 B=1 micro-batch"]),
-        ([[1, 9, True]] * 4, 2, "all", ["decode B=2 micro-batch"]),
+        # The LM head runs on the whole step, traced as one forward too.
+        ([[1, 9, True]] * 4, 2, "all", ["decode B=4", "decode B=2 micro-batch"]),
         # 4 rows, which ATOM would split again.
-        ([[1, 9, True]] * 8, 4, "all", ["decode B=4 micro-batch"]),
+        ([[1, 9, True]] * 8, 4, "all", ["decode B=8", "decode B=4 micro-batch"]),
         # A record made under `all`, traced where no decode splits.
         ([[1, 9, True]] * 4, 2, "prefill", ["decode B=4"]),
-        # The drafter runs on the whole step, traced as one forward too.
+        # So does a drafter.
         (
             [[2, 9, True]] * 4,
             4,

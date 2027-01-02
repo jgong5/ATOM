@@ -21,7 +21,7 @@ from test_drive_run_step_grid import recorded
 from test_drive_runfile_measured import published
 from test_drive_runfile_op_graph import price_list_key
 from test_memory_readings import DOCUMENT
-from test_op_graph import BENT, GEMM, g, listed, pt
+from test_op_graph import BENT, GEMM, HEAD, g, listed, pt
 from test_op_work_v4 import MORI
 from test_run_step_grid import deployment
 from test_step_grid_plan import (
@@ -269,8 +269,8 @@ def test_coverage_of_a_v4_pro_dpa_run_reads_graphs_at_the_widths_its_ranks_run(
 #: Each rank's lines, each its rows, the rows its MoE gathers and whether it is
 #: a dummy run. At step 0 each of two DP ranks prefills 9000 tokens, past the
 #: 8192-token bar the test sets, so the group splits it, each rank at its token
-#: midpoint. At step 1 rank 1 runs a dummy, which cannot split, so rank 0 runs
-#: whole.
+#: midpoint. At step 1 rank 1 runs a dummy decode, which cannot split, so rank 0
+#: runs whole.
 FIRST, SECOND = [6000, 6000, False], [3000, 3000, False]
 
 
@@ -325,7 +325,7 @@ def test_coverage_under_tbo_reads_a_step_its_dp_group_split_as_its_micro_batches
     def graph(phase, t, seqs, output, gathered=None, micro_batch=False, width=None):
         shape = Shape(phase, t, seqs, gathered, width, micro_batch)
         if shape.at(len(ranks)) in traced:
-            return {"seq": [g(t, 64, 64)]}
+            return {"seq": [g(t, 64, 64), HEAD, g(t, 64, 64)]}
 
     monkeypatch.setattr(compass_run, "_op_graphs", lambda *args, **kw: graph)
     monkeypatch.setattr(compass_run, "_price_list", lambda *args: Asked())

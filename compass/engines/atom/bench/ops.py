@@ -4961,8 +4961,8 @@ def _eager(config) -> None:
 def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
     """How the measured points among `records` cover the steps of the record
     directories `names`, each micro-batch of a step its DP group split under
-    two-batch overlap a step, and under a drafter its drafter's parts at the
-    whole step another (`parts`): the steps and those covered by phase and by part
+    two-batch overlap a step, and its whole step, where a part of it runs so,
+    another (`parts`): the steps and those covered by phase and by part
     (`parts`), and per leaf kind, a drafter's prefixed as a run names its
     terms, the steps it left out by why. A step is covered when each leaf of
     each of its parts' `op_graph`s lies on a point or between two of one
@@ -5104,8 +5104,9 @@ def parts(names, config) -> list:
     drafter its drafter's at the shape `trace ops --population` traces it, of
     a step that samples or not; and a block drafter's draft-KV pass's on a
     step that samples, at the step's shape. A two-batch-overlap micro-batch
-    reads its target alone; under a drafter its step, listed before both,
-    reads no target, only the drafter's parts at the whole step."""
+    reads its target alone; its step, listed before both where a part of it runs
+    whole (`population_steps`), is another step: a decode's reads its target,
+    whose LM head alone a run prices there, a prefill's only the drafter's parts."""
     from compass.pricing.op.capture import population_steps
 
     spec, steps = getattr(config, "speculative_config", None), []
@@ -5123,7 +5124,8 @@ def parts(names, config) -> list:
             reads[1:2] = [(DRAFT, shape, *reads[1][2:])] if spec else []
             continue
         samples = shape.phase == "decode" or bool(line.get("produces_output"))
-        if spec and shape.micro_batch and not steps[-1][1][0][1].micro_batch:
+        half = spec and shape.micro_batch and shape.phase == "prefill"
+        if half and not steps[-1][1][0][1].micro_batch:
             del steps[-1][1][0]  # the whole step, listed before it
         reads = [("", shape, True, False)]
         if spec and not shape.micro_batch:

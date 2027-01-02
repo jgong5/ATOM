@@ -5,11 +5,14 @@ their coverage read off a step record's lines."""
 import json
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
+import torch
 
 from atom.model_engine.block_manager import BlockManager
 from atom.model_engine.prefix_hash import hash_block_size_for
 from atom.model_engine.state_runtime import StateTransfer
+from atom.utils.tbo.ubatching import prefill_tbo_vote, sync_dp_metadata
 from compass.engines.atom.drive.sweep_plan import Point, covered, hit, plan
 from compass.engines.atom.features import tbo_split as _split
 
@@ -107,26 +110,88 @@ def test_b_takes_every_offset_and_parked_count_and_splits_each_tbo_step(tmp_path
     assert not any(p.split for p in points if len(p.rows) == 2)
 
 
-def test_steps_split_by_atoms_rule_and_a_leaves_a_rank_idle_where_it_would_split(
-    tmp_path,
-):
-    engine = _engine(enable_tbo=True, max_num_batched_tokens=1024)
-    steps = {}
-    for p in plan(_write(tmp_path, engine, engine), _workload(3000)):
-        steps.setdefault(p.step, []).append(p)
-    a = [s for s in steps.values() if s[0].split is None]
-    b = [s for s in steps.values() if s[0].split is not None]
-    # A round reaching the minimum would split, so from 511 and 512's round on
-    # rank 1 has no row, which vetoes the split.
-    assert [len(s) for s in a] == [2] * 255 + [1] * 514
-    assert [_tokens(s[0]) for s in a[254:257]] == [509, 511, 512]
-    # A B step splits when a rank reaches the minimum and every rank has two
-    # prefill tokens to cut, a chunked row's step among them.
-    tokens = [[_tokens(p) for p in s] for s in b]
-    assert [s[0].split for s in b] == [
-        len(t) == 2 and min(t) > 1 and max(t) >= TBO_MIN for t in tokens
+def _synced(monkeypatch, tokens, decoding=()):
+    """The split ATOM agrees over ranks that schedule `tokens`, 0 for an idle
+    one, the ranks of `decoding` as decodes."""
+    rows = [
+        (t, t > 0, t > 0 and r not in decoding, 0, 0)
+        + prefill_tbo_vote(0 if r in decoding else t)
+        for r, t in enumerate(tokens)
     ]
-    assert any(s[0].split for s in b if s[0].cached == ("chunk",))
+
+    def gather(out, local, group):
+        for rank, row in zip(out, rows):
+            rank.copy_(torch.tensor(row, dtype=torch.int32))
+
+    monkeypatch.setattr(torch.distributed, "all_gather", gather)
+    return sync_dp_metadata(
+        dp_group=None,
+        dp_size=len(tokens),
+        scheduled_tokens=0,
+        scheduled_bs=0,
+        is_prefill=True,
+        tbo_on=True,
+        running_tokens_per_dp_rank=np.zeros(len(tokens), dtype=np.int32),
+    ).ub_tokens_across_dp
+
+
+@pytest.mark.parametrize(
+    "tokens, decoding, split",
+    [
+        ((700, 701, 0), (), ((350, 350, 1), (350, 351, 1))),
+        ((700, 300, 0), (), ((350, 150, 1), (350, 150, 1))),
+        ((300, 301, 0), (), None),
+        ((700, 1, 0), (), None),
+        ((700, 9, 0), (1,), None),
+    ],
+    ids=["idle", "short", "under-the-minimum", "one-token", "decoding"],
+)
+def test_an_idle_rank_splits_with_its_group_as_atom_splits_it(
+    monkeypatch, tokens, decoding, split
+):
+    def read(idle):
+        rows = [[(t, t, r in decoding)] for r, t in enumerate(tokens)]
+        return _split([{"rows": own} for own in rows[:-1]] + [idle])
+
+    dummy = {"rows": [(1, 1, False)], "is_dummy_run": True}
+    assert _synced(monkeypatch, tokens, decoding) == split
+    # The plan's idle rank, and a record's, whose `moe_tokens` leaves it out.
+    scheduled = sum(tokens)
+    assert read({"rows": []}) == read(dummy | {"moe_tokens": scheduled}) == split
+    # A record of an older ATOM, whose dummy scheduled its one token and so kept
+    # the step whole: `moe_tokens` counts that token, or is not stated.
+    assert read(dummy | {"moe_tokens": scheduled + 1}) is read(dummy) is None
+
+
+@pytest.mark.parametrize("ranks, rounds", [(2, 769), (8, 138)])
+def test_steps_split_by_atoms_rule_and_a_row_of_one_token_keeps_a_round_whole(
+    tmp_path, monkeypatch, ranks, rounds
+):
+    engine = _engine(
+        enable_tbo=True, max_num_batched_tokens=1024, data_parallel_size=ranks
+    )
+    steps = {}
+    for p in plan(_write(tmp_path, *[engine] * ranks), _workload(3000)):
+        steps.setdefault(p.step, []).append(p)
+    tokens = {
+        n: [_tokens(p) for p in s] + [0] * (ranks - len(s)) for n, s in steps.items()
+    }
+    splits = {n: _synced(monkeypatch, t) is not None for n, t in tokens.items()}
+    a = [n for n, s in steps.items() if s[0].split is None]
+    # ATOM runs every A round whole. One reaching the minimum would split, so it
+    # holds a row of one token beside its counts, behind no parked decode; every
+    # count runs once.
+    assert len(a) == rounds and not any(splits[n] for n in a)
+    past = [[t for t in tokens[n] if t] for n in a if max(tokens[n]) >= TBO_MIN - 1]
+    assert past[0][-2:] == [511, 1] and {t[-1] for t in past} == {1}
+    assert not any(p.held for n in a for p in steps[n])
+    counts = [t for n in a for t in tokens[n] if t > 1]
+    assert counts == list(range(2, 1025))
+    # A B step is planned split where ATOM splits it, one with an idle rank and
+    # a chunked row's among them.
+    b = [n for n in steps if n not in a]
+    assert [steps[n][0].split for n in b] == [splits[n] for n in b]
+    assert any(splits[n] for n in b if steps[n][0].cached == ("chunk",))
 
 
 def test_b_rows_on_a_context_take_each_query_size_over_chunk_cuts_and_prefixes(
