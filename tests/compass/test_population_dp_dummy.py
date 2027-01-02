@@ -37,6 +37,30 @@ def _record(tmp_path, *ranks):
     return str(tmp_path)
 
 
+@pytest.mark.parametrize(
+    "stated, split",
+    [
+        ({"moe_tokens": 9000, "moe_rows": 9000}, True),
+        ({"moe_tokens": 9001, "moe_rows": 9001}, False),
+        ({"moe_rows": 9001}, False),
+    ],
+    ids=["empty-dummy", "scheduled-dummy", "unstated"],
+)
+def test_a_dummy_beside_a_split_prefill_lists_its_micro_batches(
+    tmp_path, stated, split
+):
+    # 9000 tokens pass the default minimum. ATOM runs a rank that schedules
+    # nothing at 1 + 1; one that scheduled its token, as ATOM's dummies did
+    # before, could not split, so the step ran whole.
+    peer = {"rows": [[9000, 9000, False]]} | stated
+    dummy = {"rows": [[1, 1, False]], "is_dummy_run": True} | stated
+    listed = set(map(str, population_shapes([_record(tmp_path, peer, dummy)], True)))
+    want = {"prefill T=9000 B=1 G=9001", "prefill T=1 B=1 G=9001"}
+    if split:
+        want = {"prefill T=4500 B=1 G=4501", "prefill T=1 B=1 G=4501"}
+    assert listed == want
+
+
 @pytest.mark.parametrize("drafts", [0, 2], ids=["target", "mtp2"])
 def test_a_prefill_dummy_s_shape_is_listed_as_the_op_backend_reads_it(tmp_path, drafts):
     listed = set(population_shapes([_record(tmp_path, PREFILL, DUMMY)], False, drafts))
@@ -62,30 +86,6 @@ def test_a_prefill_dummy_s_shape_is_listed_as_the_op_backend_reads_it(tmp_path, 
     # drafter's at its first pass's
     want = ["prefill T=1 B=1 G=101", "prefill T=1 B=1 G=120"][: 1 + bool(drafts)]
     assert list(map(str, asked)) == want
-
-
-@pytest.mark.parametrize(
-    "stated, split",
-    [
-        ({"moe_tokens": 9000, "moe_rows": 9000}, True),
-        ({"moe_tokens": 9001, "moe_rows": 9001}, False),
-        ({"moe_rows": 9001}, False),
-    ],
-    ids=["empty-dummy", "scheduled-dummy", "unstated"],
-)
-def test_a_dummy_beside_a_split_prefill_lists_its_micro_batches(
-    tmp_path, stated, split
-):
-    # 9000 tokens pass the default minimum. ATOM runs a rank that schedules
-    # nothing at 1 + 1; one that scheduled its token, as ATOM's dummies did
-    # before, could not split, so the step ran whole.
-    peer = {"rows": [[9000, 9000, False]]} | stated
-    dummy = {"rows": [[1, 1, False]], "is_dummy_run": True} | stated
-    listed = set(map(str, population_shapes([_record(tmp_path, peer, dummy)], True)))
-    want = {"prefill T=9000 B=1 G=9001", "prefill T=1 B=1 G=9001"}
-    if split:
-        want = {"prefill T=4500 B=1 G=4501", "prefill T=1 B=1 G=4501"}
-    assert listed == want
 
 
 @pytest.mark.parametrize(
