@@ -2897,7 +2897,9 @@ class HttpChannel:
                                     else _no_read_charge
                                 ),
                                 loop.create_future(),
-                                new=self._connection(at, (ch, seq)),
+                                # a hang-up takes none: it closes its request's own
+                                new=cancelled is not None
+                                or self._connection(at, (ch, seq)),
                             )
                         )
                     if service and cancelled is None and not uv:

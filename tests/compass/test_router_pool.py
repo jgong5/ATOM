@@ -393,3 +393,35 @@ def test_a_connection_is_closed_once_the_app_raises_after_a_whole_response(
 
     _relayed_to_decode(sends, bodies, None, "router->frontend-P:http", None, answer)
     assert new == [True, True, False, True, False, True]
+
+
+@pytest.mark.parametrize("request_2_s", [1.5, 0.1], ids=["in flight", "ended"])
+def test_under_uvloop_alone_a_cancel_takes_no_connection(
+    intake, new, monkeypatch, request_2_s
+):
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.delenv(ROUTER_POOL_ENV, raising=False)
+    serve, held = HttpChannel.__call__, []
+
+    def served(channel, *args):
+        held.append(channel.uv_conns)
+        return serve(channel, *args)
+
+    monkeypatch.setattr(HttpChannel, "__call__", served)
+    # 0 and 1 overlap, on two connections. 3 cancels 2, and a connection is idle
+    # when 4 comes.
+    sends, wait_s = [0.0, 0.1, 2.0, 3.0, 4.0], [0.5, 0.5, request_2_s, None, 0.1]
+
+    def bodies(k, arrival):
+        cancel = {"compass_cancel": 2} if k == 3 else {}
+        entry = {"compass": f"a:{arrival!r};s:{k}"}
+        return json.dumps(cancel | {"kv_transfer_params": entry}).encode()
+
+    async def answer(seq, send):
+        await asyncio.sleep(wait_s[seq])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    _relayed_to_decode(sends, bodies, None, "router->frontend-P:http", None, answer)
+    assert held[-1] == {}
+    assert new == [True, True, False, False]  # of 0, 1, 2 and 4
