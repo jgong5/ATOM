@@ -296,6 +296,28 @@ layouts do not need it. At `dp1dp2` the prefill server also sees decode's GPUs,
 after its own, and uses only its own: HIP lets a process open the second GPU's KV
 pool only when it sees two GPUs.
 
+### `sglang_laws.py grade SIM REAL REAL REAL...`
+
+```
+PYTHONPATH=. python3 scripts/compass/acceptance/sglang_laws.py grade <OUT>/sim/run1 <OUT1>/real <OUT2>/real <OUT3>/real
+```
+
+Grades one simulated run's closed loops against three or more real serves of either engine, for a load on which
+two real serves can differ by more than the bar. Each argument is a run's directory of `mvp_compare.sh`, of which
+it reads `streams.jsonl` alone. It needs no card, so stored serves can be graded again under later laws. Start the
+server anew for each serve: repeats back to back can agree and all be off.
+
+The verdicts are `compass validate`'s, on `mvp_compare.sh`'s metrics:
+
+| Verdict | The serves | The simulated figure | Counts as |
+|---|---|---|---|
+| `ungradeable` | differ by more than 10% | any | neither met nor missed |
+| `inside the real spread` | within 10% | no further from a serve than two serves are from each other | met |
+| `within target` | within 10% | within 10% of every serve | met |
+| `outside` | within 10% | more than 10% from a serve | missed |
+
+Exits 3 where a metric is `outside`, else 4 where one is `ungradeable`, else 0.
+
 ## `vllm_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|split]...`
 
 ```
