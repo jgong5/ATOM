@@ -1886,6 +1886,36 @@ def test_next_turn_is_the_heap_s_first_outside_lock_order(monkeypatch):
     ]
 
 
+def _cancelling(monkeypatch, cancelled, cancel):
+    """Bodies for `_relayed_to_decode` whose seq `cancel` hangs `cancelled` up;
+    each status answered, with whether that one was hung up by then and the
+    loop's time; and the channel of each request."""
+    serve, seen, channels = HttpChannel.__call__, {}, []
+
+    async def served(channel, scope, receive, send):
+        channels.append(channel)
+
+        async def sent(message):
+            if "status" in message:
+                hangup = channel.hangups.get(cancelled)
+                hung_up = hangup is not None and hangup.is_set()
+                seen[message["status"]] = hung_up, loop.time()
+            await send(message)
+
+        loop = asyncio.get_running_loop()
+        await serve(channel, scope, receive, sent)
+
+    monkeypatch.setattr(HttpChannel, "__call__", served)
+
+    def bodies(k, arrival):
+        entry = {"kv_transfer_params": {"compass": f"a:{arrival!r};s:{k}"}}
+        return json.dumps(
+            {"compass_cancel": cancelled} | entry if k == cancel else entry
+        ).encode()
+
+    return bodies, seen, channels
+
+
 @pytest.mark.parametrize(
     "switch, sends, cancelled, cancel, turns",
     [
@@ -1919,28 +1949,7 @@ def test_a_cancel_waits_for_its_own_request_s_turn_alone(
     monkeypatch.setenv(*switch.split("="))
     monkeypatch.setenv("COMPASS_TOKENIZER_GIL", "1")  # `lock` reads it
     monkeypatch.setattr(Station, "held_at", lambda station, t: True)
-    serve, seen, channels = HttpChannel.__call__, {}, []
-
-    async def served(channel, scope, receive, send):
-        channels.append(channel)
-
-        async def sent(message):
-            if "status" in message:
-                hangup = channel.hangups.get(cancelled)
-                hung_up = hangup is not None and hangup.is_set()
-                seen[message["status"]] = hung_up, loop.time()
-            await send(message)
-
-        loop = asyncio.get_running_loop()
-        await serve(channel, scope, receive, sent)
-
-    monkeypatch.setattr(HttpChannel, "__call__", served)
-
-    def bodies(k, arrival):
-        entry = {"kv_transfer_params": {"compass": f"a:{arrival!r};s:{k}"}}
-        return json.dumps(
-            {"compass_cancel": cancelled} | entry if k == cancel else entry
-        ).encode()
+    bodies, seen, channels = _cancelling(monkeypatch, cancelled, cancel)
 
     async def answer(seq, send):
         if seq == cancelled:
@@ -1957,19 +1966,70 @@ def test_a_cancel_waits_for_its_own_request_s_turn_alone(
     assert not channels[0].untaken and not channels[0].hangups
 
 
+INTAKE = 2.0**-9
+
+
+@pytest.mark.parametrize(
+    "sent, want",
+    [
+        (INTAKE, INTAKE + 0.25),  # as request 0's turn ends and a hold starts
+        (0.125, INTAKE + 0.25),  # inside that hold
+        (INTAKE + 0.25, INTAKE + 0.25),  # at the instant it ends
+        (0.375, 0.375),  # the lock free until the next hold
+    ],
+    ids=["hold starts", "inside", "hold ends", "free"],
+)
+@pytest.mark.parametrize(
+    "switch",
+    [
+        "COMPASS_HTTP_INTAKE_ORDER=body",
+        "COMPASS_HTTP_INTAKE_ORDER=send",
+        "COMPASS_HTTP_INTAKE_ORDER=lock",
+        "COMPASS_HTTP_INTAKE_READ=ps",
+        "COMPASS_HTTP_INTAKE_UVLOOP=1",
+        "COMPASS_TOKENIZER_GIL=0",  # no lock: a cancel waits for nothing
+    ],
+)
+def test_a_cancel_waits_for_the_interpreter_lock(
+    monkeypatch, tmp_path, switch, sent, want
+):
+    # Request 0's two jobs hold the lock for 0.25 s each, from the end of its
+    # turn and 0.5 s later. Every time is a sum of powers of two, so exact.
+    _intake_run_file(monkeypatch, tmp_path, (INTAKE, 0.0))
+    monkeypatch.setenv("COMPASS_TOKENIZER_GIL", "1")
+    monkeypatch.setenv(*switch.split("="))
+    bodies, seen, _ = _cancelling(monkeypatch, cancelled=0, cancel=1)
+
+    async def answer(seq, send):
+        def do_preprocess(own):
+            charge(own)
+            charge(0.25, gil=True)
+
+        loop = asyncio.get_running_loop()
+        for own in (0.0, 0.5):
+            loop.run_in_executor(None, do_preprocess, own)
+        await asyncio.sleep(5)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+
+    _, lookahead = _relayed_to_decode(
+        [0.0, sent], bodies, None, "router->frontend-P:http", None, answer
+    )
+    want = sent if switch == "COMPASS_TOKENIZER_GIL=0" else want
+    assert seen[204] == (True, want + lookahead)
+
+
 def test_a_station_lock_is_held_inside_its_sections_only():
     station = Station(1, gil=True)
     station.hold(1.0, 1.0)
     station.hold(3.0, 0.5)
-    assert [station.held_at(t) for t in (0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5)] == [
-        False,
-        True,
-        True,
-        False,
-        False,
-        True,
-        False,
-    ]
+    times = (0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5)
+    free = [0.5, 2.0, 2.0, 2.0, 2.5, 3.5, 3.5]
+    assert [station.free_at(t) for t in times] == free
+    assert [station.held_at(t) for t in times] == [f > t for f, t in zip(free, times)]
+    shared = Station(1, gil=True, shared=True)  # COMPASS_HTTP_ADMIT's lock
+    shared.charge(shared.enqueue(1.0), 1.0, gil=True)
+    shared.finish(0)
+    assert shared.held_at(1.5) and shared.free_at(1.5) == 1.5
 
 
 @pytest.mark.parametrize("value", ["fifo", "Send", "size"])
