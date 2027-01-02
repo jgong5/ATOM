@@ -5703,8 +5703,8 @@ def _capture(config, shapes, root, arch=None, atom_args=(), records=()) -> None:
     padded width, refuses before any is traced, naming the `trace ops
     --population` of the record directories `records` that traces it; under a
     P/D producer's drafter, `--width` names a decode verifying none. Under
-    `--enable-tbo` a prefill is traced as one forward (`--whole`), where ATOM
-    would split a step of its tokens: a point times a leaf at its own shape."""
+    `--enable-tbo` a shape is traced as one forward (`--whole`), where ATOM
+    would split a step of it: a point times a leaf at its own shape."""
     from atom.kv_transfer.disaggregation.types import kv_config_has_producer
     from atom.model_engine.arg_utils import EngineArgs
     from compass.cost.artifacts import ArtifactRefusal, Rule

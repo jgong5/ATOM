@@ -2188,6 +2188,10 @@ class RouterPool:
         if len(self.idle) < self.max_idle:
             self.idle.append((t, conn))
 
+    def drop(self, conn: int) -> None:
+        """The server closed connection `conn`."""
+        self.idle = [entry for entry in self.idle if entry[1] != conn]
+
     def seed(self, entries, t0: float) -> None:
         """Add the idle connections `entries`, ``(idle since relative to t0,
         connection)`` (`router_pool_seed`), as idle at LP time `t0` + each."""
@@ -2954,6 +2958,9 @@ class HttpChannel:
 
         try:
             await self.app(scope, receive, send)
+        except BaseException:
+            self._closed(request)
+            raise
         finally:
             if hangup is not None:
                 del self.hangups[seq]
@@ -2970,11 +2977,21 @@ class HttpChannel:
         """The router has read the end of request `key`'s response, and its
         connection is idle, whatever background task the app still runs."""
         if key in self.uv_conns:
-            self.uv_pool.give(self.uv_conns.pop(key), asyncio.get_running_loop().time())
+            self.uv_pool.give(self.uv_conns[key], asyncio.get_running_loop().time())
         if key in self.pool_marks:
-            conn = self.pool_marks.pop(key)[1]
+            conn = self.pool_marks[key][1]
             now = asyncio.get_running_loop().time()
             self.pool_gives.append((now, key[1], conn))
+
+    def _closed(self, key: tuple[str, int] | None) -> None:
+        """Request `key`'s app raised: uvicorn closes its connection, idle since
+        its response's end or not."""
+        if key in self.uv_conns:
+            self.uv_pool.drop(self.uv_conns[key])
+        if key in self.pool_marks:
+            conn = self.pool_marks[key][1]
+            self.pool.drop(conn)
+            self.pool_gives = [give for give in self.pool_gives if give[2] != conn]
 
     def _connection(self, arrival: float, key: tuple[str, int]) -> bool:
         """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: whether request `key`,

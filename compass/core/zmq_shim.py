@@ -133,7 +133,7 @@ class _AsyncSocket(_Socket):
     channel address. Its attributes, `close` among them, are the asyncio
     socket's; once named, `raw` is pyzmq's sync shadow of it."""
 
-    _OWN = (*_Socket._OWN, "aio", "wake", "reading")
+    _OWN = (*_Socket._OWN, "aio", "wake", "reading", "waiting")
     _TO = "aio"
 
     def __init__(self, aio: _zmq.asyncio.Socket) -> None:

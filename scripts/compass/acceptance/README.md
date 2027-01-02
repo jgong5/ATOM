@@ -288,6 +288,10 @@ drivers refuse its queue pairs: leave such a driver out of `MVP_RUN_ARGS` for
 SGLang, and the log says `Found 0 HCAs`. Should the HIP copies fail,
 `MVP_RUN_ARGS="-e MC_FORCE_TCP=1"` sends everything by TCP.
 
+By default those copies wait for the prompt steps the prefill server has queued, a fault of Mooncake's that the
+simulated pair does not have ([#7131](https://github.com/jgong5/ATOM/issues/7131)). Compare a pair under load with
+`MVP_RUN_ARGS="-e MC_HIP_NUM_STREAMS=1"`, which took the wait away in both serves run so.
+
 At `dp2` the real SGLang prefill server needs a fix that v1.0.0 lacks and v1.0.1
 has: without it, the requests its second DP rank takes fail with HTTP 500.
 `mvp_env.sh` installs it from the `compass` branch of `jgong5/sglang`, so a container
@@ -369,12 +373,12 @@ turn still running 30 s later is cancelled, and the run fails.
 **The 10% bar is met on hjbog-srdc-21**, an MI308X node with two Xeon Platinum 8480C, by each of three
 valid serves at `2ae4651819`, against one simulated run. The laws are fitted on the recordings of seeds 6588 and
 7588; those and the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 and 4, simulated again
-with a decode's launch priced by the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)):
+on the laws of the next table:
 
 | Load | TTFT p90 | TPOT p90 | Requests/s and output tokens/s |
 |---|---|---|---|
 | the conversation, 7 turns | +2.4%, +2.4%, +2.5% | +5.6%, +3.2%, +4.7% | -3.4%, -2.8%, -3.0% |
-| 16 unequal streams, 256 requests | +3.2% each | +2.5% each | +3.8%, +3.7%, +3.8% |
+| 16 unequal streams, 256 requests | +3.2% each | +2.7%, +2.8%, +2.8% | +3.4%, +3.3%, +3.4% |
 
 The split of serve 1 and serve 3's errors below are under older laws, with the products
 [#6293](https://github.com/jgong5/ATOM/issues/6293) timed.
@@ -409,7 +413,7 @@ The split of serve 1 and serve 3's errors below are under older laws, with the p
 - Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn, seen in one serve
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 
-**On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout; DP2's other is void.
+**On cards `0001:a6:00.0` and `0001:ca:00.0` TP2 and the pair meet the bar**, in one valid serve a layout; DP2's other is void.
 No DP2 result counts as met. The simulated runs state `http_intake`.
 
 - **Order of a burst:** at TP1, TP2 and DP2 the simulated server takes a burst in as a real one does: as sent, but for a
@@ -419,25 +423,25 @@ No DP2 result counts as met. The simulated runs state `http_intake`.
   do the same, since its router opens a connection for each request its idle ones cannot take
   ([#7060](https://github.com/jgong5/ATOM/issues/7060)). No stamped serve shows the real pair's order.
 - **Laws of the table below:** fitted on the same recordings, with the matrix products of a decode step timed on
-  weights of its own for each layer ([#6962](https://github.com/jgong5/ATOM/issues/6962)), and a decode's launch priced
-  by the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)).
-- **DP2's unequal streams miss the bar** on all three, and one order of arrival decides by how much: without the swap they
+  weights of its own for each layer ([#6962](https://github.com/jgong5/ATOM/issues/6962)), a decode's launch priced
+  by the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)), and a constant and slopes for each
+  request count of decodes ([#7095](https://github.com/jgong5/ATOM/issues/7095)). Figures of other orders below are of the
+  laws before #7095, which moves no prompt's price.
+- **DP2's unequal streams miss the bar** on both p90s, and one order of arrival decides by how much: without the swap they
   read +70.5%, -10.3% and +2.8%.
 - **The pair's unequal streams are within the bar on TTFT p90 by the order, and by errors that cancel.** Taken in
-  smallest first they read +26.6%. In the order the real prefill server took them they read +5.3% too. The simulated
-  server runs twelve of the first burst's prompts in one step, where the real one ran six, then seven
+  smallest first and in two random orders they read +26.6%, and in the order the real prefill server took them +5.3%. The
+  simulated server runs twelve of the first burst's prompts in one step, where the real one ran six, then seven
   ([#7097](https://github.com/jgong5/ATOM/issues/7097)). With the real times for the first tokens of those six, TTFT
   p90 reads -10.6%.
-- **They miss it on TPOT p90**, by +15.3% to +15.7% in each of six orders: decodes of 15 and 16 rows are priced 9%
-  high, for an unknown cause ([#7095](https://github.com/jgong5/ATOM/issues/7095)).
 - **A KV read of the pair** is priced too short ([#6961](https://github.com/jgong5/ATOM/issues/6961)). Its part in these errors
   is not measured.
 
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
 | TP2 | -0.8%, +1.9% | +2.7%, +2.2% | -2.4%, +2.8% |
-| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **-52.8%** | -0.7%, **-10.03%** | +0.0%, **+23.0%** |
-| prefill-decode ([#7095](https://github.com/jgong5/ATOM/issues/7095)) | +0.3%, +5.3% | +5.3%, **+15.3%** | -2.9%, -7.2% |
+| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **-53.1%** | -0.7%, **-15.1%** | +0.0%, -4.0% |
+| prefill-decode ([#7097](https://github.com/jgong5/ATOM/issues/7097)) | +0.3%, +5.3% | +5.3%, +6.4% | -2.9%, -1.3% |
 
 ## `sglang_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|stamped|split]...`
 
@@ -509,7 +513,8 @@ the same recordings, with `longest_cached` beside `longest_excess`, since a run 
   of it one encode: the first prompt of 32,768 characters or more costs a server about 210 ms once,
   while SGLang parses its tokenizer's configuration. No term holds it.
 - **Not read apart by these serves:** prompt steps of 512 new tokens or fewer, held out 18% off at p90 on
-  seeds 6903 and 6904, and those whose requests all have one new token, 21%.
+  seeds 6903 and 6904, and those whose requests all have one new token, 21%. `fit` refuses these two recordings
+  together, since their nodes differ in processes, so both figures are of its solve run outside it.
 
 **On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, each layout on laws of its own recordings,
 seeds 6180 and 7180, the pair's 6180 and 8180. Each serve is valid by the rule above, decided before its errors were
@@ -524,21 +529,29 @@ Each cell holds the conversation, 1, 8 and 32 streams, and the unequal streams:
 | DP2, 2 | +0.0, -0.3, **+13.6**, +2.7, **+113.2** | -1.5, -1.0, -2.6, +2.4, **+18.9** | +1.0, +0.7, +0.0, -0.1, **-10.7** |
 | DP2, 3 | -0.1, -0.2, **+13.3**, +2.7, +6.1 | -1.6, -1.0, -2.6, +2.4, **+26.0** | +1.0, +0.6, -0.0, -0.1, **-10.3** |
 | prefill-decode | -0.5, +1.5, +2.4, -7.1, -9.5 | -0.8, +0.3, -2.5, **-15.0**, +0.5 | +0.8, -0.5, -0.0, **+18.6**, +1.0 |
+| prefill-decode, `MC_HIP_NUM_STREAMS=1` | +1.5, +1.7, +3.6, **+15.9**, **-16.0** | -0.8, +0.3, -2.1, -7.4, +3.5 | -0.1, -0.5, +1.8, -2.7, -1.2 |
 
 - **Most of DP2's miss is different batches** ([#7061](https://github.com/jgong5/ATOM/issues/7061)). Against a stamped serve the unequal streams' TTFT p90 is 1.86 s
   high: 1.75 s from different batches and 0.11 s, 4% of the real p90, from the step law. At 8 streams it is all batches.
   The first burst is batched as in every real serve (#7034), but those serves' own TTFT p90 reads 4.56, 2.28 and 4.58 s,
   and in nine other orders of it, simulated before #7038, 0.97 to 7.7 s, with TPOT p90 at 63 to 124 ms. No DP2 result counts as met.
 - **DP2's unequal streams read worse since #7038**, whose laws batch the requests after the first burst otherwise. Before, TPOT
-  p90 read -14.7%, -9.4% and -4.0% and requests/s +7.3%, +2.4% and +2.8%, so only the -14.7% was past the bar. The run now
-  lasts 238 s, 205 s before, and the real serves 211 to 221 s.
+  p90 read -14.7%, -9.4% and -4.0% and requests/s +7.3%, +2.4% and +2.8%, so of these only the -14.7% was past the bar.
+  From the first request to the last byte the run now takes 240 s, 209 s before, and the real serves 224, 214 and 215 s.
 - **Long prompts behind a long cached prefix** are held out 2% off at p90 at TP2 and DP2, where they were 15% and 10% off
   before `longest_cached` (#7038). TP2's TTFT p90 on the conversation was +8.8%. The column has a cost at TP2: one prompt of
   256 to 3,072 new tokens behind 25,000 or more cached is held out 20% off at p90, 16% before.
-- **The pair's TPOT p90 miss at 32 streams:** a prompt's KV write ends only with the prompt step launched after it, which
-  no law prices ([#7025](https://github.com/jgong5/ATOM/issues/7025)).
-- **Its requests/s there** read +8.1% with a burst taken in smallest first. The cause of today's +18.6% is not known. The
-  first burst's answers start in the real order, 0 to 31.
+- **The pair's misses at 32 streams in the first row are Mooncake's fault**, which Compass does not price
+  ([#7131](https://github.com/jgong5/ATOM/issues/7131)). Mooncake spreads a prompt's KV copies over 64 HIP streams, and HIP
+  maps those to four hardware queues, one of which runs the prompt steps. So a write ends only with the steps queued before it.
+  With one stream for the copies the wait is gone: no prompt batch of the 32 streams has an older write still open, against 18
+  of 37. Behind a step of 4,096 to 8,192 new tokens a prompt's first decode pass comes 27 ms after its own step at the
+  median, against 0.87 s. Both are of void stamped serves: KFD stopped the queues of the one with the variable, and
+  `numad` moved the processes of the three without.
+- **The second row's misses are mostly different batches** ([#7132](https://github.com/jgong5/ATOM/issues/7132)): +381 ms of +518 ms
+  at 32 streams and -353 ms of -266 ms on the unequal ones, against the stamped serve. Simulated, the first burst of 32 runs
+  as 1, 11, 17 and 4 prompts, and as 1, 6, 17 and 9 in both serves run so, whose prompts take longer to encode than the
+  law says ([#7127](https://github.com/jgong5/ATOM/issues/7127)).
 - **The pair's unequal streams** depend on the order ([#7060](https://github.com/jgong5/ATOM/issues/7060)). Both simulated servers take a burst in as
   sent but for the largest body, in after the one sent next. The real ones, in three void stamped serves, took the
   two largest in after one to three sent later. TTFT p90 meets the bar by the order: smallest first it read +9.3%,

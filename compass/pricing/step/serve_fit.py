@@ -159,7 +159,13 @@ def _told(sample: Sample, seconds: float, price: float) -> str:
 
 def furthest(held: list[Sample], law: dict, name: str, form: dict) -> str:
     """The step the vector `name` is fitted on whose price misses it by most."""
-    fitted = [s for s in held if s.cut is None and _vector(s, form) == name]
+    fitted = [
+        s
+        for s in held
+        if s.cut is None
+        and name
+        in (_vector(s, form), engine_key(s.view, form["order"], law["decode"]))
+    ]
     step = max(fitted, key=lambda s: abs(_priced(law, s) / s.device_s - 1))
     told = _told(step, step.device_s, _priced(law, step))
     return f"furthest step, its tokens, recorded and priced ms | {told}"

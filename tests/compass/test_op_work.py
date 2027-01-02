@@ -22,6 +22,7 @@ from compass.engines.atom.bench.ops import leaves
 from compass.pricing.op.op_work import work
 
 BF16, I32, F32, F16 = "torch.bfloat16", "torch.int32", "torch.float32", "torch.float16"
+I64, BOOL = "torch.int64", "torch.bool"
 
 
 def t(shape, dtype=BF16, stride=None, role="activation"):
@@ -174,9 +175,57 @@ def test_a_lookup_counts_the_indices_and_the_rows_it_writes(name, table, index):
     args = {table: t([124160, 5120], role="weight"), index: t([64], I32)}
     # The rows once, where the leaf takes the tensor they go to as well.
     args |= {"out": t([64, 5120])} if name.endswith(".out") else {}
+    args |= {"dim": 0} if "index_select" in name else {}
     op = leaf(name, [[64, 5120]], **args)
 
     assert work(op, ONE, 1, "bf16") == Work({}, 64 * 4 + 64 * 5120 * 2)
+
+
+LAST_ROW = {"self": t([512, 5120]), "indices": [t([1], I32)], "values": t([5120])}
+GRID = {"self": t([8, 16]), "values": t([1])}
+NEXT_TOKEN = {"self": t([16], I32), "dim": 0, "index": t([4], I32)}
+
+
+@pytest.mark.parametrize(
+    "name, args, moved",
+    [
+        # A token's row of a prefill's output: the index, the row read and written.
+        ("index_put_.default", LAST_ROW, 4 + 2 * 10240),
+        ("index_put_.default", LAST_ROW | {"accumulate": True}, 4 + 3 * 10240),
+        # Three columns of 8 rows, and a 4 x 3 block, all from one element.
+        ("index_put_.default", GRID | {"indices": [None, t([3], I64)]}, 24 + 2 + 48),
+        (
+            "index_put_.default",
+            GRID | {"indices": [t([4, 1], I64), t([3], I64)]},
+            (4 + 3) * 8 + 2 + 4 * 3 * 2,
+        ),
+        # A mask states no count, so the whole of `self` is charged.
+        ("index_put_.default", GRID | {"indices": [t([8], BOOL)]}, 8 + 2 + 256),
+        ("scatter_.src", NEXT_TOKEN | {"src": t([4], I32)}, 3 * 16),
+        # A source past its index is not read, and `self` is written once over.
+        ("scatter_.src", NEXT_TOKEN | {"src": t([8], I32)}, 3 * 16),
+        (
+            "scatter_.src",
+            NEXT_TOKEN | {"index": t([32], I64), "src": t([32], I32)},
+            32 * 8 + 32 * 4 + 16 * 4,
+        ),
+        ("scatter_.value", NEXT_TOKEN | {"value": 0}, 2 * 16),
+        (
+            "scatter_.reduce",
+            NEXT_TOKEN | {"src": t([4], I32), "reduce": "add"},
+            4 * 16,
+        ),
+        ("scatter_.value_reduce", NEXT_TOKEN | {"value": 2, "reduce": "add"}, 3 * 16),
+        (
+            "gather.default",
+            {"self": t([4, 4], I32), "dim": 1, "index": t([4, 1], I64)},
+            4 * 8 + 4 * 4,
+        ),
+    ],
+)
+def test_a_pick_counts_its_index_and_the_elements_it_moves(name, args, moved):
+    out = args["index" if name.startswith("gather") else "self"]["shape"]
+    assert work(leaf(f"aten.{name}", [out], **args), ONE, 1, "bf16") == Work({}, moved)
 
 
 def test_a_broadcast_dimension_is_read_once():

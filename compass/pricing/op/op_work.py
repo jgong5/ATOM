@@ -95,6 +95,8 @@ ALLOCATIONS = ("aten.empty.", "aten.empty_like.", "aten.new_empty.")
 #: `tolist` as one `item` an element, as a P/D producer whose model keeps
 #: recurrent state reads each step's sampled ids back at once.
 SCALAR_READS = ("aten.item.", "aten._local_scalar_dense.")
+#: The dtypes of an index that is a mask, which aten reads whole.
+MASKS = ("torch.bool", "torch.uint8")
 
 
 class _Unpriced(Exception):
@@ -554,9 +556,10 @@ def _v4_decode(q, *slots, out=None, queries=_pass, products=None):
     where unset) and the KV format, each entry read once at that width in the
     KV format, and an int32 index read per query and entry: a traced prefill's
     own lists, with nothing cached, hold too few. The KV format is bf16 where
-    `unified_kv` is, as the rows unpacked from an fp4 cache are, and else the
-    cache's. The rotary part's products and bytes are left out, which only
-    lowers both. The view's rows are as `queries` says `q` runs them."""
+    `unified_kv` is, as the rows unpacked from an fp4 cache are, and from an
+    fp8 one where aiter has no fp8 attention, and else the cache's. The rotary
+    part's products and bytes are left out, which only lowers both. The view's
+    rows are as `queries` says `q` runs them."""
     boundary = _only(q, *slots, out=out)
 
     def extract(op, view, tp, kv) -> Work:
@@ -677,6 +680,29 @@ def _index_fill(op, view, tp, kv) -> Work:
     shape = target["shape"]
     each = math.prod(shape) // shape[args["dim"] % len(shape)] * _size(target["dtype"])
     return Work({}, index["shape"][0] * each + _bytes(index))
+
+
+def _put(op, view, tp, kv) -> Work | None:
+    """An in-place write of the elements of `self` its index picks: the index
+    and one source element a pick read, each picked element written, `self` at
+    most once over, and read too where the write accumulates or reduces. A
+    mask does not state how many elements it picks, so `self` counts whole."""
+    args = op["args"]
+    target, source = args["self"], args.get("values") or args.get("src")
+    index = args.get("indices") or args["index"]
+    if any(i["dtype"] in MASKS for i in _tensors(index)):
+        return _aten(op, view, tp, kv)
+    if "indices" in args:
+        tensors = (_meta(slot, args[slot]) for slot in ("self", "indices"))
+        picked = torch.ops.aten.index.Tensor(*tensors).numel()
+    else:
+        picked = math.prod(index["shape"])
+    picked *= _size(target["dtype"])
+    read = sum(map(_bytes, _tensors(index)))
+    read += min(_bytes(source), picked) if source else 0
+    written = min(picked, _bytes(target))
+    combines = args.get("accumulate") or args.get("reduce")
+    return Work({}, read + written * (2 if combines else 1))
 
 
 def _draft_kv_tail(op, view, tp, kv) -> Work:
@@ -1134,6 +1160,12 @@ EXTRACTORS = {
     "aten.index.Tensor": _gather("self"),
     "aten.index_select.default": _gather("self"),
     "aten.index_select.out": _gather("self"),
+    "aten.gather.default": _gather("self"),
+    "aten.index_put_.default": _put,
+    "aten.scatter_.src": _put,
+    "aten.scatter_.value": _put,
+    "aten.scatter_.reduce": _put,
+    "aten.scatter_.value_reduce": _put,
     "aiter.all_reduce_.default": _all_reduce("tensor"),
     # the all-reduce with the residual add after it, `other` read once
     "aiter.all_reduce_add_.default": _all_reduce("tensor"),
