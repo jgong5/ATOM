@@ -76,13 +76,13 @@ beside ``--bundle`` refuses.
 A deployment's bundle (`deploy`) holds ``sides`` in place of ``args``, each
 side's ``args`` and its ``instances``' own words; in ``env``, beside
 ``process``, each of `DEPLOYED` as set, the router log copied into
-``inputs/``; and ``router``, ``{model}`` for ``--model-path``'s value. A file
-a `FILED` variable names among a side's variables or an instance's own goes
-into ``inputs/`` too, and its word names the copy; a side's ``NCCL_CONF_FILE``
-refuses, since the replay sets this variable itself. Its
-export and check resolve each instance as ``--check prefill|decode`` resolves
-its side, under its own ``--env`` too (`_deployed`), into
-`runfile.deployment`'s run file; its replay refuses ``--prefill``,
+``inputs/``; and ``router``, ``{model}`` for ``--model-path``'s value. Each
+`FILED` word of a side's variables goes first among each of its instances' own
+too, as ``--env``; the file an instance's word names goes into ``inputs/``, the
+word naming the copy. A side's ``NCCL_CONF_FILE`` refuses, since the replay sets
+this variable itself. Its export and check resolve each instance as ``--check
+prefill|decode`` resolves its side, under its own ``--env`` too (`_deployed`),
+into `runfile.deployment`'s run file; its replay refuses ``--prefill``,
 ``--decode`` and ``--router`` beside ``--bundle``, and takes each after the
 model, its ``--`` and the arguments it changes of that side's or the router's
 (`_changes`).
@@ -211,17 +211,21 @@ def export_deployment(b: Path, flags, sides: dict, router) -> None:
     flags `flags`, ``--kv-over-network`` among them when given; its `sides`,
     ``prefill`` and ``decode``, each its ATOM arguments and its instances' own
     words; and its router's arguments `router`."""
+    from compass.engines.atom.drive import run as drive_run
+
     refuser = f"deploy.sh {b} export"
     parser = _deploy_parser()
     args = parser.parse_args(flags)
     _refuse(args, b, refuser)
-    words = [w for name in DEPLOYED[:2] for w in os.environ.get(name, "").split()]
-    words += itertools.chain(*(own for _, owns in sides.values() for own in owns))
-    if named := [w for w in words if w.startswith("NCCL_CONF_FILE=")]:
+    words = {s: os.environ.get(n, "").split() for s, n in drive_run.SIDE_WORDS.items()}
+    owned = (own for _, owns in sides.values() for own in owns)
+    given = itertools.chain(*words.values(), *owned)
+    if named := [w for w in given if w.startswith("NCCL_CONF_FILE=")]:
         raise ValueError(
             f"{refuser} refuses {' '.join(named)}: a bundle carries the settings of "
             "the deployment's own RCCL file, not of a side's; give each one the "
-            "file sets in PREFILL_ENV, DECODE_ENV or an instance's --env"
+            "file sets in PREFILL_ENV, DECODE_ENV or an instance's --env, and drop "
+            "the word where it names no file"
         )
     with recording() as read:
         run = _deployed(args, sides, router, refuser)
@@ -231,17 +235,21 @@ def export_deployment(b: Path, flags, sides: dict, router) -> None:
         env = {k: os.environ[k] for k in DEPLOYED if os.environ.get(k)}
         if log := env.get(DEPLOYED[-1]):
             env[DEPLOYED[-1]] = inputs.place(log)
-        for name in [k for k in DEPLOYED[:2] if k in env]:
-            env[name] = "".join(
-                _filed(re.split(r"(\s+)", env[name]), inputs.place_value)
-            )
+        # To go before each instance's own words, which win: a side's variables are
+        # split on whitespace, which the path of a copy may hold.
+        filed = {
+            side: [w for word in of if word.startswith(FILED) for w in ("--env", word)]
+            for side, of in words.items()
+        }
         return {
             "command": DEPLOY,
             "run": _run_flags(parser, args, lambda d, v: _placed(d, v, inputs, ranks)),
             "sides": {
                 side: {
                     "args": _model_free(atom_args),
-                    "instances": [_filed(own, inputs.place_value) for own in owns],
+                    "instances": [
+                        _filed([*filed[side], *own], inputs.place_value) for own in owns
+                    ],
                 }
                 for side, (atom_args, owns) in sides.items()
             },
@@ -555,10 +563,6 @@ def _environment(b: Path, manifest: dict) -> None:
     os.environ.update(
         {k: _at(v, b) if k.startswith(places) else v for k, v in held.items()}
     )
-    for name in [k for k in DEPLOYED[:2] if k in held]:
-        os.environ[name] = "".join(
-            _filed(re.split(r"(\s+)", held[name]), lambda v: _at(v, b))
-        )
     # A directory on every machine, since `lacking` prints it in a command: RCCL then
     # reads no user's file, and so not this account's.
     os.environ["NCCL_CONF_FILE"] = "/"

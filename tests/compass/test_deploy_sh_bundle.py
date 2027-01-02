@@ -140,7 +140,8 @@ def test_a_copied_bundle_replays_its_deployment_s_configuration_and_variables(
 ):
     """Each side names a table of one file name, the prefill's variables a
     topology file by a relative path too and its instances' ``--env`` a third
-    table; the replay finds each side's own once all of them are gone."""
+    table; the replay, its bundle at a path with a space, finds each side's own
+    once all of them are gone, the decode's one link to a name with a space."""
     monkeypatch.setattr(test_deploy_sh, "UNTIL_S", WAIT_S)
     bf16, fp8, topo = (
         "AITER_CONFIG_GEMM_BF16",
@@ -151,6 +152,8 @@ def test_a_copied_bundle_replays_its_deployment_s_configuration_and_variables(
     for side in ("prefill", "decode", "own"):
         (named / side).mkdir(parents=True)
         (named / side / "table.csv").write_text(side)
+    (linked := named / "decode" / "table.csv").rename(named / "decode" / "t u.csv")
+    linked.symlink_to("t u.csv")
     (named / "topo.xml").write_text("topo")
     table = {d.name: f"{d}/table.csv" for d in named.iterdir() if d.is_dir()}
     own = ["--env", f"{fp8}={table['own']}"]
@@ -171,15 +174,16 @@ def test_a_copied_bundle_replays_its_deployment_s_configuration_and_variables(
     assert exported.returncode == 0, exported.stderr
     manifest = json.loads((b / bundle.MANIFEST).read_text())
     assert manifest["command"] == "deploy.sh" and "--kv-over-network" in manifest["run"]
-    assert [own[:2] for own in manifest["sides"]["prefill"]["instances"]] == [
+    assert [own[4:6] for own in manifest["sides"]["prefill"]["instances"]] == [
         own[:2] for own in nics
     ]
-    assert manifest["sides"]["decode"]["instances"] == [[]]
+    decode = ["--env", f"{bf16}=inputs/t u.csv"]
+    assert manifest["sides"]["decode"]["instances"] == [decode]
     assert manifest["env"]["SEED"] == env["SEED"]
-    assert str(named) not in json.dumps(manifest)
+    assert str(named) not in json.dumps(manifest["sides"])
     assert manifest["env"]["COMPASS_SIM_ROUTER_LOG"] == "inputs/router.log"
     assert manifest["router"][-2:] == ["--model-path", bundle.MODEL]
-    copy = tmp_path / "elsewhere" / "b"
+    copy = tmp_path / "else where" / "b"
     shutil.copytree(b, copy)
     for gone in (b, tmp_path / "laws", tmp_path / "store", named):
         shutil.rmtree(gone)
@@ -247,7 +251,8 @@ def test_a_replay_takes_each_what_if_flag_and_a_side_s_and_the_router_s_change(
 ):
     monkeypatch.setattr(test_deploy_sh, "UNTIL_S", WAIT_S)
     words, env = deployment(tmp_path, planted, [[]])
-    b, d = tmp_path / "b", tmp_path / "d"
+    # A space in its path, which a bundle whose sides name no file never splits on.
+    b, d = tmp_path / "a b", tmp_path / "d"
     exported = deploy(tmp_path, b, "export", *words, env=env)
     assert exported.returncode == 0, exported.stderr
     model = ["--model", str(tmp_path / "DeepSeek-V4-Pro")]
@@ -307,6 +312,12 @@ REFUSED = {
         [],
         {"DECODE_ENV": "NCCL_DEBUG=WARN NCCL_CONF_FILE=/etc/rccl.conf"},
         ["export refuses NCCL_CONF_FILE=/etc/rccl.conf: ", "DECODE_ENV"],
+    ),
+    "a side's RCCL file that is none": (
+        [],
+        [],
+        {"PREFILL_ENV": "NCCL_CONF_FILE=/"},
+        ["export refuses NCCL_CONF_FILE=/: ", "drop the word where it names no file"],
     ),
     "an instance's RCCL file": (
         ["--env", "NCCL_CONF_FILE=rccl.conf"],

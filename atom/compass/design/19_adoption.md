@@ -2156,9 +2156,11 @@ would name no configuration until then, and the same rows could give another set
   `atom/compass/drive/run.py::with_measured_rates` reads them), the router log
   `COMPASS_SIM_ROUTER_LOG` names, and the file each `AITER_CONFIG_*`, `NCCL_TOPO_FILE` and
   `NCCL_GRAPH_FILE` variable names, in the process's environment, a side's variables or an
-  instance's `--env`, where the word then names the copy. What the tree
-  holds stays the tree's: a datasheet or network file named by its name, a committed
-  platform readings copy, a checked-in law file.
+  instance's `--env`. The variable then names the copy, a side's by an `--env` word put first
+  among the own words of each of its instances, since the path of a copy may hold whitespace,
+  at which a side's variables are split (below). What the tree holds stays the tree's: a
+  datasheet or network file named by its name, a committed platform readings copy, a
+  checked-in law file.
 - **The command** goes in whole: its run flags; each instance's ATOM arguments and own words
   (`--env`); the router's arguments; and its environment: on `deploy.sh`, `PREFILL_ENV`,
   `DECODE_ENV`, `PREFILL_KV_EXTRA`, `DECODE_KV_EXTRA` and `SEED` as set, and on both commands each variable of the exporting
@@ -2193,9 +2195,9 @@ would name no configuration until then, and the same rows could give another set
   run flags less `--store` and the per-run ones (below), a path inside the tree written
   `{tree}/` and that path, any other into B;
   `args` for `compass run`, or `sides` for `deploy.sh`, each side's ATOM arguments and each
-  instance's own words; `env`, the exporting process's variables as `process` and, on
-  `deploy.sh`, `PREFILL_ENV`, `DECODE_ENV`, `PREFILL_KV_EXTRA`, `DECODE_KV_EXTRA` and
-  `SEED`; `router`; `entries`, each entry's
+  instance's own words, those of its side's files (above) first; `env`, the exporting
+  process's variables as `process` and, on `deploy.sh`, `PREFILL_ENV`, `DECODE_ENV`,
+  `PREFILL_KV_EXTRA`, `DECODE_KV_EXTRA` and `SEED`; `router`; `entries`, each entry's
   kind, token and document
   digest (`ArtifactStore.read`'s `digest`); `inputs`, each file's name and sha256;
   `configuration`, each top-level key of the export's `run.configuration` to `sha256:` and
@@ -2212,8 +2214,8 @@ would name no configuration until then, and the same rows could give another set
   as a decode rung with no vector, it carries and prints as `--check` prints it. It refuses
   by name `--op-graph` and `--coverage`, whose entries a run reads by step shape or from
   records; `NCCL_CONF_FILE` among a side's variables or an instance's own, since a bundle
-  carries only the settings of the process's file; `--on`, naming the homes of its uses,
-  `--kv-over-network`, which prices the KV on
+  carries only the settings of the process's file, asking that one naming no file be dropped;
+  `--on`, naming the homes of its uses, `--kv-over-network`, which prices the KV on
   `--network`'s link on one node, and the side's variables (above); and a run switch set
   in its environment (below). It needs no GPU. `calibrate.sh`,
   once its store holds every input its configuration's run reads, ends by exporting

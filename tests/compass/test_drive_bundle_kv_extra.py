@@ -21,6 +21,7 @@ from test_memory_readings import DOCUMENT
 
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle
+from compass.engines.atom.drive import run as drive_run
 
 SPACE = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "spaces"
 #: MiniMax-M3.1's 1P1D space's common variables.
@@ -38,31 +39,77 @@ def _unswitched() -> dict:
 WORDS = {"PREFILL_ENV": " ATOM_A=1  AITER_CONFIG_B=/gone/t.csv ", "DECODE_ENV": "C="}
 
 
-@pytest.mark.parametrize("held", [KV, WORDS], ids=["kv", "words"])
-def test_a_deployment_s_export_records_each_side_s_setting_as_set(
-    tmp_path, monkeypatch, held
-):
+def _exported(tmp_path, monkeypatch, b, held, prefills) -> dict:
+    """The manifest `b`'s export writes under the variables `held`, its prefill
+    instances' own words `prefills`, each side's resolution stubbed."""
     ranks = {compass_run.DP_WIDTHS["D"]: 1}
     monkeypatch.setattr(bundle, "_deployed", lambda *_: ranks)
     manifest = {}
 
     def written(b, read, run, body) -> None:
-        manifest.update(body(bundle._Inputs(tmp_path / "inputs")))
+        manifest.update(body(bundle._Inputs(b / "inputs")))
 
     monkeypatch.setattr(bundle, "_written", written)
-    sides = {"prefill": ([], [[]]), "decode": ([], [[]])}
+    sides = {"prefill": ([], prefills), "decode": ([], [[]])}
     store, stub = tmp_path / "store", tmp_path / "stub.json"
     stub.write_text("{}")
     flags = [*platforms.flags(store, DOCUMENT, tmp_path), "--store", str(store)]
     flags += ["--step-stub", str(stub)]
 
     with mock.patch.dict(os.environ, _unswitched() | held, clear=True):
-        bundle.export_deployment(tmp_path / "b", flags, sides, [])
+        bundle.export_deployment(b, flags, sides, [])
+    return manifest
+
+
+@pytest.mark.parametrize("held", [KV, WORDS], ids=["kv", "words"])
+def test_a_deployment_s_export_records_each_side_s_setting_as_set(
+    tmp_path, monkeypatch, held
+):
+    manifest = _exported(tmp_path, monkeypatch, tmp_path / "b", held, [[]])
+
     with mock.patch.dict(os.environ, _unswitched(), clear=True):
         bundle._environment(tmp_path / "b", manifest)
         replayed = {name: os.environ.get(name) for name in held}
 
     assert {k: manifest["env"].get(k) for k in held} == replayed == held
+
+
+@pytest.mark.parametrize(("at", "name"), [("a b", "t.csv"), ("b", "t u.csv")])
+def test_a_side_s_file_replays_where_the_path_of_its_copy_holds_whitespace(
+    tmp_path, monkeypatch, at, name
+):
+    """The bundle's own path, or the name of the file a side's link leads to. Of
+    one variable's words the last wins, an instance's own over its side's, and
+    a word naming no file stays as it is."""
+    (tmp_path / name).write_text("side")
+    (own := tmp_path / "own.csv").write_text("own")
+    (link := tmp_path / "link.csv").symlink_to(tmp_path / name)
+    table, gone = "AITER_CONFIG_A", "AITER_CONFIG_B"
+    held = {"PREFILL_ENV": f"{table}={own} {table}={link} {gone}={own} {gone}=/gone"}
+    held["DECODE_ENV"] = f"{table}={link}"
+    b, prefills = tmp_path / at, [["--env", f"{table}={own}"], []]
+    manifest = _exported(tmp_path, monkeypatch, b, held, prefills)
+    replayed = {}
+    monkeypatch.setattr(bundle, "_deployed", lambda *given: replayed.update(given[1]))
+    for check in ("_held", "_compared"):
+        monkeypatch.setattr(bundle, check, lambda *_: None)
+
+    with mock.patch.dict(os.environ, _unswitched(), clear=True):
+        bundle._deployment(b, manifest, ["--bundle", str(b)], ["--model", "m"])
+        seen = {
+            (side, k): drive_run.side_vars(side, os.environ) | bundle._own_env(own)
+            for side, (_, owns) in replayed.items()
+            for k, own in enumerate(owns)
+        }
+
+    read = {which: Path(env[table]).read_text() for which, env in seen.items()}
+    assert read == {
+        ("prefill", 0): "own",
+        ("prefill", 1): "side",
+        ("decode", 0): "side",
+    }
+    assert all(Path(env[table]).is_relative_to(b) for env in seen.values())
+    assert seen["prefill", 1][gone] == "/gone"
 
 
 def test_a_deployment_s_replay_runs_under_the_bundle_s_kv_settings_alone(tmp_path):
