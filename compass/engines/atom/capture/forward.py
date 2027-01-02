@@ -2370,8 +2370,8 @@ class Tracer:
         it; per prefill shape, the middle chunk's and then the final one's.
         Under a drafter each step is two graphs, its target's and then its
         drafter's (`_drafter`), and a decode step verifies the drafter's tokens
-        in each row, or the fewer its shape states (`verifies`), none only
-        under a P/D producer. A
+        in each row, or the fewer its shape states (`verifies`), none under a
+        P/D producer alone, whose decodes all do. A
         shape of `unsplit` runs as one forward: this rank answers that it
         cannot split a prefill, and a decode, which asks no rank, runs with
         decode overlap off. The KV pool is the one a capture of `shapes` alone
@@ -2402,13 +2402,14 @@ class Tracer:
             )
         spec = config.speculative_config
         drafts = spec.num_speculative_tokens if spec else 0
-        least = 0 if kv_config_has_producer(config.kv_transfer_config) else 1
+        producer = kv_config_has_producer(config.kv_transfer_config)
+        fewer = range(1) if producer else range(1, drafts)
         stated = [s for s in shapes if s.verifies is not None]
-        if odd := [s for s in stated if not least <= s.verifies < drafts]:
+        if odd := [s for s in stated if s.verifies not in fewer]:
             raise ValueError(
                 f"{odd[0]} verifies {odd[0].verifies} drafts a row: a shape states "
-                f"fewer than its drafter's {drafts}, and none only as a P/D "
-                "producer's decode: trace that under its --kv-transfer-config"
+                f"fewer than its drafter's {drafts}, and none only, and always, as a "
+                "P/D producer's decode: trace that under its --kv-transfer-config"
             )
         if self.runner is None:
             self._build()

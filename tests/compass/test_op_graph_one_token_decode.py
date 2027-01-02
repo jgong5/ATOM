@@ -191,10 +191,10 @@ def test_a_trace_at_a_shape_verifying_none_schedules_one_token_a_row_as_a_drafte
 PRODUCER = '{"kv_role":"kv_producer","kv_connector":"mooncake"}'
 
 
-def _trace(tmp_path, *atom_args):
+def _trace(tmp_path, *atom_args, width="2"):
     """`compass trace ops` under an MTP drafter of one token, on
     Qwen3.5-35B-A3B-FP8's config and ATOM's arguments `atom_args`, of the
-    width 2 and the `--population` of a record whose one step decodes 3 rows
+    width `width` and the `--population` of a record whose one step decodes 3 rows
     of one token each at rung 4: the process, and its graphs by shape and
     whether a drafter's."""
     (tmp_path / "model").mkdir()
@@ -202,7 +202,7 @@ def _trace(tmp_path, *atom_args):
     (tmp_path / "record").mkdir()
     step = {"rows": [[1, 90, True]] * 3, "rung": 4, "draft_bs": 4}
     record = _record(tmp_path / "record", [step | {"produces_output": True}])
-    argv = ["trace", "ops", "--model", str(tmp_path / "model"), "--width", "2"]
+    argv = ["trace", "ops", "--model", str(tmp_path / "model"), "--width", width]
     argv += ["--population", record, "--store", str(tmp_path / "store")]
     argv += ["--", "--method", "mtp"]
     argv += ["--num-speculative-tokens", "1", *atom_args]
@@ -224,11 +224,24 @@ def _trace(tmp_path, *atom_args):
     return done, graphs
 
 
-def test_a_trace_off_a_producer_refuses_a_decode_verifying_none_by_name(tmp_path):
-    done, graphs = _trace(tmp_path)
+@pytest.mark.parametrize(
+    "width,atom_args,named",
+    [
+        ("2", (), "decode B=4 V=0 verifies 0 drafts a row"),
+        # its drafter's own length goes unstated, its graph's one name
+        ("2:1", (), "decode B=2 V=1 verifies 1 drafts a row"),
+        # a producer never speculates
+        ("2:1", ("--kv-transfer-config", PRODUCER), "decode B=2 V=1 verifies 1"),
+    ],
+    ids=["none", "full", "producer"],
+)
+def test_a_trace_refuses_a_decode_verifying_what_atom_never_runs_by_name(
+    width, atom_args, named, tmp_path
+):
+    done, graphs = _trace(tmp_path, *atom_args, width=width)
 
     assert done.returncode != 0 and not graphs
-    assert "decode B=4 V=0 verifies 0 drafts a row" in done.stderr
+    assert named in done.stderr
 
 
 def test_a_producer_traces_a_one_token_decode_verifying_none_and_its_drafter(
@@ -326,10 +339,9 @@ def test_measure_ops_captures_a_width_at_the_drafts_it_verifies(monkeypatch):
         ops._capture(config, [one], "store", "gfx942", [*args, "{}"])
 
 
-def test_a_run_reads_a_short_dp_decode_from_its_own_graph(tmp_path):
-    # DPA DP8 under a drafter of 3: 2 rows of one token each gather 16 rows, the
-    # default there, and of three 48, beside the verify graph of the same
-    # width, which gathers 64.
+def test_a_run_reads_a_dp_decode_verifying_none_from_its_own_graph(tmp_path):
+    # DPA DP8 under MTP1: 2 rows of one token each gather 16 rows, the default
+    # there, beside the verify graph of the same width, which gathers 32.
     (tmp_path / "model").mkdir()
     (tmp_path / "model" / "config.json").write_text("{}")
     config = SimpleNamespace(
@@ -339,13 +351,13 @@ def test_a_run_reads_a_short_dp_decode_from_its_own_graph(tmp_path):
         parallel_config=SimpleNamespace(data_parallel_size=8),
         enable_expert_parallel=True,
         enforce_eager=True,
-        speculative_config=SimpleNamespace(method="mtp", num_speculative_tokens=3),
+        speculative_config=SimpleNamespace(method="mtp", num_speculative_tokens=1),
         **ENGINE | {"enable_dp_attention": True},
     )
     store, at = ArtifactStore(str(tmp_path / "store")), structure(
         config, "decode", True, "gfx950"
     )
-    for shape in ("decode B=2", "decode B=2 V=0", "decode B=2 V=2"):
+    for shape in ("decode B=2", "decode B=2 V=0"):
         graph = json.dumps({"region": {"op": shape}}).encode()
         store.publish(
             graph_key(at, shape, traced_source()),
@@ -359,8 +371,7 @@ def test_a_run_reads_a_short_dp_decode_from_its_own_graph(tmp_path):
     lookup = _op_graphs(store.root, config, "gfx950")
 
     assert lookup("decode", 2, 2, True, 16, verifies=0) == {"op": "decode B=2 V=0"}
-    assert lookup("decode", 2, 2, True, 48, verifies=2) == {"op": "decode B=2 V=2"}
-    assert lookup("decode", 2, 2, True, 64) == {"op": "decode B=2"}
+    assert lookup("decode", 2, 2, True, 32) == {"op": "decode B=2"}
 
 
 def test_a_producer_s_plan_measures_its_routed_leaf_at_its_steps_real_rows(
