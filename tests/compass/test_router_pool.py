@@ -425,3 +425,60 @@ def test_under_uvloop_alone_a_cancel_takes_no_connection(
     _relayed_to_decode(sends, bodies, None, "router->frontend-P:http", None, answer)
     assert held[-1] == {}
     assert new == [True, True, False, False]  # of 0, 1, 2 and 4
+
+
+@pytest.mark.parametrize("pool", ["0", "1"])
+@pytest.mark.parametrize(
+    "sends, cancelled, cancel, reads, head_s",
+    [
+        # 0 has left a connection idle and 1 is in flight. Of the five requests
+        # that come with 1's hang-up one is read at once, on that connection.
+        ([0.0, 0.1] + [1.0] * 6, 1, 2, 1, None),
+        # Hung up before its connection is accepted: the first phase accepts 0,
+        # the second reads it, and the third reads 1, then the hang-up.
+        ([1.0] * 6, 0, 5, 2, None),
+        # The same while its body is still on its way from the router.
+        ([1.0] * 6, 0, 5, 2, 1e-5),
+    ],
+    ids=["in flight", "not accepted", "not sent on"],
+)
+def test_under_uvloop_a_hang_up_is_read_on_its_request_s_own_connection(
+    intake, monkeypatch, pool, sends, cancelled, cancel, reads, head_s
+):
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(ROUTER_POOL_ENV, pool)
+    serve, hung_up, sizes = HttpChannel.__call__, [], []
+
+    async def served(channel, scope, receive, send):
+        channel.head_s = head_s
+
+        async def sent(message):
+            if message.get("status") == 204:
+                hangup = channel.hangups.get(cancelled)
+                hung_up.append((hangup is not None and hangup.is_set(), now()))
+            await send(message)
+
+        now = asyncio.get_running_loop().time
+        await serve(channel, scope, receive, sent)
+
+    monkeypatch.setattr(HttpChannel, "__call__", served)
+
+    def bodies(k, arrival):
+        entry = {"kv_transfer_params": {"compass": f"a:{arrival!r};s:{k}"}}
+        if k == cancel:
+            entry = {"compass_cancel": cancelled} | entry
+        else:
+            sizes.append(len(json.dumps(entry)))
+        return json.dumps(entry).encode()
+
+    async def answer(seq, send):
+        await asyncio.sleep(5 if seq == cancelled else 0.2)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    _, lookahead = _relayed_to_decode(
+        sends, bodies, None, "router->frontend-P:http", None, answer
+    )
+    size = sizes[-1]  # alike for every request of the burst
+    at = 1.0 + lookahead + (head_s or 0.0) * size + reads * (2e-3 + 1e-6 * size)
+    assert hung_up == [(True, pytest.approx(at, abs=1e-9))]
