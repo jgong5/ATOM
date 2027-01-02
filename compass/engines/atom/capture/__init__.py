@@ -12,6 +12,12 @@ import time
 from compass.pricing.op import capture
 
 
+def _width(text: str) -> tuple[int, int | None]:
+    """A `--width`'s B and, past a colon, V, else None."""
+    b, _, v = text.partition(":")
+    return int(b), int(v) if v else None
+
+
 def main(argv: list[str]) -> None:
     split = argv.index("--") if "--" in argv else len(argv)
     atom_args = argv[split + 1 :]
@@ -19,7 +25,12 @@ def main(argv: list[str]) -> None:
     p.add_argument("--model", required=True, help="a model name or directory")
     p.add_argument("--tp", type=int, default=1, help="tensor-parallel width")
     p.add_argument(
-        "--width", type=int, action="append", default=[], help="a decode width"
+        "--width",
+        type=_width,
+        action="append",
+        default=[],
+        metavar="B[:V]",
+        help="a decode width; with V, its rows verify V drafts, fewer than the drafter's",
     )
     p.add_argument(
         "--prefill",
@@ -63,7 +74,8 @@ def main(argv: list[str]) -> None:
     arch = read["arch"] if read else args.arch or "gfx942"
 
     store = a.ArtifactStore(args.store)
-    shapes = [decode(w) for w in args.width] + [prefill(*s) for s in args.prefill]
+    shapes = [decode(b)._replace(verifies=v) for b, v in args.width]
+    shapes += [prefill(*s) for s in args.prefill]
     if not shapes and not args.population:
         p.error("name a shape: --width, --prefill or --population")
     command = " ".join(["compass", "trace", "ops", *argv])

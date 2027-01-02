@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""A decode step of one token a row under an MTP drafter.
+"""A decode step under a drafter that verifies fewer drafts than its own.
 
 A P/D producer under an MTP drafter runs decode steps whose rows each decode
 one token, verifying no draft. `OpGraphBackend` reads such a step's graph,
@@ -9,7 +9,8 @@ its target's and its drafter's, at its shape verifying none (``V=0``);
 `compass trace ops --population` traces it there under the producer's
 transfer config and refuses it without one; `measure ops --plan` measures
 its drafter where a run asks it, and a trace run's floor reads its drafter's
-kernels at that shape.
+kernels at that shape. A step DSpark's confidence schedule cut short, which ATOM
+runs on any instance, is named, traced and read by the drafts it verifies.
 """
 
 import json
@@ -17,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -49,7 +51,7 @@ from compass.cost.artifacts import (
 from compass.cost.provenance import Method
 from compass.cost.work import gemm, price
 from compass.engines.atom.bench import ops
-from compass.engines.atom.capture.forward import _batch, decode, structure
+from compass.engines.atom.capture.forward import _batch, _cut, decode, structure
 from compass.engines.atom.parity import busy
 from compass.engines.atom.run import _op_graphs, traced_source
 from compass.pricing import BatchView, CostRefused, RequestShape
@@ -62,9 +64,24 @@ from compass.pricing.step.step_labels import Floor
 ONE_A_ROW = view((1, 90, True), (1, 9, True), rung=2)
 
 
-@pytest.mark.parametrize("drafts", [1, 3])
-def test_a_decode_of_one_token_a_row_under_a_drafter_reads_graphs_verifying_none(
-    drafts,
+@pytest.mark.parametrize(
+    "batch,drafts,width,verifies",
+    [
+        (ONE_A_ROW, 1, 2, 0),
+        (ONE_A_ROW, 3, 2, 0),
+        (view(*[(3, 900, True)] * 4), 3, 4, 2),
+        # Its last row, of one token, is padded to the others' two.
+        (
+            replace(view(*[(q, 900, True) for q in (2, 2, 2, 1)]), decode_tokens=8),
+            3,
+            4,
+            1,
+        ),
+    ],
+    ids=["one", "one-of-3", "short", "padded"],
+)
+def test_a_decode_short_of_its_drafter_reads_graphs_at_the_drafts_it_verifies(
+    batch, drafts, width, verifies
 ):
     asked = []
 
@@ -72,9 +89,10 @@ def test_a_decode_of_one_token_a_row_under_a_drafter_reads_graphs_verifying_none
         asked.append((*at, draft, verifies))
         return g(16, 64, 64) if draft else g(4, 8, 8)
 
-    cost = OpGraphBackend(SPEC, graph, kv="bf16", drafts=drafts).price(ONE_A_ROW)
+    cost = OpGraphBackend(SPEC, graph, kv="bf16", drafts=drafts).price(batch)
 
-    assert asked == [("decode", 2, 2, True, False, 0), ("decode", 2, 2, True, True, 0)]
+    at = ("decode", width, width, True)
+    assert asked == [(*at, False, verifies), (*at, True, verifies)]
     assert (cost.target_seconds, cost.draft_seconds) == (
         price(gemm(4, 8, 8), SPEC),
         price(gemm(16, 64, 64), SPEC),
@@ -107,33 +125,43 @@ def test_a_graph_missing_at_a_shape_verifying_none_is_named_so():
         OpGraphBackend(SPEC, lambda *a, **k: None, kv="bf16", drafts=1).price(ONE_A_ROW)
 
 
-def test_verified_and_step_shape_place_a_one_token_decode_under_a_drafter():
+def test_verified_and_step_shape_place_a_short_decode_under_a_drafter():
     rows = [(1, True), (1, True)]
-    assert verified(rows, 3) == 0
-    assert verified([(4, True)], 3) == 3
+    assert [verified([(q, True)] * 2, 3) for q in (1, 2, 3, 4)] == [0, 1, 2, 3]
     assert verified(rows, 0) == 0
     assert step_shape(rows, 4, 3) == ("decode", 4, 4)
 
 
-def test_a_population_under_a_drafter_traces_a_one_token_decode_verifying_none(
-    tmp_path,
+@pytest.mark.parametrize(
+    "steps,drafts,shapes",
+    [
+        (
+            [
+                {"rows": [[1, 90, True]] * 3, "rung": 4, "draft_bs": 4},
+                {"rows": [[2, 90, True]] * 2, "rung": 2, "draft_bs": 2},
+            ],
+            1,
+            ["decode B=4 V=0", "decode T=3 B=4 V=0", "decode B=2"],
+        ),
+        (
+            [
+                {"rows": [[3, 900, True]] * 4},
+                {"rows": [[q, 900, True] for q in (2, 2, 2, 1)], "decode_tokens": 8},
+                {"rows": [[4, 900, True]] * 4},
+            ],
+            3,
+            ["decode B=4 V=2", "decode B=4 V=1", "decode B=4"],
+        ),
+    ],
+    ids=["one", "short"],
+)
+def test_a_population_under_a_drafter_names_a_short_decode_by_the_drafts_it_verifies(
+    steps, drafts, shapes, tmp_path
 ):
-    record = _record(
-        tmp_path,
-        [
-            {"rows": [[1, 90, True]] * 3, "rung": 4, "draft_bs": 4},
-            {"rows": [[2, 90, True]] * 2, "rung": 2, "draft_bs": 2},
-        ],
-    )
+    listed = population_shapes([_record(tmp_path, steps)], run_drafts=drafts)
 
-    shapes = population_shapes([record], run_drafts=1)
-
-    assert list(map(str, shapes)) == [
-        "decode B=4 V=0",
-        "decode T=3 B=4 V=0",
-        "decode B=2",
-    ]
-    assert shapes[0] == decode(4)._replace(verifies=0)
+    assert list(map(str, listed)) == shapes
+    assert listed[0] == decode(4)._replace(verifies=steps[0]["rows"][0][0] - 1)
 
 
 def test_a_population_with_no_drafter_traces_a_one_token_decode_as_before(tmp_path):
@@ -149,6 +177,14 @@ def test_a_trace_at_a_shape_verifying_none_schedules_one_token_a_row_as_a_drafte
     assert list(one.num_scheduled_tokens) == [1] * 4 and one.num_spec_step == 0
     # still a drafter's step, which ATOM drafts after, not a dummy run
     assert not one.is_dummy_run
+
+    # one cut short is scheduled whole: ATOM's runner keeps the blocks and the
+    # verdicts' width, and cuts the rows alone
+    short, _ = _batch(decode(4)._replace(verifies=2), 16, 100, True, 3)
+    assert list(short.num_scheduled_tokens) == [4] * 4
+    assert _cut(2, short) == 3
+    assert list(short.num_scheduled_tokens) == [3] * 4 and short.num_spec_step == 3
+    assert short.total_tokens_num == len(short.scheduled_tokens) == 12
 
 
 #: A P/D prefill side's transfer config, as a 1P1D cell's prefill record states it.
@@ -192,7 +228,7 @@ def test_a_trace_off_a_producer_refuses_a_decode_verifying_none_by_name(tmp_path
     done, graphs = _trace(tmp_path)
 
     assert done.returncode != 0 and not graphs
-    assert "decode B=4 V=0 verifies fewer drafts than its drafter's" in done.stderr
+    assert "decode B=4 V=0 verifies 0 drafts a row" in done.stderr
 
 
 def test_a_producer_traces_a_one_token_decode_verifying_none_and_its_drafter(
@@ -271,7 +307,7 @@ def test_the_floor_reads_a_one_token_decode_s_drafter_kernels_at_its_shape(tmp_p
     assert row["floor"] == {}
 
 
-def test_measure_ops_captures_a_producer_s_width_verifying_none(monkeypatch):
+def test_measure_ops_captures_a_width_at_the_drafts_it_verifies(monkeypatch):
     argvs = []
     monkeypatch.setattr(ops, "_child", lambda fn, argv: argvs.append(argv))
     config = SimpleNamespace(model="m", speculative_config=SimpleNamespace())
@@ -280,16 +316,20 @@ def test_measure_ops_captures_a_producer_s_width_verifying_none(monkeypatch):
 
     ops._capture(config, [one], "store", "gfx942", [*args, PRODUCER])
 
-    [argv] = argvs
-    assert argv[argv.index("--width") + 1] == "4"
+    # one cut short states its drafts, off a producer too
+    ops._capture(
+        config, [decode(4)._replace(verifies=1)], "store", "gfx942", [*args, "{}"]
+    )
+    assert [argv[argv.index("--width") + 1] for argv in argvs] == ["4", "4:1"]
     # off a producer no width traces it
     with pytest.raises(ArtifactRefusal, match="no op_graph holds decode B=4 V=0"):
         ops._capture(config, [one], "store", "gfx942", [*args, "{}"])
 
 
-def test_a_run_reads_a_dp_decode_verifying_none_from_its_own_graph(tmp_path):
-    # DPA DP8 under MTP1: 2 rows of one token each gather 16 rows, the default
-    # there, beside the verify graph of the same width, which gathers 32.
+def test_a_run_reads_a_short_dp_decode_from_its_own_graph(tmp_path):
+    # DPA DP8 under a drafter of 3: 2 rows of one token each gather 16 rows, the
+    # default there, and of three 48, beside the verify graph of the same
+    # width, which gathers 64.
     (tmp_path / "model").mkdir()
     (tmp_path / "model" / "config.json").write_text("{}")
     config = SimpleNamespace(
@@ -299,13 +339,13 @@ def test_a_run_reads_a_dp_decode_verifying_none_from_its_own_graph(tmp_path):
         parallel_config=SimpleNamespace(data_parallel_size=8),
         enable_expert_parallel=True,
         enforce_eager=True,
-        speculative_config=SimpleNamespace(method="mtp", num_speculative_tokens=1),
+        speculative_config=SimpleNamespace(method="mtp", num_speculative_tokens=3),
         **ENGINE | {"enable_dp_attention": True},
     )
     store, at = ArtifactStore(str(tmp_path / "store")), structure(
         config, "decode", True, "gfx950"
     )
-    for shape in ("decode B=2", "decode B=2 V=0"):
+    for shape in ("decode B=2", "decode B=2 V=0", "decode B=2 V=2"):
         graph = json.dumps({"region": {"op": shape}}).encode()
         store.publish(
             graph_key(at, shape, traced_source()),
@@ -319,7 +359,8 @@ def test_a_run_reads_a_dp_decode_verifying_none_from_its_own_graph(tmp_path):
     lookup = _op_graphs(store.root, config, "gfx950")
 
     assert lookup("decode", 2, 2, True, 16, verifies=0) == {"op": "decode B=2 V=0"}
-    assert lookup("decode", 2, 2, True, 32) == {"op": "decode B=2"}
+    assert lookup("decode", 2, 2, True, 48, verifies=2) == {"op": "decode B=2 V=2"}
+    assert lookup("decode", 2, 2, True, 64) == {"op": "decode B=2"}
 
 
 def test_a_producer_s_plan_measures_its_routed_leaf_at_its_steps_real_rows(
