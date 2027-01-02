@@ -770,9 +770,9 @@ def test_an_encode_timed_on_two_texts_states_a_characters_rate(monkeypatch, tmp_
     }
     path = tmp_path / "host.json"
     state_term(
-        path, {}, tok, {"encode": took, "decode": {5: [(5, 2e-3), (9, 3e-3)] * 2}}, {}
+        path, {}, tok, {"encode": took, "decode": {5: [(5, 2e-3), (9, 1e-3)] * 2}}, {}
     )
     term = json.loads(path.read_text())["tokenizer"]
     rate = {"fixed_s": 1e-3, "tokens_per_s": 2e6, "chars_per_s": 4e6}
     assert term["encode"] == pytest.approx(rate)
-    assert set(term["decode"]) == {"fixed_s", "tokens_per_s"}
+    assert set(term["decode"]) == {"fixed_s"}  # no less for more tokens

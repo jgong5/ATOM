@@ -428,7 +428,9 @@ record with such a step.
 
 An encode takes `fixed_s`, its ids over `tokens_per_s` and its text's characters over
 `chars_per_s`. Most of its time goes by the characters: a token of plain words has about 7.6 and
-one of code about 3.5, and takes twice as long. A term without `chars_per_s`, as one timed on
+one of code about 3.5, and takes twice as long. The price is timed on these two and is off outside
+them: a text of 1 character a token, such as digits or Chinese, takes about twice its price, and
+words of 10 or more take 8% to 20% less than theirs. A term without `chars_per_s`, as one timed on
 a single text states, charges every text at that text's characters a token.
 
 A text that repeats few words is priced too long, for the tokenizer keeps the tokens of a word it
@@ -471,7 +473,7 @@ states it. It is the CPU time of the server's event loop for completions sent al
 text for a prefill-decode pair, whose router takes no token IDs, and of token IDs for any other
 server. It leaves out the renderer's pool jobs, whose encodes the `tokenizer` term prices. A byte of
 text takes about a third of the time of one of token IDs, so a server sent both is charged too much for
-a long text.
+a long text, about 3 ms for 72,000 tokens of code ([#7163](https://github.com/jgong5/ATOM/issues/7163)).
 
 ## Memory readings
 

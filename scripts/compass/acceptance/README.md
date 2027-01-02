@@ -433,7 +433,7 @@ The split of serve 1 and serve 3's errors below are under older laws, with the p
 **On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve. The pair, also in one, misses it
 on the unequal streams' TTFT p90. DP2 meets it on the conversation, in each of three valid serves, and its unequal streams
 are neither met nor missed. The simulated runs state `http_intake`. The serves of TP2 and DP2, and TP1's above, had a client
-that built each body just before its send, so a burst's last request left up to 30 ms after its first. It now builds them
+that built each body just before its send, so a burst's last request left up to 19 ms after its first. It now builds them
 all first, as in the pair's serve.
 
 - **Order of a burst:** at TP1, TP2 and DP2 the simulated server takes a burst in as a real one does: as sent, but for a
@@ -464,9 +464,9 @@ all first, as in the pair's serve.
   Both sides now run that burst in the same steps: twelve prompts of 8,526 tokens, one of 2,449, and the last parts of the
   two long ones ([#7097](https://github.com/jgong5/ATOM/issues/7097)). The law prices the twelve's step at 838 ms where the real one took
   706 ms, for its recording has no step of more than two new prompts ([#7140](https://github.com/jgong5/ATOM/issues/7140)).
-  With 132 ms less for them, TTFT p90 reads -1.8% or -1.9% with every timing.
+  Taking 132 ms off those requests' TTFT, without simulating again, gives -1.8% or -1.9% with every timing.
 - **The pair's `http_intake`** is of 72 lone calls and 448 in bursts on each server. Over the three timings its constant
-  is 1.05 to 1.11 ms and its rate 6.6 to 6.8 ns a byte of text.
+  is 1.05 to 1.10 ms and its rate 6.6 to 6.8 ns a byte of text.
 - **A KV read of the pair** is priced too short ([#6961](https://github.com/jgong5/ATOM/issues/6961)). Its part in these errors
   is not measured.
 
