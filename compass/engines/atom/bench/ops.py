@@ -4755,7 +4755,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     }
     shapes = prefills | set(apart) | widths | set(rungs)
     _load(store, config, args.store, shapes, graphs, None, atom_args, args.plan, own)
-    at_width = {at: graphs[at] for at in widths}
+    at_width = dict(graphs)  # the loop below cuts `graphs` down
     between = {}  # by a decode's width no rung has, the leaves asked there
     for s in apart:
         if s.phase == "prefill":
