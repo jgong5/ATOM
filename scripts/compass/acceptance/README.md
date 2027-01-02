@@ -338,8 +338,10 @@ named alone reads the earlier ones' there:
   completions, batches of long and short contexts, prompts under 512 tokens beside 8 to 15
   requests that decode, 120 calls of 2 to 6 longer prompts at once beside 1 to 12, and 80
   prompts of 256 to 3,072 new tokens, each alone behind 25,000 or more cached (#7124). `pd` gets
-  none of the last three, each `dp2` rank all. It does so once for each seed of `SEEDS` (`6588 7588`), and with
-  `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=3600`: two long steps in a row can pass a real serve's 300 s;
+  none of the last three, but 120 calls of 1 to 12 prompts at once with no cached text, each call
+  2,000 to 16,000 tokens split unevenly. Each `dp2` rank gets all but those. It does so once for
+  each seed of `SEEDS` (`6588 7588`), and with `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=3600`:
+  two long steps in a row can pass a real serve's 300 s;
 - `operators` times a layer's matrix products at each row count, and a decode step's, alone
   on the card, in 65 minutes;
 - `fit` fits both laws once on all the recordings into `OUT/laws`, and prints their held-out
@@ -380,7 +382,7 @@ In what `fit` prints, a `numa_nodes` of two nodes in a record's host state, besi
 in `node`'s `processes`, is such a move; at `dp2` and `pd` the node read may be another scheduler's.
 `fit` prints neither for recordings it refuses to pool: fit one of them alone to see them.
 `MVP_RUN_ARGS=--cpuset-cpus=<one node's CPUs>`, set before `<MVP_CONTAINER>_rec` is made, starts every
-recording on the same CPUs; this was not tried.
+recording on the same CPUs, as the option did for the pair's recordings below.
 
 The recorded serve, the operators and the fit run in `<MVP_CONTAINER>_rec`, which
 `mvp_env.sh` makes when it is absent. `MODEL`, `TRACES`, `DURATION_S`, `WAIT_S`,
@@ -432,9 +434,9 @@ The split of serve 1 and serve 3's errors below are under older laws, with the p
 - Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn, seen in one serve
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 
-**On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve. The pair, also in one, misses it
-on the unequal streams' TTFT p90. DP2 meets it on the conversation, in each of three valid serves, and its unequal streams
-are neither met nor missed. The simulated runs state `http_intake`. The serves of TP2 and DP2, and TP1's above, had a client
+**On cards `0001:a6:00.0` and `0001:ca:00.0` TP2 and the pair meet the bar**, each in one valid serve. DP2 meets it
+on the conversation, in each of three valid serves, and its unequal streams are neither met nor missed.
+The simulated runs state `http_intake`. The serves of TP2 and DP2, and TP1's above, had a client
 that built each body just before its send, so a burst's last request left up to 19 ms after its first. It now builds them
 all first, as in the pair's serve.
 
@@ -445,13 +447,15 @@ all first, as in the pair's serve.
   do the same, since its router opens a connection for each request its idle ones cannot take
   ([#7060](https://github.com/jgong5/ATOM/issues/7060)). In a stamped serve the real one took the twelve
   prompts of its second step in by another order, which moves no figure: one scheduler takes them in one batch.
-- **Laws of the table below:** fitted on the same recordings, with the matrix products of a decode step timed on
-  weights of its own for each layer ([#6962](https://github.com/jgong5/ATOM/issues/6962)), a decode's launch priced
-  by the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)), a constant and slopes for each
+- **Laws of the table below:** fitted on recordings of seeds 6588 and 7588 on these cards, with the matrix products
+  of a decode step timed on weights of its own for each layer
+  ([#6962](https://github.com/jgong5/ATOM/issues/6962)), a decode's launch priced by
+  the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)), a constant and slopes for each
   request count of decodes ([#7095](https://github.com/jgong5/ATOM/issues/7095)), and both columns of the longest cached text
   ([#7124](https://github.com/jgong5/ATOM/issues/7124)). TP2's and DP2's laws are also
   fitted on 42 timed steps a layout of a short prompt behind a long cached text, the last part of `record`'s load, sent in
   starts of their own. TP1's were on another card, so its laws leave them out.
+  Only the pair's recordings hold its calls of prompts without cached text.
 - **DP2's unequal streams have no verdict.** Its three valid serves, of one load and the same order, differ by more than
   10% on each graded metric, output tokens/s as requests/s. The router gives a request to the rank with the fewest in
   flight and breaks a tie in turn, so one swap moves every later request. No load shows yet whether DP2's prices hold
@@ -463,13 +467,21 @@ all first, as in the pair's serve.
   | TTFT p90, ms | 2408, 4877, 1752 | 178% | 1386: -42.4%, -71.6%, -20.9% | `ungradeable` |
   | TPOT p90, ms | 87.9, 98.7, 74.8 | 32% | 74.7: -15.1%, -24.4%, -0.1% | `ungradeable` |
   | Requests/s | 0.696, 0.665, 0.861 | 30% | 0.658: -5.5%, -1.0%, -23.6% | `ungradeable` |
-- **The pair's unequal streams do not count as met**, by the price of one step. Their TTFT p90 reads +8.0% with the first
-  valid timing of `tokenizer`, whose row is below, and +10.9% with each of two repeats. It falls between two groups of the
-  first burst's requests, and the timing decides which. No other figure of the pair moves by more than 0.3 points.
-  Both sides now run that burst in the same steps: twelve prompts of 8,526 tokens, one of 2,449, and the last parts of the
-  two long ones ([#7097](https://github.com/jgong5/ATOM/issues/7097)). The law prices the twelve's step at 838 ms where the real one took
-  706 ms, for its recording has no step of more than two new prompts ([#7140](https://github.com/jgong5/ATOM/issues/7140)).
-  Taking 132 ms off those requests' TTFT, without simulating again, gives -1.8% or -1.9% with every timing.
+- **The pair's unequal streams** have a TTFT p90 of -0.2% with each of three valid timings of `tokenizer`, and no figure of
+  the pair moves by more than 0.6 points between those. Both sides run the streams' first burst in the same steps
+  ([#7097](https://github.com/jgong5/ATOM/issues/7097)). The law prices its step of twelve prompts, 8,526 tokens, at 745 ms
+  where the real one took 706 ms, and the next, one prompt of 2,449, at 258 where it took 247.
+  Prompts without cached text, 2,000 to 10,000 tokens a step, are held out 1.3% off at the median and 4.1% at p90.
+- **The pair's law is wrong for short prompts behind cached text**, 512 new tokens at most: held out 6.6% off at the
+  median and 34.1% at p90, over 233 steps. Behind more than 4,096 tokens it is 98% high at the median for 1 to 8 new
+  tokens and 17% low for 33 to 64. The cause is unknown ([#7178](https://github.com/jgong5/ATOM/issues/7178)). By the step's
+  longest cached text:
+
+  | Cached tokens | Steps | Median error | p90 |
+  |---|---|---|---|
+  | to 4,096 | 128 | 4.9% | 9.3% |
+  | 4,097 to 32,768 | 76 | 16.9% | 38.3% |
+  | past 32,768 | 29 | 32.3% | 123.4% |
 - **The pair's `http_intake`** is of 72 lone calls and 448 in bursts on each server. Over the three timings its constant
   is 1.05 to 1.10 ms and its rate 6.6 to 6.8 ns a byte of text.
 - **A KV read of the pair** is priced too short ([#6961](https://github.com/jgong5/ATOM/issues/6961)). Its part in these errors
@@ -479,7 +491,7 @@ all first, as in the pair's serve.
 |---|---|---|---|
 | TP2 | +1.5%, +2.4% | +2.6%, +2.5% | -2.5%, +2.7% |
 | DP2, by serve | -1.4%, -1.3%, -1.3%, `ungradeable` | -0.8%, +3.3%, +4.7%, `ungradeable` | +0.9%, +0.0%, -0.2%, `ungradeable` |
-| prefill-decode ([#7140](https://github.com/jgong5/ATOM/issues/7140)) | +0.3%, **+8.0%** (+10.9%) | +3.3%, -1.3% | -2.3%, -1.2% |
+| prefill-decode ([#7140](https://github.com/jgong5/ATOM/issues/7140)) | +2.6%, -0.2% | +1.1%, +0.1% | -1.5%, -2.0% |
 
 ## `sglang_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|stamped|split]...`
 
