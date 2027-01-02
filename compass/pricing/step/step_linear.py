@@ -26,7 +26,8 @@ with ties as scheduled, whose laws alone price a step holding a one-token row be
 prompt by `PREFILL_ONES` (`engine_key`). `products` is the seconds of the step's matrix
 products, timed alone, which the law states under `operators` (`Operators`). `GRAPH` is
 of the decodes that replay a graph, of any size, whose padding rows count at a context of
-1 after the step's own, and `EAGER` of those that replay none. One vector prices a step's
+1 after the step's own, and `EAGER` of those that replay none. A law may price those of
+one request count by a vector of their own, under that count. One vector prices a step's
 prompts and decode rows together: a prefill price and a decode price added would charge
 the body's fixed cost twice.
 
@@ -435,7 +436,9 @@ SCHEDULED, BY_TOKENS = "scheduled", "query_tokens"
 
 def engine_columns(key: str, order: str | None) -> tuple[str, ...]:
     """The features of the mixed form's vector `key` whose rows are in `order`; none for
-    a key without one. `SCHEDULED` has `longest_excess` for `longest_cached`."""
+    a key without one. `SCHEDULED` has `longest_excess` for `longest_cached`. A request
+    count's are `EAGER`'s."""
+    key = EAGER if key.isdigit() else key
     named = {"longest_cached": "longest_excess"} if order == SCHEDULED else {}
     return tuple(named.get(f, f) for f in ENGINE_COLUMNS.get(key, ()))
 
@@ -1119,12 +1122,15 @@ def graph_contexts(contexts, rung: int | None, padding: int = 0) -> list:
     return [*contexts, *[padding] * ((rung or 0) - len(contexts))]
 
 
-def engine_key(view: BatchView, order: str | None) -> str:
+def engine_key(view: BatchView, order: str | None, counts=()) -> str:
     """The key in `ENGINE_COLUMNS` of the mixed form's vector that prices `view`, `order`
     its prompt vectors': `PREFILL_ONES` by `BY_TOKENS` where a row beside a prompt brings
-    one token, a decode row or a prompt's last."""
+    one token, a decode row or a prompt's last. A decode that replays no graph is its
+    request count's where `counts`, a law's decode keys, have that."""
     if not view.prefill:
-        return EAGER if view.graph_rows is None else GRAPH
+        own = str(len(view.requests))
+        eager = own if own in counts else EAGER
+        return eager if view.graph_rows is None else GRAPH
     ones = order == BY_TOKENS and min(r.query_tokens for r in view.requests) == 1
     return PREFILL_ONES if ones else "prefill"
 
@@ -1255,7 +1261,7 @@ class StepLinearLaw:
             extra = tuple(f for f in DECODE_EXTRA if f in spec["coefficients"])
             features = DECODE + extra
             if self.mixed:
-                features = ENGINE_COLUMNS[key]
+                features = engine_columns(key, None)
             self.decode[rung if route is None else (rung, route)] = _Vector(
                 f"decode rung {key}", features, spec
             )
@@ -1649,7 +1655,7 @@ class StepLinearBackend(CostBackend):
 
     def _engine_terms(self, law: StepLinearLaw, batch_view: BatchView, what: str):
         """The mixed form's terms for the step."""
-        key = engine_key(batch_view, law.order)
+        key = engine_key(batch_view, law.order, law.decode)
         vector = {"prefill": law.prefill, PREFILL_ONES: law.ones, **law.decode}.get(key)
         kind = "prefill" if batch_view.prefill else "decode"
         if vector is None:

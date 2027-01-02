@@ -4,6 +4,7 @@ taken in.
 """
 
 import asyncio
+import contextlib
 import json
 import sys
 
@@ -323,9 +324,9 @@ def test_a_request_the_pool_serves_is_taken_in_as_on_a_kept_alive_connection(
     assert again == kept
 
 
-def test_a_connection_is_idle_once_at_its_response_s_end_and_never_if_cut_short(
-    intake, monkeypatch
-):
+@pytest.fixture
+def new(monkeypatch):
+    """Whether each request the pool serves, in turn, is on a new connection."""
     take, new = RouterPool.take, []
 
     def taken(pool, t):
@@ -334,6 +335,12 @@ def test_a_connection_is_idle_once_at_its_response_s_end_and_never_if_cut_short(
         return mark
 
     monkeypatch.setattr(RouterPool, "take", taken)
+    return new
+
+
+def test_a_connection_is_idle_once_at_its_response_s_end_and_never_if_cut_short(
+    intake, new
+):
     sends = [0.0, 1.5]  # the second between the first's two body messages
     sends += [5.0] * 3  # both connections idle, each once
     sends += [8.0] + [9.5] * 3  # request 5 fails at 9: two of three are left
@@ -352,3 +359,37 @@ def test_a_connection_is_idle_once_at_its_response_s_end_and_never_if_cut_short(
     assert new[2:5] == [False, False, True]
     assert new[5:9] == [False, False, False, True]
     assert new[9:] == [False, False, False, True]
+
+
+@pytest.mark.parametrize("uvloop", ["0", "1"])
+def test_a_connection_is_closed_once_the_app_raises_after_a_whole_response(
+    intake, new, monkeypatch, uvloop
+):
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, uvloop)
+    serve = HttpChannel.__call__
+
+    async def served(*args):
+        with contextlib.suppress(ZeroDivisionError):  # uvicorn logs it
+            await serve(*args)
+
+    monkeypatch.setattr(HttpChannel, "__call__", served)
+    # 0 sends a whole 500 and raises, 1 a whole 500 and returns. 2 raises at 5,
+    # 3 s after its response; 4 comes in between and takes 3's connection, idle
+    # last, which it still holds when 5 comes.
+    sends = [0.0, 1.0, 2.0, 2.0, 3.0, 6.0]
+    wait_s, then_s = [0, 0, 0, 0.5, 4, 0], {0: 0, 2: 3}
+
+    def bodies(k, arrival):
+        entry = {"compass": f"a:{arrival!r};s:{k}"}
+        return json.dumps({"kv_transfer_params": entry}).encode()
+
+    async def answer(seq, send):
+        await asyncio.sleep(wait_s[seq])
+        await send({"type": "http.response.start", "status": 500, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+        if seq in then_s:
+            await asyncio.sleep(then_s[seq])
+            raise ZeroDivisionError
+
+    _relayed_to_decode(sends, bodies, None, "router->frontend-P:http", None, answer)
+    assert new == [True, True, False, True, False, True]

@@ -391,12 +391,12 @@ turn still running 30 s later is cancelled, and the run fails.
 **The 10% bar is met on hjbog-srdc-21**, an MI308X node with two Xeon Platinum 8480C, by each of three
 valid serves at `2ae4651819`, against one simulated run. The laws are fitted on the recordings of seeds 6588 and
 7588; those and the serves are of card `0001:82:00.0`, PTL disabled. The errors of serves 1, 2 and 4, simulated again
-with a decode's launch priced by the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)):
+on the laws of the next table:
 
 | Load | TTFT p90 | TPOT p90 | Requests/s and output tokens/s |
 |---|---|---|---|
 | the conversation, 7 turns | +2.4%, +2.4%, +2.5% | +5.6%, +3.2%, +4.7% | -3.4%, -2.8%, -3.0% |
-| 16 unequal streams, 256 requests | +3.2% each | +2.5% each | +3.8%, +3.7%, +3.8% |
+| 16 unequal streams, 256 requests | +3.2% each | +2.7%, +2.8%, +2.8% | +3.4%, +3.3%, +3.4% |
 
 The split of serve 1 and serve 3's errors below are under older laws, with the products
 [#6293](https://github.com/jgong5/ATOM/issues/6293) timed.
@@ -431,7 +431,7 @@ The split of serve 1 and serve 3's errors below are under older laws, with the p
 - Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn, seen in one serve
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 
-**On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, in one valid serve a layout; DP2's other is void.
+**On cards `0001:a6:00.0` and `0001:ca:00.0` TP2 and the pair meet the bar**, in one valid serve a layout; DP2's other is void.
 No DP2 result counts as met. The simulated runs state `http_intake`.
 
 - **Order of a burst:** at TP1, TP2 and DP2 the simulated server takes a burst in as a real one does: as sent, but for a
@@ -441,25 +441,25 @@ No DP2 result counts as met. The simulated runs state `http_intake`.
   do the same, since its router opens a connection for each request its idle ones cannot take
   ([#7060](https://github.com/jgong5/ATOM/issues/7060)). No stamped serve shows the real pair's order.
 - **Laws of the table below:** fitted on the same recordings, with the matrix products of a decode step timed on
-  weights of its own for each layer ([#6962](https://github.com/jgong5/ATOM/issues/6962)), and a decode's launch priced
-  by the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)).
-- **DP2's unequal streams miss the bar** on all three, and one order of arrival decides by how much: without the swap they
+  weights of its own for each layer ([#6962](https://github.com/jgong5/ATOM/issues/6962)), a decode's launch priced
+  by the product its tokens take ([#6941](https://github.com/jgong5/ATOM/issues/6941)), and a constant and slopes for each
+  request count of decodes ([#7095](https://github.com/jgong5/ATOM/issues/7095)). Figures of other orders below are of the
+  laws before #7095, which moves no prompt's price.
+- **DP2's unequal streams miss the bar** on both p90s, and one order of arrival decides by how much: without the swap they
   read +70.5%, -10.3% and +2.8%.
 - **The pair's unequal streams are within the bar on TTFT p90 by the order, and by errors that cancel.** Taken in
-  smallest first they read +26.6%. In the order the real prefill server took them they read +5.3% too. The simulated
-  server runs twelve of the first burst's prompts in one step, where the real one ran six, then seven
+  smallest first and in two random orders they read +26.6%, and in the order the real prefill server took them +5.3%. The
+  simulated server runs twelve of the first burst's prompts in one step, where the real one ran six, then seven
   ([#7097](https://github.com/jgong5/ATOM/issues/7097)). With the real times for the first tokens of those six, TTFT
   p90 reads -10.6%.
-- **They miss it on TPOT p90**, by +15.3% to +15.7% in each of six orders: decodes of 15 and 16 rows are priced 9%
-  high, for an unknown cause ([#7095](https://github.com/jgong5/ATOM/issues/7095)).
 - **A KV read of the pair** is priced too short ([#6961](https://github.com/jgong5/ATOM/issues/6961)). Its part in these errors
   is not measured.
 
 | The conversation, then the unequal streams | TTFT p90 | TPOT p90 | Requests/s |
 |---|---|---|---|
 | TP2 | -0.8%, +1.9% | +2.7%, +2.2% | -2.4%, +2.8% |
-| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **-52.8%** | -0.7%, **-10.03%** | +0.0%, **+23.0%** |
-| prefill-decode ([#7095](https://github.com/jgong5/ATOM/issues/7095)) | +0.3%, +5.3% | +5.3%, **+15.3%** | -2.9%, -7.2% |
+| DP2 ([#6970](https://github.com/jgong5/ATOM/issues/6970)) | -0.2%, **-53.1%** | -0.7%, **-15.1%** | +0.0%, -4.0% |
+| prefill-decode ([#7097](https://github.com/jgong5/ATOM/issues/7097)) | +0.3%, +5.3% | +5.3%, +6.4% | -2.9%, -1.3% |
 
 ## `sglang_laws.sh [tp1|tp2|dp2|pd] [record|operators|fit|tokenizer|compare|stamped|split]...`
 

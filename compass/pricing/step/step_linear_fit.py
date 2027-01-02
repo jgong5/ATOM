@@ -254,7 +254,9 @@ coefficient of 1, the prompt ones in the row order of its `order` option. `slots
 gives a kind's `k` and `at_once`, `pick_slots` those left out. No step is dropped as an
 outlier, nor so called warm: where nearly every step has one row, those of more are the
 outliers. Each vector states, under `fit.vif`, the variance inflation factor of each
-column solved for (`_vif`). It takes no other option and no drafted sample.
+column solved for (`_vif`). Under the option `by_rows`, the eager decodes of each request
+count with more steps than columns get a vector of their own, and the one on them all
+prices the other counts. It takes no other option and no drafted sample.
 
 With `moe_routing`, the model's routed experts and top-k (`--moe-routing E,K`),
 the law states `moe_routing` and, outside `shared`, a decode rung may adopt one
@@ -4042,7 +4044,7 @@ def _law_routing(law: dict) -> tuple[int, int] | None:
 
 def _check_mixed(samples, options, draft: bool) -> None:
     """Refuses `samples` and `options` the mixed form cannot be fitted on."""
-    taken = ("form", "dp", "operators", "order", "slots")
+    taken = ("form", "dp", "operators", "order", "slots", "by_rows")
     other = [k for k, v in (options or {}).items() if v and k not in taken]
     kinds = {*(options.get("slots") or {})} - {"decode", "prefill"}
     other += [f"a slot's k for {kind}" for kind in sorted(kinds)]
@@ -4546,6 +4548,14 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 law["prefill"] = vector
             else:
                 law["decode"][k] = vector
+    if (options or {}).get("by_rows"):
+        counts: dict[int, list] = {}
+        for s in samples:
+            if engine_key(s.view, None) == EAGER:
+                counts.setdefault(len(s.view.requests), []).append(s)
+        for rows, mine in sorted(counts.items()):
+            own = fit(mine, {**options, "by_rows": False}, seed)[0]["decode"]
+            law["decode"] |= {str(rows): v for v in own.values()}
     report = {
         "provenance": [
             {k: v for k, v in run[0][0].provenance.items() if k != "requests"}
@@ -4975,9 +4985,11 @@ def _held_out(samples, options, seed, whole=None, draft: bool = False, folds=Non
             cols=_columns(options, draft),
             routed=ROUTING in law,
         )[0]:
-            key, _, seconds, step, *_ = next(iter(group.values()))
+            key, counts, seconds, step, *_ = next(iter(group.values()))
             if step in warm[i]:
                 continue
+            if key == EAGER and form == MIXED_FORM and str(counts[1]) in law["decode"]:
+                key = str(counts[1])
             vector = law["decode"].get(key) or law.get(key)
             mine = [(r[1], *r[4:8]) for r in group.values()]
             price, error, name = [c[1] for c, *_ in mine], float("nan"), key
