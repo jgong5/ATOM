@@ -468,25 +468,20 @@ def test_a_split_step_on_one_data_parallel_rank_reduces_on_the_comm_stream(
 
 def test_a_v4_layers_second_residual_mix_runs_after_its_attentions_all_reduce():
     # As the walk reads them: both mixes by the layer's name, ahead of its two blocks.
-    down = Module("", "gemm", (32, 64), ranks=2)
-    layer = [
-        Module("layers.0", "mhc", (4, 16), layer=0),
-        Module("layers.0", "mhc", (4, 16), layer=0),
-        dataclasses.replace(down, name="layers.0.attn.wo_b", layer=0),
-        dataclasses.replace(down, name="layers.0.ffn.w2", layer=0),
-    ]
+    mix = Module("layers.0", "mhc", (4, 16), layer=0)
+    attn = Module("layers.0.attn.wo_b", "gemm", (32, 64), ranks=2, layer=0)
+    ffn = dataclasses.replace(attn, name="layers.0.ffn.w2")
     spec = machine(1e18, 2e-5)
     # The all-reduces outlast any compute, so they hide all but what the first half runs
     # before its first one: one mix and one product of 3 tokens.
     moved = 2 * 3 * 5 * 16 * 2 + 24 * 4 * 16 * 4
-    mix = _module(Work({"bf16": 2 * 3 * 24 * 4 * 16}, moved), spec)
+    first = _module(Work({"bf16": 2 * 3 * 24 * 4 * 16}, moved), spec)
+    first += _module(gemm(3, 32, 64), spec)
     reduces = [bounds(allreduce(2, n * 32 * 2), spec)["comm"] for n in (3, 4)]
 
     step = view((4, 4, False), (3, 10, False), tbo=((3,), (4,)))
-    assert _price(layer, step, spec) == {
-        "roofline.tbo": pytest.approx(
-            mix + _module(gemm(3, 32, 64), spec) + 2 * sum(reduces), rel=1e-12
-        )
+    assert _price([mix, mix, attn, ffn], step, spec) == {
+        "roofline.tbo": pytest.approx(first + 2 * sum(reduces), rel=1e-12)
     }
 
 
