@@ -122,8 +122,8 @@ Two-batch overlap. A step the data-parallel group split (`BatchView.micro_batch_
 this rank's tokens as two micro-batches, cut as `micro_batches` cuts them,
 a cut request's second part attending the first as history. Each layer's
 modules are priced per micro-batch and laid on one compute and one comm
-stream in ATOM's order (`overlap`); the finish time is the `roofline.tbo`
-term. The embedding and a final norm the forward runs are in each half too; what runs on
+stream in ATOM's order (`overlap`), the MoE exchanges and, on one data-parallel
+rank, the TP all-reduces on the latter; the finish time is the `roofline.tbo` term. The embedding and a final norm the forward runs are in each half too; what runs on
 both joined, as the LM head and a norm of `compute_logits`, is priced once on the whole step.
 
 Terms. One per module kind, `roofline.<kind>`, and on a decode ATOM's Mono serves one per
@@ -297,6 +297,27 @@ def _beside_tails(view: BatchView, tokens: int, tail: int, dp: int) -> BatchView
     return dataclasses.replace(
         view, moe_routed_rows=sent, moe_tokens=real, group_dummies=0
     )
+
+
+def _run_order(modules, alone: bool) -> list[Module]:
+    """`modules`, in the walk's order, in a split step's run order: a layer's MoE exchange
+    last. `alone`, on one data-parallel rank, whose TP all-reduces part a layer too, each
+    block's reducing module runs last in it, and the layer's own norms, which the walk
+    reads past its blocks, each before its block."""
+    seen: dict = {}
+
+    def place(m: Module) -> tuple:
+        reduces = alone and m.kind == "gemm" and m.ranks > 1 and not m.gathers
+        last = m.kind == "moe" or reduces
+        path = m.name.partition(f".{m.layer}.")[2].split(".")
+        if not alone or path == [""]:
+            return m.layer, 0, False, last
+        inner = m.kind != "norm" or len(path) > 1
+        blocks = seen.setdefault((m.layer, inner), {})
+        block = blocks.setdefault(path[0], len(blocks) + 1)
+        return m.layer, block, inner, last
+
+    return sorted(modules, key=place)
 
 
 def _moe(m: Module, view: BatchView, tokens: int, inside=False) -> tuple[Work, ...]:
@@ -500,10 +521,12 @@ class StepRooflineBackend(CostBackend):
             self._stated_as[path] = "" if origin in ("datasheet", "probed") else spec
         return self._stated_as[path]
 
-    def _unit(self, m: Module, view: BatchView, tokens: int, sampled: int):
+    def _unit(self, m: Module, view: BatchView, tokens: int, sampled: int, alone=False):
         """`m`'s seconds as (exchange before, the rest, exchange after) with
         the notes of the inputs that decided them and its seconds by bound,
-        a refusal's text, or None if `m` runs nothing on this step."""
+        a refusal's text, or None if `m` runs nothing on this step. In a micro-batch
+        `alone` on its data-parallel group a product's TP all-reduce is the exchange
+        after it, and a fused norm's, a launch of its own there, the one before."""
         dp = max((p.dims[6] for p in m.parts or (m,) if p.kind == "moe"), default=1)
         if dp > 1 and view.moe_routed_rows is None:
             return f"a MoE over {dp} data-parallel ranks, and no moe_rows"
@@ -527,6 +550,11 @@ class StepRooflineBackend(CostBackend):
             pieces = (Work(), _work(m, view, tokens, sampled), Work())
             if pieces[1] is None:
                 return None
+        apart = alone and (m.fused or m.kind == "gemm" and not m.gathers)
+        if apart:
+            own = dataclasses.replace(pieces[1], comm=())
+            reduce = Work(comm=pieces[1].comm)
+            pieces = (reduce, own, Work()) if m.fused else (Work(), own, reduce)
         work = sum(pieces, Work())
         reads = _reads(work)
         missing = [
@@ -550,7 +578,7 @@ class StepRooflineBackend(CostBackend):
         kernel = max(KERNEL, key=p.get)
         won = [kernel, "comm"] if p[COMM[0]] + p[COMM[1]] else [kernel]
         notes = [s for w in won for f in reads[w] if (s := self._stated(f))]
-        if m.fused:
+        if m.fused and not apart:
             by = binding(work, self.machine)
             return (0.0, fold_seconds(by.values()), 0.0), notes, by
         comm = [bounds(w, self.machine)["comm"] if w.comm else 0.0 for w in pieces]
@@ -615,35 +643,33 @@ class StepRooflineBackend(CostBackend):
         except ValueError as exc:
             refuse.append(str(exc))
             return ""
-        layers: dict[int, list[list[float]]] = {}
+        # Each stream's seconds in turn from compute, a pair a segment: ATOM's halves take
+        # turns at an exchange alone.
+        run = [[0.0, 0.0]]
         units: dict = {}
         notes = stated.setdefault("tbo", [])
-        # ATOM's halves take turns at an exchange alone.
-        exchanging = sorted({m.layer for m in self.layered if m.kind == "moe"})
-        for m in self.layered:
+        alone = len(view.micro_batch_tokens[0]) == 1
+        for m in _run_order(self.layered, alone):
             shape = dataclasses.replace(m, name="", layer=-1, replay=0)
             if not self._at(shape, view, 0):
                 continue
-            last = max(exchanging, default=m.layer)
-            at = next((n for n in exchanging if n >= m.layer), last + 1)
-            segments = layers.setdefault(at, [[0.0, 0.0] for _ in range(4)])
+            pieces = []
             for k, half in enumerate(views):
                 if (shape, k) not in units:
-                    unit = self._unit(shape, half, sum_tokens(half.requests), 0)
-                    units[shape, k] = unit
+                    tokens = sum_tokens(half.requests)
+                    unit = self._unit(shape, half, tokens, 0, alone)
                     if isinstance(unit, str):
                         refuse.append(unit)
+                        unit = None
                     elif unit:
                         notes += unit[1]
-                unit = units[shape, k]
-                if not unit or isinstance(unit, str):
-                    continue
-                if m.kind == "moe":
-                    for s, seconds in zip(segments[1:], unit[0]):
-                        s[k] += seconds
-                else:
-                    segments[0][k] += sum(unit[0])
-        priced["tbo"] = [overlap(layers[n] for n in sorted(layers))]
+                    units[shape, k] = unit[0] if unit else (0.0, 0.0, 0.0)
+                pieces.append(units[shape, k])
+            before, own, after = map(list, zip(*pieces))
+            run += [before, [0.0, 0.0]] if any(before) else []
+            run[-1] = [a + b for a, b in zip(run[-1], own)]
+            run += [after, [0.0, 0.0]] if any(after) else []
+        priced["tbo"] = [overlap([run])]
         return " and ".join(str(sum_tokens(v.requests)) for v in views)
 
     def price(self, batch_view: BatchView) -> StepCost:

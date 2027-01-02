@@ -757,6 +757,9 @@ On the comm-stream path a TBO step is priced by laying both micro-batches' opera
 the compute and comm streams in ATOM's order and taking the finish time, the DP group's
 `max` kept (owner's
 [ruling on #531](https://github.com/jgong5/ATOM/issues/531#issuecomment-6244543796)).
+On a start without data parallelism the comm stream carries the TP all-reduces
+(`ATOM_TBO_TP_AR_MODE=overlap`, ATOM's default), each fused one's norm after it on the
+compute stream.
 That price cannot see the split path's overlap: `UBatchWrapper` hands both micro-batches
 one compute stream, so each send and the partner's matching receive lie in order on it,
 and the overlap is the transfer in flight between them, which no stream carries. A TBO

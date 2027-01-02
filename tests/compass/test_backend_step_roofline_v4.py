@@ -396,6 +396,72 @@ def test_a_split_step_lays_each_layers_micro_batches_on_two_streams(
 
 
 @pytest.mark.parametrize(
+    "spec",
+    [machine(1e18), machine(1e6), machine(1e18, 2e-5)],
+    ids=["memory-bound", "compute-bound", "exchange-bound"],
+)
+@pytest.mark.parametrize("decodes", [False, True], ids=["prefill", "decode"])
+def test_a_split_step_on_one_data_parallel_rank_reduces_on_the_comm_stream(
+    spec, decodes
+):
+    # As the walk reads them: a layer's norms past its blocks, an attention's output
+    # projection, which all-reduces, before its input's, whose gather is its own.
+    norm = Module("", "norm", (32,))
+    fused = dataclasses.replace(norm, ranks=2, fused=True)
+    down = Module("", "gemm", (32, 64), ranks=2)
+    gate = Module("", "gemm", (8, 32))
+    held = {
+        "attn.out": down,
+        "attn.in": Module("", "gemm", (16, 32), ranks=2, gathers=True),
+        "mlp.experts": Module("", "moe", (*EP_OFF[:6], 1, 0, 816), "fp4", ranks=2),
+        "mlp.gate": gate,
+        "norm_0": norm,
+        "norm_1": fused,
+    }
+    # Layer 0 has no experts; layer 1's output projection leaves its sum to the norm.
+    layers = [
+        {**held, "mlp.experts": down, "norm_1": norm},
+        {**held, "attn.out": dataclasses.replace(down, ranks=1)},
+    ]
+    modules = [
+        dataclasses.replace(m, name=f"layers.{i}.{name}", layer=i)
+        for i, layer in enumerate(layers)
+        for name, m in layer.items()
+    ]
+    rows = [(1, 9, True)] * 7 if decodes else [(4, 4, False), (3, 10, False)]
+
+    def seconds(n):
+        """Of `n` rows: the norm, the product that reduces, the one that gathers, the
+        gate, the experts, and the all-reduce."""
+        experts = Work(
+            {"bf16": 2 * 2 * n * (32 + 16) * 32},
+            activated_experts(8, 2, n) * 816 + n * 144,
+        )
+        works = elementwise(32 * n), gemm(n, 32, 64), gemm(n, 16, 32)
+        works = *works[:2], works[2] + allgather(2, n * 32 * 2), gemm(n, 8, 32), experts
+        reduce = bounds(allreduce(2, n * 32 * 2), spec)["comm"]
+        return *(_module(w, spec) for w in works), reduce
+
+    halves = []
+    for n in 3, 4:
+        norm_s, down_s, in_s, gate_s, experts_s, reduce = seconds(n)
+        attends = norm_s + in_s + down_s
+        routes = norm_s + gate_s + experts_s
+        halves.append(
+            [attends, reduce, norm_s + gate_s + down_s, reduce]
+            + [attends, reduce, routes, reduce]
+        )
+    step = view(*rows, tbo=((3,), (4,)))
+    assert _price(modules, step, spec) == {
+        "roofline.tbo": pytest.approx(overlap([list(zip(*halves))]), rel=1e-12)
+    }
+    # Whole, the step runs the fused launch, no slower than its slower half.
+    norm_s, *_, reduce = seconds(7)
+    whole = _price(modules, view(*rows), spec)["roofline.norm"]
+    assert whole == pytest.approx(3 * norm_s + max(norm_s, reduce))
+
+
+@pytest.mark.parametrize(
     "modules,step,refusal",
     [
         (

@@ -614,19 +614,56 @@ def test_the_first_micro_batch_issues_first_on_each_stream():
     assert by_name(cost) == {"op.tbo": 12.0}
 
 
-def test_a_mori_dispatch_with_an_unset_argument_rides_the_comm_stream():
-    dispatch = leaf(
-        f"{MORI}.dispatch",
-        [[2, 8]],
-        input=t([1, 8]),
-        weights=t([1, 2]),
-        scales=None,
-        indices=t([1, 2]),
-    )
-    region = {"seq": [g(1, 8, 8), dispatch, g(1, 8, 8)]}
-    cost = OpGraphBackend(SECOND, lambda *at, **_: region, kv="bf16").price(SPLIT)
+#: ATOM's TP all-reduces under two-batch overlap: alone, with a norm, and with a norm
+#: that quantizes.
+REDUCED = {"x": t([1, 8]), "residual": t([1, 8]), "weight": t([8], role="weight")}
+REDUCES = [
+    leaf("aiter.tbo_all_reduce.default", [[1, 8]], x=t([1, 8])),
+    leaf("aiter.tbo_fused_allreduce_rmsnorm.default", [[1, 8]] * 2, **REDUCED),
+    leaf(
+        "aiter.tbo_fused_allreduce_rmsnorm_quant.default",
+        [[1, 8], [1, 8], [1, 1], [0]],
+        **REDUCED,
+    ),
+]
+DISPATCH = leaf(
+    f"{MORI}.dispatch",
+    [[2, 8]],
+    input=t([1, 8]),
+    weights=t([1, 2]),
+    scales=None,
+    indices=t([1, 2]),
+)
 
-    assert by_name(cost) == {"op.tbo": overlap([[(1, 1), (1, 1), (1, 1)]])}
+
+@pytest.mark.parametrize("decodes", [False, True], ids=["prefill", "decode"])
+@pytest.mark.parametrize(
+    "exchange,norm",
+    [(DISPATCH, 0), *zip(REDUCES, (0, 1, 1))],
+    ids=["mori-dispatch-unset-argument", "all-reduce", "fused-norm", "fused-quant"],
+)
+def test_an_exchange_rides_the_comm_stream_and_its_norm_the_compute(
+    exchange, norm, decodes
+):
+    # Each leaf and each of a fused one's two launches takes a second.
+    region = {"seq": [g(1, 8, 8), exchange, g(1, 8, 8), g(1, 8, 8)]}
+    split = replace(SPLIT, micro_batch_tokens=((3,), (4,)))
+    if decodes:
+        rows = tuple(RequestShape(1, 9, True) for _ in range(7))
+        split = replace(split, requests=rows)
+    ops = OpGraphBackend(
+        SECOND, lambda *at, **_: {"repeat": region, "count": 2}, kv="bf16", tp=2
+    )
+
+    # Compute, the exchange and, before the next layer's, the rest: in each layer the
+    # second micro-batch's compute hides the first one's exchange.
+    run = [(1, 1), (1, 1), (3 + norm, 3 + norm), (1, 1), (2 + norm, 2 + norm)]
+    assert by_name(ops.price(split)) == {"op.tbo": overlap([run])}
+    # Whole, the step runs the fused launch.
+    assert by_name(ops.price(replace(split, micro_batch_tokens=None))) == {
+        f"op.{GEMM}": 6.0,
+        f"op.{exchange['op']}": 2.0,
+    }
 
 
 def test_an_exchange_two_pars_deep_is_refused():

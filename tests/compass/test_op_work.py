@@ -361,23 +361,43 @@ def test_a_collective_spans_its_group():
     assert work(cast, ONE, 2, "bf16").comm == (Collective(2, 64 * 4),)
 
 
-def test_a_fused_all_reduce_norm_reduces_its_input_and_moves_each_tensor_once():
+@pytest.mark.parametrize(
+    "kind, x, scales, reduces",
+    [
+        ("aiter.fused_allreduce_rmsnorm_.default", "inp", [], True),
+        ("aiter.tbo_fused_allreduce_rmsnorm.default", "x", [], True),
+        ("aiter.tbo_fused_allreduce_rmsnorm_quant.default", "x", [[64, 40], [0]], True),
+        ("atom.model_ops.layernorm:add_rms_norm", "x", [], False),
+        (
+            "atom.model_ops.layernorm:add_rms_norm_fp8_quant",
+            "x",
+            [[64, 40], [0]],
+            False,
+        ),
+    ],
+    ids=["aiter", "tbo", "tbo-quant", "after-tbo-reduce", "after-tbo-reduce-quant"],
+)
+def test_a_fused_all_reduce_norm_reduces_its_input_and_moves_each_tensor_once(
+    kind, x, scales, reduces
+):
     # A row-parallel reduce fused with the residual add and RMSNorm after it:
-    # `inp` all-reduced, `inp`, `res_inp` and the weight read, and the normed
-    # rows and the new residual written, each once.
+    # the input all-reduced, it, the residual and the weight read, and the normed
+    # rows and the new residual written, each once. One that quantizes writes the
+    # rows in fp8 with an fp32 scale for each 128 of a row, and no bf16 ones.
+    # A micro-batch's all-reduce is a launch before the norm.
     op = leaf(
-        "aiter.fused_allreduce_rmsnorm_.default",
-        [[64, 5120], [64, 5120]],
-        inp=t([64, 5120]),
-        res_inp=t([64, 5120]),
-        w=t([5120], role="weight"),
+        kind,
+        [[64, 5120], [64, 5120], *scales],
+        **{x: t([64, 5120])},
+        residual=t([64, 5120]),
+        weight=t([5120], role="weight"),
         eps=1e-6,
-        group_name="tp:0",
     )
     buffer = 64 * 5120 * 2
+    written = 3 * 64 * 5120 + 64 * 40 * 4 if scales else 2 * buffer
 
     assert work(op, ONE, 2, "bf16") == Work(
-        {}, 4 * buffer + 5120 * 2, (Collective(2, buffer),)
+        {}, 2 * buffer + 5120 * 2 + written, (Collective(2, buffer),) * reduces
     )
     assert work(op, ONE, 1, "bf16").comm == ()
 

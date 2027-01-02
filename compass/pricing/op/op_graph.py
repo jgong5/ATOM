@@ -71,9 +71,10 @@ what each rank runs of it its `group_rows`, the second
 with the step's output and the first with none,
 each traced as a micro-batch (`forward.structure`).
 Each graph's prices in run order fall into segments that alternate streams: an
-MoE exchange of activations rides the comm stream, everything else the compute
-stream. Both micro-batches' segments go on the two streams in ATOM's order
-(`work.overlap`); the finish time is the one term ``op.tbo``.
+MoE exchange of activations rides the comm stream, and so does the TP all-reduce of
+a start without data parallelism (`TBO_REDUCE`), a norm fused with it after it on
+the compute stream (`_handed_off`), as everything else is. Both micro-batches'
+segments go on the two streams in ATOM's order (`work.overlap`); the finish time is the one term ``op.tbo``.
 Under a drafter, its propose and a block drafter's draft-KV pass run after both
 micro-batches on the step's whole rows, as ATOM runs them: their terms are
 a step's that does not split.
@@ -138,6 +139,13 @@ PERMILLE = 1000
 #: The leaves a captured MoE layer exchanges its DP or EP group's rows by:
 #: ATOM's gathers and scatters, and MORI's dispatch and combine.
 MOE_EXCHANGES = ("atom.model_ops.moe:", "mori.ops.dispatch_combine:")
+#: ATOM's TP all-reduce on a start that may split without data parallelism, and by
+#: each that fuses a norm with it, the norm a micro-batch runs after it.
+TBO_REDUCE = "aiter.tbo_all_reduce.default"
+TBO_NORMS = {
+    "aiter.tbo_fused_allreduce_rmsnorm.default": "add_rms_norm",
+    "aiter.tbo_fused_allreduce_rmsnorm_quant.default": "add_rms_norm_fp8_quant",
+}
 #: The term a two-batch-overlap step's one price is.
 TBO = "op.tbo"
 NONE = "; no successor: the analytical law is the last op-level source"
@@ -383,12 +391,28 @@ def _ref(value):
 
 def _ridden(leaf: dict, got: tuple) -> tuple:
     """`leaf`'s price `got` as `_priced` lists it: with whether it rides the
-    comm stream under two-batch overlap, an MoE exchange of activations."""
+    comm stream under two-batch overlap, an MoE exchange of activations or
+    `TBO_REDUCE`."""
     comm = leaf["op"].startswith(MOE_EXCHANGES) and any(
         isinstance(a, dict) and a.get("role") == "activation"
         for a in leaf["args"].values()
     )
-    return (*got[:4], comm, *got[4:])
+    return (*got[:4], comm or leaf["op"] == TBO_REDUCE, *got[4:])
+
+
+def _handed_off(region: dict) -> dict:
+    """`region` as a micro-batch runs it: an all-reduce fused with a norm
+    (`TBO_NORMS`) is two launches, the all-reduce, then the norm over its output."""
+    for join in region.keys() & {"seq", "par"}:
+        return region | {join: [_handed_off(item) for item in region[join]]}
+    if "repeat" in region:
+        return region | {"repeat": _handed_off(region["repeat"])}
+    if region["op"] not in TBO_NORMS:
+        return region
+    x = region["args"]["x"]
+    reduce = region | {"op": TBO_REDUCE, "args": {"x": x}, "out": [x["shape"]]}
+    norm = "atom.model_ops.layernorm:" + TBO_NORMS[region["op"]]
+    return {"seq": [reduce, region | {"op": norm}]}
 
 
 def _run(region: dict):
@@ -603,6 +627,8 @@ class OpGraphBackend(CostBackend):
         self._step: dict[tuple, tuple] = {}
         self._reads: dict[str, set] = {}
         self._plans: dict[tuple, _Plan | tuple] = {}
+        # By graph object: a micro-batch's graph and it as `_handed_off`.
+        self._halves: dict[int, tuple] = {}
         # By view and graphs: a step's price, while `_plans` holds the graphs.
         self._viewed: dict[tuple, StepCost] = {}
         # What the unit being priced has read of its step (`_Plan`), and each
@@ -1009,6 +1035,11 @@ class OpGraphBackend(CostBackend):
             )
             shape, region = self._region(half, micro_batch=True)
             at.append(shape)
+            if id(region) not in self._halves:
+                if len(self._halves) >= VIEWED:
+                    self._halves.clear()
+                self._halves[id(region)] = region, _handed_off(region)
+            region = self._halves[id(region)][1]
             bound = self.resolver and self._bound(half)
             run = [0.0]
             for name, seconds, stated, _, comm, how, *_ in self._priced(
