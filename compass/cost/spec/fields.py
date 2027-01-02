@@ -25,8 +25,9 @@ floors, the pipeline send terms, a link's `link_setup_s` (zero when absent) and
 fields a capture without a driver answers for the card, the
 `inter_node` link, which only a run across nodes reads, the
 `host_link` pair, `device.ptl`, the cards' PTL state (`disabled` when
-absent), and `interconnect.network_card` (RCCL finds no AINIC when absent). An engine start's memory readings are no field here: `compass measure
-memory` publishes them per configuration, as a `memory_readings` entry.
+absent), and `interconnect.network_card` (RCCL finds no AINIC when absent). An
+engine start's memory readings are no field here: `compass measure memory`
+publishes them per configuration, as a `memory_readings` entry.
 
 **Every field says where it came from.** `provenance.origin` is one of
 `ORIGINS`. A document of several origins says `mixed` and states

@@ -147,7 +147,9 @@ def ainic(home: str | None) -> bool:
     # At 0 an AINIC counts as no known kind, at 1 each other card. RCCL reads the
     # number in C, where `yes` is 0 and `0x1` is 1.
     switch = os.fsencode(env.get("RCCL_AINIC_ROCE") or "-1")
-    switch = ctypes.CDLL(None).strtoll(switch, None, 0)
+    strtoll = ctypes.CDLL(None).strtoll
+    strtoll.restype = ctypes.c_longlong
+    switch = strtoll(switch, None, 0)
     listed = env.get("NCCL_IB_HCA", "")
     names = listed.removeprefix("^").removeprefix("=").split(",")
     names = tuple(filter(None, (name.split(":")[0] for name in names)))
