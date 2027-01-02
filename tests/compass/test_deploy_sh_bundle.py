@@ -14,11 +14,13 @@ which export carries. The authority, the instances and the router are
 a process of its own.
 """
 
+import hashlib
 import json
 import os
 import shutil
 import signal
 import subprocess
+from pathlib import Path
 from unittest import mock
 
 import platforms
@@ -36,6 +38,7 @@ from test_run_check_side import MACHINE, PAIR, SHARED_ENV, SIDES
 from tokenizers import Tokenizer, models
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
+from compass.cost.json_file import read_json, write_json
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle
 from compass.engines.atom.drive import run as drive_run
@@ -83,6 +86,19 @@ def deployment(tmp_path, planted, prefills):  # noqa: F811
     return run + ["--router", "--", *ROUTER_LP_ARGS, "--model-path", str(model)], env
 
 
+def keyed(tmp_path, side, env) -> None:
+    """The `side`'s law file under `tmp_path` keyed on `env` too, as one fitted
+    under those variables is."""
+    path = tmp_path / "laws" / PAIR[side].name
+    law = read_json(path)
+    readings = law["memory_readings"]["key"]
+    engine = json.loads(readings["engine_config"])
+    for key in (law["host"]["key"]["engine"], law["engine_config"], engine):
+        key["env"] |= env
+    readings["engine_config"] = json.dumps(engine, sort_keys=True)
+    write_json(law, path)
+
+
 def deploy(tmp_path, *words, env) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", str(SCRIPT), *map(str, words)],
@@ -122,9 +138,31 @@ def served(out, words, env) -> tuple[dict, dict, dict]:
 def test_a_copied_bundle_replays_its_deployment_s_configuration_and_variables(
     tmp_path, planted, monkeypatch, capsys  # noqa: F811
 ):
+    """Each side names a table of one file name, the prefill's variables a
+    topology file by a relative path too and its instances' ``--env`` a third
+    table, which wins over the side's; the replay, its bundle at a path with a
+    space, finds each instance's once all of them are gone, the decode's one a
+    link to a name with a space. A word naming no file is carried as it is."""
     monkeypatch.setattr(test_deploy_sh, "UNTIL_S", WAIT_S)
-    nics = [["--env", f"NCCL_IB_HCA=rdma{k}"] for k in (0, 1)]
+    bf16, fp8 = "AITER_CONFIG_GEMM_BF16", "AITER_CONFIG_GEMM_FP8"
+    topo = "NCCL_TOPO_FILE"
+    named = tmp_path / "named"
+    for side in ("prefill", "decode", "own"):
+        (named / side).mkdir(parents=True)
+        (named / side / "table.csv").write_text(side)
+    (linked := named / "decode" / "table.csv").rename(named / "decode" / "t u.csv")
+    linked.symlink_to("t u.csv")
+    (named / "topo.xml").write_text("topo")
+    table = {d.name: f"{d}/table.csv" for d in named.iterdir() if d.is_dir()}
+    own = ["--env", f"{bf16}={table['own']}"]
+    nics = [["--env", f"NCCL_IB_HCA=rdma{k}", *own] for k in (0, 1)]
     words, env = deployment(tmp_path, planted, nics)
+    env["PREFILL_ENV"] += f" {bf16}={table['prefill']} {topo}=named/topo.xml"
+    env["DECODE_ENV"] += f" {bf16}={table['decode']} {fp8}=/gone"
+    sha = {k: hashlib.sha256(k.encode()).hexdigest() for k in (*table, "topo")}
+    tables = {k: f"sha256:{digest[:16]}" for k, digest in sha.items()}
+    keyed(tmp_path, "prefill", {bf16: tables["own"], topo: sha["topo"]})
+    keyed(tmp_path, "decode", {bf16: tables["decode"], fp8: "/gone"})
     source, ran, routed = served(tmp_path / "source", words, env)
     b = tmp_path / "b"
 
@@ -133,16 +171,20 @@ def test_a_copied_bundle_replays_its_deployment_s_configuration_and_variables(
     assert exported.returncode == 0, exported.stderr
     manifest = json.loads((b / bundle.MANIFEST).read_text())
     assert manifest["command"] == "deploy.sh" and "--kv-over-network" in manifest["run"]
-    assert manifest["sides"]["prefill"]["instances"] == nics
-    assert manifest["sides"]["decode"]["instances"] == [[]]
+    assert [own[4:6] for own in manifest["sides"]["prefill"]["instances"]] == [
+        own[:2] for own in nics
+    ]
+    decode = ["--env", f"{bf16}=inputs/t u.csv", "--env", f"{fp8}=/gone"]
+    assert manifest["sides"]["decode"]["instances"] == [decode]
     assert {k: manifest["env"][k] for k in ("PREFILL_ENV", "DECODE_ENV", "SEED")} == {
         k: env[k] for k in ("PREFILL_ENV", "DECODE_ENV", "SEED")
     }
+    assert str(named) not in json.dumps(manifest["sides"])
     assert manifest["env"]["COMPASS_SIM_ROUTER_LOG"] == "inputs/router.log"
     assert manifest["router"][-2:] == ["--model-path", bundle.MODEL]
-    copy = tmp_path / "elsewhere" / "b"
+    copy = tmp_path / "else where" / "b"
     shutil.copytree(b, copy)
-    for gone in (b, tmp_path / "laws", tmp_path / "store"):
+    for gone in (b, tmp_path / "laws", tmp_path / "store", named):
         shutil.rmtree(gone)
     for gone in tmp_path.glob("*.json"):
         gone.unlink()
@@ -177,6 +219,10 @@ def test_a_copied_bundle_replays_its_deployment_s_configuration_and_variables(
         assert {k: seen[name].get(k) for k in keys} == {
             k: variables.get(k) for k in keys
         }, name
+        files = {k: Path(seen[name][k]) for k in (bf16, topo) if k in variables}
+        assert {k: path.read_text() for k, path in files.items()} == (
+            {bf16: "decode"} if name == "decode" else {bf16: "own", topo: "topo"}
+        ), name
     for start in (routed, router):
         argv = start["argv"]
         assert argv[argv.index("--prepare-workers") + 1] == "64"
@@ -202,7 +248,8 @@ def test_a_replay_takes_each_what_if_flag_and_a_side_s_and_the_router_s_change(
 ):
     monkeypatch.setattr(test_deploy_sh, "UNTIL_S", WAIT_S)
     words, env = deployment(tmp_path, planted, [[]])
-    b, d = tmp_path / "b", tmp_path / "d"
+    # A space in its path, which a bundle whose sides name no file never splits on.
+    b, d = tmp_path / "a b", tmp_path / "d"
     exported = deploy(tmp_path, b, "export", *words, env=env)
     assert exported.returncode == 0, exported.stderr
     model = ["--model", str(tmp_path / "DeepSeek-V4-Pro")]
@@ -257,6 +304,15 @@ REFUSED = {
         ["refuses the run switch COMPASS_HOST_QUEUE"],
     ),
     "bundle": ([], ["--bundle", "x"], {}, ["export refuses --bundle: its replay"]),
+    "an RCCL file of a side's or an instance's": (
+        ["--env", "NCCL_CONF_FILE=rccl.conf"],
+        [],
+        {"PREFILL_ENV": "NCCL_CONF_FILE=/", "DECODE_ENV": "A=1 NCCL_CONF_FILE=/r.conf"},
+        [
+            "refuses NCCL_CONF_FILE=/ NCCL_CONF_FILE=/r.conf NCCL_CONF_FILE=rccl.conf:",
+            "drop the word where it names no file",
+        ],
+    ),
 }
 
 

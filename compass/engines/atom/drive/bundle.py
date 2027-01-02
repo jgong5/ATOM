@@ -76,10 +76,13 @@ beside ``--bundle`` refuses.
 A deployment's bundle (`deploy`) holds ``sides`` in place of ``args``, each
 side's ``args`` and its ``instances``' own words; in ``env``, beside
 ``process``, each of `DEPLOYED` as set, the router log copied into
-``inputs/``; and ``router``, ``{model}`` for ``--model-path``'s value. Its
-export and check resolve each instance as ``--check prefill|decode`` resolves
-its side, under its own ``--env`` too (`_deployed`), into
-`runfile.deployment`'s run file; its replay refuses ``--prefill``,
+``inputs/``; and ``router``, ``{model}`` for ``--model-path``'s value. Each
+`FILED` word of a side's variables goes first among each of its instances' own
+too, as ``--env``; the file an instance's word names goes into ``inputs/``, the
+word naming the copy. A side's ``NCCL_CONF_FILE`` refuses, since the replay sets
+this variable itself. Its export and check resolve each instance as ``--check
+prefill|decode`` resolves its side, under its own ``--env`` too (`_deployed`),
+into `runfile.deployment`'s run file; its replay refuses ``--prefill``,
 ``--decode`` and ``--router`` beside ``--bundle``, and takes each after the
 model, its ``--`` and the arguments it changes of that side's or the router's
 (`_changes`).
@@ -208,10 +211,22 @@ def export_deployment(b: Path, flags, sides: dict, router) -> None:
     flags `flags`, ``--kv-over-network`` among them when given; its `sides`,
     ``prefill`` and ``decode``, each its ATOM arguments and its instances' own
     words; and its router's arguments `router`."""
+    from compass.engines.atom.drive import run as drive_run
+
     refuser = f"deploy.sh {b} export"
     parser = _deploy_parser()
     args = parser.parse_args(flags)
     _refuse(args, b, refuser)
+    words = {s: os.environ.get(n, "").split() for s, n in drive_run.SIDE_WORDS.items()}
+    owned = (own for _, owns in sides.values() for own in owns)
+    given = itertools.chain(*words.values(), *owned)
+    if named := [w for w in given if w.startswith("NCCL_CONF_FILE=")]:
+        raise ValueError(
+            f"{refuser} refuses {' '.join(named)}: a bundle carries the settings of "
+            "the deployment's own RCCL file, not of a side's; give each one the "
+            "file sets in PREFILL_ENV, DECODE_ENV or an instance's --env, and drop "
+            "the word where it names no file"
+        )
     with recording() as read:
         run = _deployed(args, sides, router, refuser)
     ranks = run[compass_run.DP_WIDTHS["D"]]
@@ -220,11 +235,22 @@ def export_deployment(b: Path, flags, sides: dict, router) -> None:
         env = {k: os.environ[k] for k in DEPLOYED if os.environ.get(k)}
         if log := env.get(DEPLOYED[-1]):
             env[DEPLOYED[-1]] = inputs.place(log)
+        # To go before each instance's own words, which win: a side's variables are
+        # split on whitespace, which the path of a copy may hold.
+        filed = {
+            side: [w for word in of if word.startswith(FILED) for w in ("--env", word)]
+            for side, of in words.items()
+        }
         return {
             "command": DEPLOY,
             "run": _run_flags(parser, args, lambda d, v: _placed(d, v, inputs, ranks)),
             "sides": {
-                side: {"args": _model_free(atom_args), "instances": owns}
+                side: {
+                    "args": _model_free(atom_args),
+                    "instances": [
+                        _filed([*filed[side], *own], inputs.place_value) for own in owns
+                    ],
+                }
                 for side, (atom_args, owns) in sides.items()
             },
             "env": {"process": _process_env(inputs), **env},
@@ -393,7 +419,7 @@ def _deployment(b: Path, manifest: dict, words, atom_args) -> list[str]:
     sides = {
         side: (
             _changed(_modelled(held["args"], model), [*both, *changes.get(side, [])]),
-            held["instances"],
+            [_filed(own, lambda v: _at(v, b)) for own in held["instances"]],
         )
         for side, held in manifest["sides"].items()
     }
@@ -578,6 +604,16 @@ def _at(word: str, b: Path) -> str:
     if word.startswith(IN_TREE):
         return str(TREE / word.removeprefix(IN_TREE))
     return str(b / word) if word.startswith(f"{INPUTS}/") else word
+
+
+def _filed(words, place) -> list[str]:
+    """`words`, each NAME=VALUE among them whose NAME is of `FILED` with
+    `place(VALUE)` for its VALUE."""
+    return [
+        f"{name}={place(value)}" if name.startswith(FILED) else word
+        for word in words
+        for name, _, value in [word.partition("=")]
+    ]
 
 
 def _model(b: Path, atom_args) -> tuple[str, list[str]]:
@@ -781,6 +817,11 @@ class _Inputs:
                 self.digests[str(kept)] = _sha256(body)
         return f"{INPUTS}/{self.names[source]}"
 
+    def place_value(self, value: str) -> str:
+        """A `FILED` variable's `value` as the manifest writes it: a file it names
+        as `place` does, any other as it is."""
+        return self.place(value) if Path(value).is_file() else value
+
 
 def _sha256(body: bytes) -> str:
     return "sha256:" + hashlib.sha256(body).hexdigest()
@@ -806,7 +847,7 @@ def _process_env(inputs: _Inputs) -> dict:
     """The variables export records (`_recorded`), a `FILED` variable naming a
     file as `inputs` places its copy."""
     return {
-        k: inputs.place(v) if k.startswith(FILED) and Path(v).is_file() else v
+        k: inputs.place_value(v) if k.startswith(FILED) else v
         for k, v in _recorded().items()
     }
 
