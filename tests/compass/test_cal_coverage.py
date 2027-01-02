@@ -116,10 +116,10 @@ def test_a_population_s_hull_replaces_the_law_s(tmp_path):
 def test_a_step_is_counted_under_the_engine_vector_that_prices_it(tmp_path):
     file = _law(tmp_path / "law.json")
     params = json.loads(file.read_text())["params"]
-    tokens = {"equal": {}, "facets": [[1, 0, 0, 0, 0, 0, -1000]]}
+    tokens = {"equal": {}, "facets": [[1, 0, 0, 0, 0, 0, 0, -1000]]}
     ones = {
         "equal": {},
-        "facets": [[0, 0, 0, 0, 0, 0, 1, -5000]],
+        "facets": [[0, 0, 0, 0, 0, 0, 0, 1, -5000]],
     }  # to 5000 `ones_context`
     slot = {"equal": {}, "facets": [[0, 0, 0, 1, -8000]]}
     vectors = {
@@ -127,7 +127,7 @@ def test_a_step_is_counted_under_the_engine_vector_that_prices_it(tmp_path):
         for key, hull in (("prefill", tokens), ("prefill_ones", ones), ("eager", slot))
     }
     for key in "prefill", "prefill_ones":
-        vectors[key]["order"] = "query_tokens"
+        vectors[key] |= {"order": "query_tokens", "at_once": 1}
     params |= {"operators": OPERATORS, "decode": {"eager": vectors.pop("eager")}}
     file.write_text(json.dumps({"params": params | vectors}))
 

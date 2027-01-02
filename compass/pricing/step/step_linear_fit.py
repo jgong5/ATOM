@@ -407,7 +407,6 @@ from compass.pricing.step.step_linear import (
     PROPOSE,
     PROPOSE_EXTRA,
     ROUTING,
-    SCHEDULED,
     SPREAD_COLUMNS,
     Operators,
     cached_seqs,
@@ -4088,12 +4087,12 @@ def pick_slots(samples, options) -> dict:
     of two up to the most rows a step has, the smallest no larger one beats (`_beaten`)
     on each load priced by the vectors solved on the others; 1, and why, where no two
     loads of `SLOT_CELL_STEPS` steps price each other. A kind's entry in the `slots`
-    option is kept as given. Prompts in the order `SCHEDULED` then take the `at_once` of
-    the least such p90, 0 where no two loads price each other."""
+    option is kept as given. Prompts then take the `at_once` of the least such p90,
+    0 where no two loads price each other."""
     picked = dict(options.get("slots") or {})
     for kind, field in ("decode", "k"), ("prefill", "k"), ("prefill", "at_once"):
         told = picked.get(kind, {})
-        if field in told or (field == "at_once" and options.get("order") != SCHEDULED):
+        if field in told:
             continue
         loads: dict[str, list] = {}
         for s in samples:
@@ -4114,7 +4113,7 @@ def pick_slots(samples, options) -> dict:
             ]
             errors[k], counts = [], []
             for load, key in dict.fromkeys((load, r[0]) for load, r in rows):
-                names = engine_columns(key, cols["order"])
+                names = engine_columns(key)
                 on = [[(0, *r)] for o, r in rows if o != load and r[0] == key]
                 if len(on) <= len(names):
                     continue  # as `fit` has it, no vector: nothing prices these
@@ -4345,7 +4344,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         solves += [(k, base) for k in rungs]
     if mixed:
         solves = [
-            (k, list(engine_columns(k, cols["order"])))
+            (k, list(engine_columns(k)))
             for k in ENGINE_COLUMNS
             if (k != PREFILL_ONES or cols["order"] == BY_TOKENS)
             and (k != GRAPH or k in keys)

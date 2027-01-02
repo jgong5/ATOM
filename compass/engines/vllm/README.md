@@ -258,7 +258,8 @@ count; `eager` prices the other counts. The law adds the products to that vector
 | `slot` | A decode step's contexts, by `slot(k)` |
 | `query_square`, `query_cached`, `history` | A prompt step's query tokens squared, those times the cached ones, and the cached ones, each by `slot(k)`, with the requests in order of query tokens, as vLLM runs them |
 | `longest_cached` | The most cached tokens of one of a prompt step's requests |
-| `ones_context` | The cached tokens of the requests of one token beside a prompt, which weigh 0 in the four above |
+| `longest_excess` | What that exceeds the sum of query times cached tokens over `at_once` by, at least 0 |
+| `ones_context` | The cached tokens of the requests of one token beside a prompt, which weigh 0 in the five above |
 
 `slot(k)` says how unevenly the weights fall on every k-th request: with g the greatest
 common divisor of the requests and k, it is g times the largest sum over requests g apart.
@@ -267,7 +268,8 @@ decodes and once for both prompt vectors: it prices each recording by the others
 the smallest `k` whose error at p90 no larger one lowers by over a point, over all steps or
 over the 100 or more that the two count apart. `slots` in the law states each candidate's
 error. One recording alone, or two of under 100 such steps, gives `k` = 1, and `slots` says
-why. A `k` holds for the card and model it was recorded on.
+why. A `k` holds for the card and model it was recorded on. `at_once`, the query tokens that fill the card,
+is picked after it and holds likewise: the least error at p90, and 0 with one recording, as the column then is.
 
 A law fitted before these columns is refused, as is one that states no `operators`, and a
 step of more rows than they were timed at.

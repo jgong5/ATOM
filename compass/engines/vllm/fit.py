@@ -36,9 +36,9 @@ and each fitted vector's step furthest from the law, where a bad reading shows. 
 step that met a burst of the host's CPUs is in no host law, by the CPUs' readings, and is
 only counted.
 
-`slots` in the step law states how uneven a batch's rows are read, `slot`'s `k`, and
-the error held out at each candidate: a RECORD is priced by the steps of the others,
-so one alone gives `k` = 1.
+`slots` in the step law states how uneven a batch's rows are read, `slot`'s `k`, the
+query tokens that fill the card, `at_once`, and the error held out at each candidate: a
+RECORD is priced by the steps of the others, so one alone gives `k` = 1 and `at_once` = 0.
 
 It prints both laws, their errors held out by span and the free steps' elapsed time less
 what the recurrence of `laws.launch` and `laws.charge` gives for them. That check

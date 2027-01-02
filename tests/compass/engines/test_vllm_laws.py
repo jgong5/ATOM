@@ -48,6 +48,7 @@ def _vector(key, order=(), **coefficients):
     return given | dict(order)
 
 
+PROMPT = {"order": BY_TOKENS, "at_once": 0}
 #: A step of prompts takes 1 s, 10 ms a token, 5 ms of them the products', one with
 #: decode rows also 100 ms and 1 ms on each cached token of those; a decode step 0.5 s
 #: and 100 ms a row.
@@ -58,9 +59,9 @@ DEVICE = {
         "products_s": [0.005 * rows for rows in range(1, 101)],
         "step_products_s": [0.1, 0.1],
     },
-    "prefill": _vector("prefill", {"order": BY_TOKENS}, step=1.0, tokens=0.005),
+    "prefill": _vector("prefill", PROMPT, step=1.0, tokens=0.005),
     "prefill_ones": _vector(
-        "prefill_ones", {"order": BY_TOKENS}, step=1.0, tokens=0.005, ones_context=1e-3
+        "prefill_ones", PROMPT, step=1.0, tokens=0.005, ones_context=1e-3
     ),
     "decode": {"eager": _vector("eager", step=0.4, rows=0.1)},
 }
@@ -729,22 +730,29 @@ def test_a_recordings_long_prompts_have_cached_text_before_the_longest_alone(
         monkeypatch.setattr(module, name, ())
     module.drive("http://server", "model", seed, str(tmp_path / "log"), "tp1")
 
+    def split(prompt):
+        """Its new and its cached tokens."""
+        stream = streams.get(tuple(prompt[:9]), [])
+        cached = next(
+            (i for i, (a, b) in enumerate(zip(prompt, stream)) if a != b),
+            min(len(prompt), len(stream)),
+        )
+        return len(prompt) - cached, cached
+
     streams = {tuple(s[:9]): s for _, [s] in calls[: len(module.STREAMS)]}
     calls = calls[len(module.STREAMS) :]
-    assert len(calls) == 2 * module.LONG
+    [_, [longest]], *last = calls[2 * module.LONG :]
+    assert longest in streams.values() and len(last) == module.LAST
+    calls = calls[: 2 * module.LONG]
     assert {len(rows) for _, rows in calls[::2]} == set(range(1, 13))
     behind = 0
     for tokens, prompts in calls[1::2]:
-        new = []
-        for prompt in prompts:
-            stream = streams.get(tuple(prompt[:9]), [])
-            cached = next(
-                (i for i, (a, b) in enumerate(zip(prompt, stream)) if a != b),
-                min(len(prompt), len(stream)),
-            )
-            new.append((len(prompt) - cached, cached))
+        new = [split(prompt) for prompt in prompts]
         assert tokens == 1 and 2 <= len(new) <= 6
         assert min(new)[0] >= 598 and sum(n for n, _ in new) <= 16000
         assert not any(cached for _, cached in sorted(new)[:-1])
         behind += max(new)[1] > 0
     assert module.LONG / 3 < behind < module.LONG * 2 / 3
+    for tokens, [prompt] in last:
+        new, cached = split(prompt)
+        assert tokens == 1 and 256 <= new <= 3072 and cached >= 25000

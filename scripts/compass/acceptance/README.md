@@ -336,8 +336,9 @@ named alone reads the earlier ones' there:
   (`compass/engines/vllm/README.md`), warms it as `mvp_compare.sh` does, and sends the load
   at the head of `vllm_laws.py`: sessions of two turns at each concurrency, single
   completions, batches of long and short contexts, prompts under 512 tokens beside 8 to 15
-  requests that decode, and 120 calls of 2 to 6 longer prompts at once beside 1 to 12. `pd` gets
-  neither of the last two, each `dp2` rank all. It does so once for each seed of `SEEDS` (`6588 7588`), and with
+  requests that decode, 120 calls of 2 to 6 longer prompts at once beside 1 to 12, and 80
+  prompts of 256 to 3,072 new tokens, each alone behind 25,000 or more cached (#7124). `pd` gets
+  none of the last three, each `dp2` rank all. It does so once for each seed of `SEEDS` (`6588 7588`), and with
   `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=3600`: two long steps in a row can pass a real serve's 300 s;
 - `operators` times a layer's matrix products at each row count, and a decode step's, alone
   on the card, in 65 minutes;
