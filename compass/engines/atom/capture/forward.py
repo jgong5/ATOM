@@ -159,11 +159,16 @@ V41_OPENED = (
 )
 #: DeepSeek-V4.1's sparse attention, which is also DeepSeek-V4's prefill one over
 #: the bf16 KV cache; over its FP8 pool the second, gfx950's fused with its
-#: query's RoPE and quant and its output's cast the third, and its indexer's
+#: query's RoPE and quant and its output's cast the third, ATOM's own from a
+#: bf16 query where aiter has none (gfx942) the fourth, and its indexer's
 #: scorers, gfx1250's and gfx950's.
 V41_ATTENTION = "aiter.pa_sparse_prefill_opus.default"
 V41_FP8_ATTENTION = "aiter.mla_sparse_prefill_v41.default"
 V41_FUSED_ATTENTION = "aiter._fused_norm_rope_attn_rope_cast_fwd.default"
+V41_TRITON_ATTENTION = (
+    "atom.model_ops.attentions.deepseek_v41.fp8_sparse_attention:"
+    "sparse_attn_v41_paged_2src_fp8kv"
+)
 V41_SCORERS = (
     (
         "aiter.ops.flydsl.kernels.mqa_logits.fp8_paged_mqa_logits_gfx1250:"
@@ -1702,8 +1707,8 @@ def _v41(recorder, hf):
     judge.
 
     Its sparse attention (`V41_ATTENTION`, `V41_FP8_ATTENTION`,
-    `V41_FUSED_ATTENTION`, or one of `V4_ATTENTIONS` ATOM runs in their
-    place) states the layer's `window_size`,
+    `V41_FUSED_ATTENTION`, `V41_TRITON_ATTENTION`, or one of `V4_ATTENTIONS`
+    ATOM runs in their place) states the layer's `window_size`,
     `compress_ratio` and `index_topk` (None where it compresses nothing), and
     its indexer's scorers (`V41_SCORERS`) the `compress_ratio` and
     `index_candidates`, the most entries it scores where an earlier layer
@@ -1713,8 +1718,11 @@ def _v41(recorder, hf):
     at every ratio, states none. Its top-k (`V41_TOPKS`) states the scorers'
     `compress_ratio`. A DSpark draft's attention, the same kernels over each
     row's window and its block (`draft_attention`, two sources since upstream
-    b7b5ec3f2), states the `window_size` and no compression.
+    b7b5ec3f2), states the `window_size` and no compression. A step whose
+    attention unpacks an FP8 pool's rows first is refused: how many is the
+    selection's, which a trace has no values for.
     """
+    from atom.model_ops.attentions.deepseek_v41 import fp8_attention
     from atom.model_ops.attentions.deepseek_v41.cache import PagedAttentionCache
     from atom.models.deepseek_v41.attention import Indexer
 
@@ -1731,7 +1739,8 @@ def _v41(recorder, hf):
         scored = ("compress_ratio", ratio), ("index_candidates", candidates)
         stated = {
             **dict.fromkeys(
-                (V41_ATTENTION, V41_FP8_ATTENTION, V41_FUSED_ATTENTION) + V4_ATTENTIONS,
+                (V41_ATTENTION, V41_FP8_ATTENTION, V41_FUSED_ATTENTION)
+                + (V41_TRITON_ATTENTION, *V4_ATTENTIONS),
                 (*geometry, ("index_topk", top)),
             ),
             **dict.fromkeys(V41_SCORERS, scored),
@@ -1758,6 +1767,14 @@ def _v41(recorder, hf):
 
         return call
 
+    def unpacked(*args):
+        raise ValueError(
+            f"{recorder.shape}: ATOM's attention over the fp8 KV cache first "
+            "unpacks each pool row the index top-k selected, and how many they are "
+            "only a run's values tell; trace it with --kv_cache_dtype bf16, or a "
+            "decode of fewer rows than the cache's sequence slots"
+        )
+
     bodies["v41_attention"] = attention
     recorder.lands = True
     stack = contextlib.ExitStack()
@@ -1767,6 +1784,7 @@ def _v41(recorder, hf):
         patch.object(PagedAttentionCache, "_report_stale_state", lambda *a: None)
     )
     stack.enter_context(patch.object(Indexer, "project_keys", keys))
+    stack.enter_context(patch.object(fp8_attention, "_unique_rows", unpacked))
     # Loaded where the runner built a DSpark drafter.
     if (dspark := sys.modules.get("atom.models.deepseek_v41.dspark")) is not None:
         for name in ("draft_attention", "draft_attention_fp8"):

@@ -273,6 +273,33 @@ def test_a_bf16_cache_s_decode_reads_the_same_entries_at_its_width(kind, cache):
     )
 
 
+@pytest.mark.parametrize(
+    "ratio, top, keys", [(0, None, 128), (1, 512, 640), (2, 512, 640)]
+)
+def test_v41_s_triton_decode_reads_its_fp8_planes_at_a_byte_a_value(ratio, top, keys):
+    planes = [t([POOL, 512], U8, role="kv"), t([POOL, 16], U8, role="kv")]
+    op = leaf(
+        "atom.model_ops.attentions.deepseek_v41.fp8_sparse_attention:"
+        "sparse_attn_v41_paged_2src_fp8kv",
+        [],
+        query=t([16, 16, 512]),
+        pool=planes,
+        kv=planes,
+        attn_sink=t([16], F32, role="weight"),
+        out=t([16, 16, 512]),
+    ) | {"stated": {"window_size": 128, "compress_ratio": ratio, "index_topk": top}}
+
+    # Each of 16 rows at 5,000 attends its window of 128 and at most 512
+    # compressed entries: 512 fp8 values and a 4-byte index each, their 16
+    # block scales left out; bf16 Q and output, and the sink. Two products of
+    # width 512 per head and entry, in Q's bf16.
+    entries = 16 * keys
+    moved = 2 * 16 * 16 * 512 * 2 + 16 * 4 + entries * (512 + 4)
+    assert work(op, rows(*[(1, 5000)] * 16), 4, "fp8") == Work(
+        {"bf16": 4 * 16 * 512 * entries}, moved
+    )
+
+
 @pytest.mark.parametrize("cache", ["bf16", "fp4"])
 @pytest.mark.parametrize(
     "kind",
