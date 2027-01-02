@@ -5,7 +5,8 @@ law or memory reading taken under them is keyed apart: each switch by its value
 where ATOM reads it off its default, each table by its file's content. A server
 that sets none, or sets a switch at its default, keys as before. Torch's
 allocator variables are keyed too, and on more than one rank RCCL's settings
-(`CHOOSING`, `SIZING`) and aiter's of its collectives (`COLLECTIVES`).
+(`CHOOSING`, `SIZING`) and aiter's of its collectives (`COLLECTIVES`). HIP's and
+HSA's are keyed as the other engines' are (`environment`), but to what ATOM sets.
 
 No device: `keyed_env` reads only this process's environment and RCCL's files.
 """
@@ -30,6 +31,7 @@ from compass.cost import measure
 from compass.cost.artifacts import ArtifactRefusal
 from compass.cost.measure import CHOOSING, SIZING
 from compass.cost.spec import MachineSpec
+from compass.engines import environment
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle, lacking
 from compass.engines.atom.run import memory, prewarm
@@ -93,19 +95,32 @@ NOT_KEYED = {
     "ATOM_M3_SOMETHING_ELSE": "1",
 }
 REUSE = "AITER_REUSE_IDENTICAL_COMM_GROUPS"
+#: torch's own variables of a collective, with the second names of some.
+TORCH = (
+    "NCCL_USE_TENSOR_REGISTER_ALLOCATOR_HOOK",
+    "TORCH_NCCL_NAN_CHECK",
+    "TORCH_NCCL_HIGH_PRIORITY",
+    "TORCH_NCCL_BLOCKING_WAIT",
+    "NCCL_BLOCKING_WAIT",
+    "TORCH_NCCL_ENABLE_TIMING",
+    "NCCL_ENABLE_TIMING",
+    "TORCH_NCCL_DESYNC_DEBUG",
+    "NCCL_DESYNC_DEBUG",
+    "TORCH_DISTRIBUTED_DEBUG",
+)
 BF16 = "AITER_CONFIG_GEMM_BF16"
 MX8 = "AITER_CONFIG_GEMM_A8W8_BLOCKSCALE_MXSCALE_BPRESHUFFLE"
 
 
 @pytest.fixture(autouse=True)
 def clean(monkeypatch, tmp_path):
-    """No performance variable, switch, table or RCCL setting of the test's own process."""
+    """No variable a key states from the test's own process."""
     for name in (*PERFORMANCE_KEYS, *READ_OFF_DEFAULT, *KERNEL_SWITCHES, *NOT_KEYED):
         monkeypatch.delenv(name, raising=False)
     for name in list(os.environ):
         if name.startswith((TABLES, *COLLECTIVES)):
             monkeypatch.delenv(name)
-    for name in (*CHOOSING, *SIZING, "NCCL_CONF_FILE", REUSE):
+    for name in (*CHOOSING, *SIZING, "NCCL_CONF_FILE", REUSE, *environment({})):
         monkeypatch.delenv(name, raising=False)
     # RCCL takes the user's file from the account's home, and not from HOME.
     account = SimpleNamespace(pw_dir=str(tmp_path))
@@ -174,6 +189,14 @@ def test_a_switch_at_its_default_keys_as_unset(monkeypatch, name):
         ("ATOM_P1_K2_SCORER", "rot2_wr2_h1024", True),
         ("PYTORCH_NO_CUDA_MEMORY_CACHING", "0", False),
         ("PYTORCH_NO_CUDA_MEMORY_CACHING", "1", True),
+        ("HIP_LAUNCH_BLOCKING", "1", True),
+        ("GPU_PINNED_MIN_XFER_SIZE", "1", True),
+        ("GPU_PINNED_MIN_XFER_SIZE", "4194304", False),  # as ATOM starts a worker
+        ("HSA_USERPTR_FOR_PAGED_MEM", "1", True),
+        ("HSA_USERPTR_FOR_PAGED_MEM", "0", False),  # as ATOM starts a worker
+        ("AMD_LOG_LEVEL", "4", False),
+        ("GPU_DEVICE_ORDINAL", "1", False),
+        ("HIP_PATH", "/opt/rocm", False),
     ],
 )
 def test_a_switch_is_keyed_where_its_parser_reads_it_off_default(
@@ -232,6 +255,19 @@ def test_above_one_rank_alone_a_collectives_settings_are_keyed(monkeypatch, widt
     assert keyed_env({width: 2}) == off | torchs
 
 
+@pytest.mark.parametrize("name", ["NCCL_NET_DISABLE_INTRA", "RCCL_P2P_NET_DISABLE"])
+def test_above_one_rank_alone_traffic_over_the_network_cards_is_refused(
+    monkeypatch, name
+):
+    monkeypatch.setenv("NCCL_CROSS_NIC", "1")
+    monkeypatch.setenv(name, "1")  # its default
+    assert keyed_env({"tensor_parallel_size": 2}) == {}
+    monkeypatch.setenv(name, "0")
+    assert keyed_env() == {}
+    with pytest.raises(ValueError, match=f"^{name}: sends .* a key cannot state;"):
+        keyed_env({"tensor_parallel_size": 2})
+
+
 def test_an_account_without_a_home_has_no_file_of_rccls(monkeypatch):
     monkeypatch.setattr(pwd, "getpwuid", lambda uid: {}[uid])
 
@@ -259,7 +295,8 @@ def test_the_hosts_file_of_rccls_sets_what_the_users_does_not(monkeypatch, tmp_p
     + [
         ("RCCL_DIRECT_ALLGATHER_THRESHOLD", "-1", None, False),
         ("RCCL_DIRECT_ALLGATHER_THRESHOLD", None, "-1", True),
-    ],
+    ]
+    + [(name, *pair, False) for name in TORCH for pair in [("1", None), (None, "1")]],
 )
 def test_a_law_on_two_ranks_refuses_a_start_under_another_algorithm(
     monkeypatch, tmp_path, name, law, start, file
@@ -289,6 +326,9 @@ def test_a_law_on_two_ranks_refuses_a_start_under_another_algorithm(
     ("tp", "name", "value"),
     [
         (1, "PYTORCH_NO_CUDA_MEMORY_CACHING", "1"),
+        (1, "HIP_LAUNCH_BLOCKING", "1"),
+        (1, "AMD_SERIALIZE_KERNEL", "3"),
+        (1, "HSA_ENABLE_SDMA", "0"),
         (2, "AITER_CUSTOM_AR_MAX_SIZE", "0"),
         (2, "AITER_CUSTOM_AR_MIN_SIZE", "4096"),
         (2, "disable_custom_all_reduce", True),
@@ -300,8 +340,10 @@ def test_a_law_and_readings_refuse_a_start_apart_in_one_setting(
     env = name.isupper()
 
     def start(on):
-        if env:
-            monkeypatch.setenv(name, value if on else "")
+        if env and on:
+            monkeypatch.setenv(name, value)
+        elif env:
+            monkeypatch.delenv(name, raising=False)
         return {} if env else {name: on}
 
     r = deployment(tmp_path, tensor_parallel_size=tp, **start(taken))
@@ -413,6 +455,7 @@ def test_the_calibrate_command_sets_each_variable_as_it_is_set_here(
         ("NCCL_GRAPH_FILE={}", {}, {"NCCL_GRAPH_FILE": "inputs/a.xml"}),
         ("", {"NCCL_TOPO_FILE": "{}"}, {"NCCL_TOPO_FILE": "inputs/a.xml"}),
         ("", {REUSE: "1"}, {REUSE: "1"}),
+        ("", {"HIP_LAUNCH_BLOCKING": "1"}, {"HIP_LAUNCH_BLOCKING": "1"}),
     ],
 )
 def test_a_replay_has_the_exporters_keys_and_drops_its_own_settings(
@@ -430,12 +473,13 @@ def test_a_replay_has_the_exporters_keys_and_drops_its_own_settings(
         one_rank.setenv("NCCL_ENV_PLUGIN", "a")  # refused on two ranks alone
         process = bundle._process_env(bundle._Inputs(b / "inputs"))
     assert {
-        k: v for k, v in process.items() if k in (*SIZING, *CHOOSING, REUSE)
+        k: v for k, v in process.items() if k in (*SIZING, *CHOOSING, REUSE, *env)
     } == carried
 
     named.unlink()
     conf.write_text("NCCL_ALGO=Mine\nNCCL_PROTO=LL")
-    with mock.patch.dict(os.environ, {REUSE: "0" if REUSE in env else "1"}):
+    own = {REUSE: "0" if REUSE in env else "1", "HSA_ENABLE_SDMA": "0"}
+    with mock.patch.dict(os.environ, own):
         manifest = {"command": "compass run", "env": {"process": process}}
         bundle._environment(b, manifest)
         assert memory.key_fields(config) == exported

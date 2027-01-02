@@ -90,6 +90,12 @@ CHOOSING = tuple(
         "NCCL_GRAPH_REGISTER NCCL_P2P_READ_ENABLE NCCL_SHM_LOCALITY NCCL_RINGS_REMAP",
         "NCCL_LEGACY_CUDA_REGISTER NCCL_MULTI_SEGMENT_REGISTER NCCL_CUMEM_HOST_ENABLE",
         "NCCL_LOCAL_REGISTER TORCH_NCCL_USE_TENSOR_REGISTER_ALLOCATOR_HOOK",
+        # torch's own, some under two names: a NaN check before each collective, its
+        # stream's priority, the host's wait for it, and an event at its start.
+        "NCCL_USE_TENSOR_REGISTER_ALLOCATOR_HOOK TORCH_NCCL_NAN_CHECK",
+        "TORCH_NCCL_HIGH_PRIORITY TORCH_NCCL_BLOCKING_WAIT NCCL_BLOCKING_WAIT",
+        "TORCH_NCCL_ENABLE_TIMING NCCL_ENABLE_TIMING TORCH_NCCL_DESYNC_DEBUG",
+        "NCCL_DESYNC_DEBUG TORCH_DISTRIBUTED_DEBUG",
         # Where a kernel reads its work, what it waits for, and who reads the links.
         "NCCL_WORK_FIFO_BYTES NCCL_GDRCOPY_ENABLE NCCL_GDRCOPY_FIFO_ENABLE",
         "NCCL_GRAPH_MIXING_SUPPORT CUDA_LAUNCH_BLOCKING NCCL_PROXY_APPEND_BATCH_SIZE",
@@ -140,6 +146,12 @@ def sizing_env(
         raise ValueError(
             f"{', '.join(loaded)}: gives RCCL settings or algorithms of its own, "
             "which a key cannot state; start without it"
+        )
+    switches = "NCCL_NET_DISABLE_INTRA", "RCCL_P2P_NET_DISABLE"
+    if moved := [name for name in switches if name in stated]:
+        raise ValueError(
+            f"{', '.join(moved)}: sends a node's own traffic through its network cards, "
+            "whose settings a key cannot state; start without it"
         )
     # RCCL's graph/search.cc skips its preset graphs with one of these set, if empty.
     stated |= {n: "" for n in ("NCCL_RINGS", "RCCL_TREES") if env.get(n) == ""}
