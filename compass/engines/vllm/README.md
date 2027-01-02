@@ -17,7 +17,8 @@ Where `VLLM_PLUGINS` is set, it names `compass`, or vLLM loads neither entry.
 Every process of the run, the authority and `vllm serve`, reads:
 
 - `ATOM_COMPASS_RUN`: the run file. Its `engine` is `vllm`; its `machine` is
-  the machine spec, whose `device.vendor` is `amd`.
+  the machine spec, whose `device.vendor` is `amd`. For a machine with AMD's AINIC
+  network cards it must state `interconnect.network_card: ainic` (Step law and host law, below).
 - `ATOM_COMPASS_CLOCK_ENDPOINT`: the authority's endpoint, `tcp://host:port`.
 
 The authority starts first, over this adapter's topology:
@@ -375,7 +376,17 @@ law's key also states `--disable-log-stats`, without which each step counts its
 statistics. Both keys state each variable of `SIZING` (Memory readings, below) off its default:
 RCCL's move a TP rank's all-reduces. At a TP width over 1 they also state each variable of
 `CHOOSING` that is set, even to an empty value, and refuse `NCCL_NET_DISABLE_INTRA` or
-`RCCL_P2P_NET_DISABLE` off its default of `1`. A law an older Compass recorded may need
+`RCCL_P2P_NET_DISABLE` off its default of `1`.
+
+At 8, 16 and each further multiple of 8 TP ranks both keys also state `network_card: ainic`
+where RCCL takes the node's network cards for AMD's AINIC: RCCL 2.30 then gathers another
+way. At any other TP width the card counts for nothing. A recording reads its own node, by
+RCCL's rule. A simulated start reads only `interconnect.network_card` of the run file's
+`machine`, never the node it runs on. The run file of an AINIC machine must state `ainic`:
+left out, it means no AINIC, and the run loads a law recorded on other cards, or on none,
+without a refusal. Any other value is refused by name at those widths.
+
+A law an older Compass recorded may need
 recording again. One whose key misses a variable that was set still prices a start without
 it. One whose key states a buffer's variable at its default, such as `RCCL_CE_ALLREDUCE` at
 `0`, refuses every start.
