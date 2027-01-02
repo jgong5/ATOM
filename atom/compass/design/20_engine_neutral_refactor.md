@@ -1001,15 +1001,19 @@ the step's other work by (`longest_excess`).
 *Revised (2026-12-31, #6888):* SGLang's decodes that replay no graph have their own vector, `eager`,
 as in ATOM's law. No column is added.
 
+*Revised (2027-01-02, #7038, [Ruling](https://github.com/jgong5/ATOM/pull/7067#issuecomment-8295312152)):*
+SGLang's prompt vector holds the longest cached context itself (`longest_cached`) beside `longest_excess`.
+vLLM's keeps the one column until [#7124](https://github.com/jgong5/ATOM/issues/7124)'s recording.
+
 Each row below is one vector, for every row count, and SGLang's first for every graph size. N_Q is a row's query
 tokens, N_KV its context with them, cached is N_KV − N_Q, and n is the step's rows.
 
 | Vector | Columns | Order of the rows |
 |---|---|---|
 | SGLang, a decode that replays a graph, and one that replays none | `step`, `rows` n, `context` Σ N_KV, `graph_padding` n·max N_KV − Σ N_KV, `slot(k)` of N_KV, `products` at n rows | Scheduled, padding last |
-| SGLang, a prompt in the step | `step`, `tokens` Σ N_Q, `rows` n, Σ N_Q², Σ N_Q·cached and Σ cached (`history`), max cached − Σ N_Q·cached / `at_once`, at least 0 (`longest_excess`), `products` at Σ N_Q rows | None: a sum has no order |
+| SGLang, a prompt in the step | `step`, `tokens` Σ N_Q, `rows` n, Σ N_Q², Σ N_Q·cached and Σ cached (`history`), max cached (`longest_cached`), max cached − Σ N_Q·cached / `at_once`, at least 0 (`longest_excess`), `products` at Σ N_Q rows | None: a sum has no order |
 | vLLM, decode | As SGLang's | Scheduled |
-| vLLM, prompts only | As SGLang's with a prompt, `slot(k)` in place of its last three sums, and max cached (`longest_cached`) | By N_Q, ties as scheduled |
+| vLLM, prompts only | As SGLang's with a prompt, `slot(k)` in place of its last three sums, and no `longest_excess` | By N_Q, ties as scheduled |
 | vLLM, a prompt and a one-token row | The same, and `ones_context`, Σ cached of the one-token rows, which weigh 0 in the slots and in max cached | By N_Q, ties as scheduled |
 
 **`slot(k)`.** For n rows of weights w and g = gcd(n, k), it is g times the largest sum of w
@@ -1089,15 +1093,15 @@ and by load, on #6588's recordings:
   reads 3.2 and 1.7 points worse, and no cause is known for it. The longest cached context alone
   gains on each: 81.6% to 63.7% on #5988's, 46.7% to 35.9% on #6315's and 55.9% to 18.8% on #6092's.
 - On SGLang the column took the held-out p90 of all prompt steps from 44.9% to 15.6%, but priced
-  short prompts alone behind a long cached text worse, so it takes the next one.
+  short prompts alone behind a long cached text worse, so it takes the next one too.
 - A mixed step's hull has seven free columns, past the six an exact hull takes, so it is
   the looser one over pairs.
 
 **The longest context less the work.** *Added (2026-12-31, #6903).* Every work group of SGLang's
 attention reads one row's whole cached context for its share of the query tokens. A few query tokens
 leave the card partly idle, so the step lasts one pass over the longest context, and more pay for their
-N_Q·cached. A step costs the larger of the two. At 32,000 cached a layer takes 2.3 to 2.7 ms at
-2 to 128 new tokens; at 8,000 cached and 128 new, 0.6 ms with 1 row and 3.7 with 20. max cached alone
+N_Q·cached. A step costs the larger of the two, and a prompt past the first pass also pays for that
+context (#7038, below). At 32,000 cached a layer takes 2.3 to 2.7 ms at 2 to 128 new tokens; at 8,000 cached and 128 new, 0.6 ms with 1 row and 3.7 with 20. max cached alone
 charges both. `longest_excess` is what the pass costs beyond the work, with `at_once` for the query
 tokens that fill the card. The candidates and the rule were
 [fixed before any fit](https://github.com/jgong5/ATOM/issues/6903#issuecomment-8247405966): a form
@@ -1146,9 +1150,10 @@ token of 36 layers, behind 32,000 cached tokens, each range at its two ends:
 - *What it leaves.* No column or ratio prices it, since it is AITER's to avoid (principle 9,
   [#7090](https://github.com/jgong5/ATOM/issues/7090)). The law prices TP2's steps of this kind behind
   25,000 or more cached 31% to 38% short, by 50 to 222 ms. They are 21 of the 244 lone prompts of 256 to 3,072
-  new tokens behind such text, and take that kind's held-out p90 from 13.4% to 16.4%.
+  new tokens behind such text, and take that kind's held-out p90 from 13.4% to 16.4%. *Revised (2027-01-02, #7038):* with
+  `longest_cached` beside `longest_excess`, 29% to 36% short, by 47 to 207 ms, and from 16.0% to 20.1%.
 
-**A long prompt behind long cached text stays dear.** *Added (2026-12-31, #6888).* On #6903's two
+**A long prompt behind long cached text was dear.** *Added (2026-12-31, #6888).* On #6903's two
 recordings such a step is priced 8.4% long at the median where the prompt is alone, 17 steps of 114 s,
 and 0.6% where other rows share it, 34 steps. Alone, a prompt costs less for each N_Q·cached the
 longer it is: 9.1 ns at 641 to 767 new tokens, 7.2 at 1,024 to 2,047 and 6.2 past 3,072. The law has
@@ -1156,61 +1161,83 @@ one coefficient, 6.9 ns, since 243 of the 260 prompts alone behind such text hol
 0.7 ns between makes 9.07 of the 9.61 s too many. Fitted without those 243 it is 6.5 ns, and the 17
 read 4.8% long. Before `longest_excess` they read 2.6%: the steps of one new token a row held `step`
 and `history` at twice what they are now, and these paid part of the pass. No remedy passes the rule,
-so the law stays:
+so the law stayed, until #7038 (below):
 
 | Tried | Those 17 | All prompt steps at p90 |
 |---|---|---|
-| **As it is** | **+8.4%** | **13.1%** |
+| **As it was** | **+8.4%** | **13.1%** |
 | `at_once` at 1,024 | +4.4% | 14.5% |
 | max cached beside `longest_excess` | +1.4% | 13.6% |
 | The 17 counted 7 times, as a longer recording would | +5.5% | 13.9% |
 
-**Why it is dear, and why the law still stays.** *Added (2027-01-01, #7038).* On #6180's recordings the error
-grows with the prefix, up to 17% at TP2. `query_cached` holds the seconds: 3.81 ns at TP2, where the card's time at 16,384
-new tokens rises by 3.05 ns for each more N_Q·cached.
+**Why it was dear, and the column that ends it.** *Added (2027-01-02, #7038,
+[Ruling](https://github.com/jgong5/ATOM/pull/7067#issuecomment-8295312152)).* On #6180's recordings the error
+grew with the prefix, up to 17% at TP2. `query_cached` held the seconds: 3.81 ns at TP2, where the card's time at 16,384
+new tokens rises by 3.05 ns for each more N_Q·cached. So SGLang's prompt vector holds max cached beside
+`longest_excess`, and each layout was fitted again on its own recordings:
 
-| Lone prompts of 16,384 new tokens | TP1 | TP2 | DP2 | Pair, prefill |
+| Lone prompts of 16,384 new tokens, before → now | TP1 | TP2 | DP2 | Pair, prefill |
 |---|---|---|---|---|
-| `query_cached` in the law, ns | 6.39 | 3.81 | 6.94 | 6.18 |
+| `query_cached` in the law, ns | 6.39 → 5.93 | 3.81 → 3.02 | 6.94 → 6.14 | 6.18 → 6.06 |
 | The card's, ns | 6.11 | 3.05 | 6.20 | 6.14 |
-| The difference at the longest prefix, ms | 307 | 1,024 | 1,000 | 68 |
-| Priced too long there, ms | 302 | 981 | 755 to 1,089 | 84 |
+| The difference at the longest prefix, ms | 306 → −198 | 1,024 → −31 | 1,001 → −73 | 67 → −136 |
+| Priced too long there, ms | 301 → −78 | 978 to 981 → 77 to 80 | 755 to 1,089 → −179 to 156 | 82 to 87, both |
 
 - *The cause.* The attention runs in passes over the longest cached context, each about 1.9 µs a cached token at any
   layout, and a step pays whole ones. So beside its N_Q·cached a prompt pays about 2 µs for each token of that context,
   at 256 new tokens and at 3,072 alike. `longest_excess` is 0 from `at_once` on (512 or 1,024), and `query_cached`
-  takes what is left. Prompts of 512 to 3,072 new tokens hold 69% of the weight that sets it at TP2. A long prompt then
-  pays it for each of its own tokens. The pair's fit picked 16,384 for `at_once`, so it has little of this error.
-- *How far that was tested.* On the steps of up to 3,072 new tokens alone, max cached in place of `longest_excess` was to bring
+  took what was left. Prompts of 512 to 3,072 new tokens hold 69% of the weight that sets it at TP2. A long prompt then
+  paid it for each of its own tokens.
+- *Why both columns.* On the steps of up to 3,072 new tokens alone, max cached in place of `longest_excess` was to bring
   `query_cached` within 5% of the card's. It went 17% to 23% under, but for the pair: the part that ends with the
-  first pass is real too. With both columns it is 1% to 3% off, and 10% under on #6203's, which hold 7 such prompts.
-- *ATOM's four columns* beside the products have this error: +19% past 75,000 cached at TP2, and up to +25% on the pair. They
-  have nothing for the pass, so their one N_Q·cached carries it. At TP1 and DP2 they stay within 4% here, with
+  first pass is real too. With both it is 1% to 3% off, and 10% under on #6203's, which hold 7 such prompts.
+- *The pair* is priced as before, every step. Its fit had picked 16,384 for `at_once`, so the excess ended nowhere. Now it
+  picks 4,096 and puts 0 on the excess and the same seconds on max cached.
+- *ATOM's four columns* beside the products have the error too: +19% past 75,000 cached at TP2, and up to +25% on the
+  pair. They have nothing for the pass, so their one N_Q·cached carries it. At TP1 and DP2 they stay within 4% here, with
   over 180% at p90 on all prompt steps.
 
 Each form was fitted on one recording and graded on the other, against a
 [rule posted first](https://github.com/jgong5/ATOM/issues/7038#issuecomment-8282699758). Over the steps of 16,384 new
 tokens the error may move by 2 points from 9,000 cached tokens to the longest. No kind of step may read over a point
-worse at p90. Each cell holds that move, then the p90 of one prompt of 256 to 3,072 new tokens behind 25,000 or more cached:
+worse at p90. Each cell holds that move, then the p90 of one prompt of 256 to 3,072 new tokens behind 25,000 or more cached.
+The first and the last row have the `at_once` their own fit picks, the others the one the law had:
 
 | Columns | TP1, #6203's | TP1, #6903's | TP2 | DP2 | Pair, prefill |
 |---|---|---|---|---|---|
-| **As they are** | +2.3, 7.1% | +3.8, 14.9% | +15.7, 16.4% | +7.5, 11.6% | +2.3, 14.7% |
+| As they were | +2.3, 7.1% | +7.5, 11.9% | +15.7, 16.4% | +7.5, 11.6% | +2.3, 14.7% |
 | ATOM's four | +4.9, 26.1% | +1.3, 29.6% | +18.3, 35.3% | +3.0, 25.9% | +17.8, 31.7% |
-| max cached for `history` and `longest_excess` | -1.1, 22.1% | -12.1, 27.6% | -14.5, 26.8% | -13.0, 27.2% | -2.1, 11.2% |
-| max cached for `longest_excess` | -2.3, 10.5% | -6.7, 20.5% | -8.5, 24.5% | -7.4, 18.3% | +2.3, 14.7% |
-| max cached for `history` | -0.8, 20.8% | +2.8, 19.7% | +3.8, 26.4% | +0.6, 9.8% | -2.1, 11.2% |
-| max cached beside `longest_excess` | -0.3, 7.2% | +0.8, 10.8% | +1.5, **20.1%** | +0.2, 10.6% | +2.3, 14.7% |
+| max cached for `history` and `longest_excess` | −1.1, 22.1% | −12.1, 27.6% | −14.5, 26.8% | −13.0, 27.2% | −2.1, 11.2% |
+| max cached for `longest_excess` | −2.3, 10.5% | −6.7, 20.5% | −8.5, 24.5% | −7.4, 18.3% | +2.3, 14.7% |
+| max cached for `history` | −0.8, 20.8% | +2.8, 19.7% | +3.8, 26.4% | +0.6, 9.8% | −2.1, 11.2% |
+| **max cached beside `longest_excess`** | **−0.3, 7.3%** | **+0.8, 10.8%** | **+1.5, 20.1%** | **+0.2, 10.6%** | **+2.3, 14.7%** |
 
-None passes everywhere, so the columns stay and the error with them. The two forms without `history` also read 8 to 22
-points worse on all prompt steps. The last one, at the `at_once` its fit picks, passes at TP1 and DP2 and leaves the pair as
-it is. At TP2 it takes the long prompts from 7.0% long at the median to 0.4%, 11.3 s in sum to 0.8, and fails on the
-short ones. Part of that is 21 steps of 321 to 384 new tokens: they take 5.2 µs a cached token, where their neighbours
-take 2.8 and 3.3, and every form prices them about 35% short ([#7059](https://github.com/jgong5/ATOM/issues/7059)).
-With those out of the solve and the grade, the short prompts read 10.9% as the columns are and 11.4% with this one,
-but its error on the long ones then moves by 4.7 points. Compass prices no placement, so those steps get no column.
-That form would also take the step law's part of TP2's conversation TTFT p90 from 492 ms to 30, and DP2's from
-1,026 to 142, on the same stamped serves.
+None passes everywhere. The last one fails at TP2, on the short prompts, and was taken by the ruling above: it is off by far
+the least in sum, and what it costs is small beside it. Held out, in % of each step, before → now:
+
+| Prompt steps | TP1, #6203's | TP1, #6903's | TP2 | DP2 | Pair, prefill |
+|---|---|---|---|---|---|
+| All, median | 2.6 → 2.2 | 4.0 → 2.9 | 4.7 → 4.0 | 3.9 → 2.7 | 4.9, both |
+| All, p90 | 14.8 → **15.0** | 13.1 → **13.6** | 15.8 → **16.5** | 12.6 → **12.7** | 14.1, both |
+| Lone prompts, median | 1.1 → 0.6 | 3.3 → 1.9 | 4.6 → 3.1 | 3.4 → 1.5 | 4.0, both |
+| Lone prompts, p90 | 6.2 → **7.0** | 10.8 → 9.0 | 14.5 → **16.0** | 10.4 → 8.7 | 9.8, both |
+| 256 to 3,072 new behind 25,000 or more cached, median | 4.8 → 2.2 | 5.6 → 4.4 | 6.8 → **6.9** | 5.7 → 4.0 | 4.8, both |
+| The same, p90 | 7.1 → **7.3** | 11.9 → 10.8 | 16.4 → **20.1** | 11.6 → 10.6 | 14.7, both |
+| Over 3,072 new behind 8,000 or more cached, p90 | 4.1 → 1.0 | 8.9 → 1.6 | 15.3 → 2.0 | 9.5 → 1.6 | 3.5, both |
+| All, seconds too many in sum | 2.8 → −0.2 | 14.1 → 1.3 | 9.9 → 0.2 | 30.3 → 2.0 | 1.8, both |
+
+- *Worse, in bold:* the p90 of all prompt steps rises everywhere but on the pair, by 0.1 to 0.7 points. At TP2 the short
+  prompts behind long caches rise by 3.7 points and the lone ones by 1.5.
+- Part of TP2's rise is the 21 steps of 321 to 384 new tokens above, which no form prices. Without them in the grade those
+  short prompts rise from 13.4% to 16.0%. Without them in the solve too, they read 10.9% before and 11.4% now, but the
+  error on the long ones then moves by 4.7 points. Compass prices no placement, so those steps get no column.
+- The vector has seven free columns now, so its hull is the looser one over pairs, as vLLM's. Fewer steps are marked
+  extrapolated: 472 log lines of TP1's simulated run before and 75 now, 453 and 62 at TP2, 422 and 2 at DP2, and 327 and 10 on the pair.
+- A law fitted before is refused, and the message says to fit it again.
+- On the same stamped serves the step law's part of the conversation's TTFT p90 falls from 167 ms to −53 at TP1, from 492
+  to 30 at TP2 and from 1,026 to 142 at DP2.
+- vLLM's vectors keep max cached alone until [#7124](https://github.com/jgong5/ATOM/issues/7124) has the recording that
+  can tell whether they need the excess.
 
 **Decodes that replay no graph.** *Added (2026-12-31, #6888).* One vector priced graph decodes of over
 34 rows 1.5 ms, 2 to 4%, long on #6428's two graded serves. The 63 eager decodes of its recording, of
@@ -1266,6 +1293,7 @@ said. vLLM's rows without a date are before [#6626](https://github.com/jgong5/AT
 | SGLang prompt steps, held out by span | 41.4% at p90; the slowest tenth 7.5%, the steps whose rows all have one new token 48.6% |
 | *2026-12-31, #6888:* SGLang decodes on #6428's two graded serves, in graphs of over 34 rows | 0.2% and 1.7% long at the median, 1.9% and 2.9% at p90 (2.5% and 3.9%, 4.1% and 5.2% before); of 1 to 34 rows 2.0% and 3.5% at p90 (2.2%, 3.7%) |
 | *2026-12-31, #6903:* the same prompt steps, on its two recordings | 13.4% at p90 (39.4% before); the slowest tenth 8.3% (3.0%), one new token a row 21.7% (62.8%), one prompt of 256 to 3,072 new tokens behind 25,000 to 120,000 cached 11.9% (15.5%) |
+| *2027-01-02, #7038:* the same steps, held out by load | 13.6% at p90 (13.1% before), 2.9% at the median (4.0%), one prompt of 256 to 3,072 new tokens behind 25,000 or more cached 10.8% (11.9%) |
 | vLLM decodes | 5.1% at p90 on #6092's; 3.1% on #5988's, where 3,521 of 6,570 repeat a fitted shape |
 | vLLM prompt steps | 20.1% at p90 on #6092's, 15.0% on #5988's; the slowest tenth, 20 steps of #5988's, 14.6%. Held out of the fit, 43.5% |
 | vLLM steps with two or three unequal prompts | #5988's: 71.3 s priced 49% low, 11.0 s 29% low. #6092's: 0.07 s, 35% low |
@@ -1326,11 +1354,11 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 | vLLM, #5988's conversation | +0.3% | +0.8% | −1.1% |
 | vLLM, #6588's conversation | +0.8% each | +4.4%, +2.0%, +3.5% | −2.2%, −1.5%, −1.8% |
 | vLLM, 16 unequal streams | +3.3%, +3.3%, +3.4% | +2.4% each | +3.4% each |
-| SGLang, the conversation | +1.0% each | −1.2%, −1.0%, −1.0% | +0.8%, +0.6%, +0.7% |
-| SGLang, 1 stream | +0.6%, +0.4%, +0.2% | −0.7%, −0.5%, −0.6% | +0.5%, +0.3%, +0.4% |
-| SGLang, 8 streams | +1.5%, +1.4%, +1.4% | −1.1%, −1.0%, −1.1% | +1.1%, +1.0%, +1.1% |
-| SGLang, 32 streams | +2.8%, +2.9%, +2.8% | −0.4% each | +0.3% each |
-| SGLang, 16 unequal streams | +1.2%, +1.0%, +1.0% | +1.1% each | 0.0%, 0.0%, +0.1% |
+| SGLang, the conversation | −1.4% each | −1.2%, −1.0%, −1.0% | +1.1%, +0.9%, +1.0% |
+| SGLang, 1 stream | +0.1%, −0.1%, −0.3% | −0.7%, −0.5%, −0.6% | +0.6%, +0.4%, +0.5% |
+| SGLang, 8 streams | +0.8%, +0.7%, +0.7% | −1.4%, −1.3%, −1.4% | +1.4%, +1.3%, +1.4% |
+| SGLang, 32 streams | +1.8% each | −0.8% each | +0.7% each |
+| SGLang, 16 unequal streams | +2.8%, +2.5%, +2.5% | +1.2% each | 0.0%, 0.0%, +0.1% |
 
 - *Revised (2026-12-31, #6203):* SGLang's rows are three valid serves against one simulated run,
   under laws fitted once on two loads with every step kept, prompts on plain sums. All meet the
@@ -1365,6 +1393,11 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
   not at the handler's return, which SGLang delays 2 s. Each pair's figures on the unequal streams move, and SGLang's
   at 32 streams. Under #6941's laws vLLM's TTFT p90 comes within the bar, +26.6% to +5.3%, by errors that cancel
   (#7097). SGLang's requests/s reads further off, +8.1% to +18.6%.
+- *Revised (2027-01-02, #7038):* SGLang's rows are the same serves under laws fitted again on the same
+  recordings, with `longest_cached` beside `longest_excess`. Before, TTFT p90 read +1.0% on the conversation,
+  +0.2% to +0.6% at 1 stream, +1.4% to +1.5% at 8, +2.8% to +2.9% at 32, and +1.0% to +1.2% on the unequal
+  streams, whose move to +2.5% to +2.8% is the largest away from the real serve. Tokens/s move by 0.4
+  points at most, to +1.4% at 8 streams.
 - vLLM's conversation tests no decode law: every decode there has one row, whose end the host law
   sets. The 16 unequal streams do: 89% of their decodes have a longest context past 2 times the
   mean, 80% past 4. On vLLM the totals held while the decodes with the longest contexts were priced
@@ -1836,9 +1869,8 @@ S5 does V5's work at TP1. [#6180](https://github.com/jgong5/ATOM/issues/6180) do
 DP2 x TP1 and for each side of a TP1 prefill-decode pair, each on its own recordings. Only TP2
 meets the bar: the pair misses it at 32 streams (#7025), DP2 at 8 and on unequal ones (#7061).
 `scripts/compass/acceptance/README.md` states each one's errors.
-TP2 meets it with an error of the step law left in: its conversation's TTFT p90 reads +8.8%, and
-422 ms high on the stamped serve. The step law is 492 ms high there, on long prompts behind long
-cached text (#7038, above), and other parts hide 70 ms of it.
+TP2's conversation reads −0.7% on TTFT p90 since #7038 (above), +8.8% before. On the stamped serve it is 40 ms low:
+the step law 30 ms high, where it was 492, and other parts 70 ms low.
 
 **S5's bar.** TTFT p90, TPOT p90 and throughput of the simulated run, each within 10% of a
 real serve's on the recording card ([Ruling](https://github.com/jgong5/ATOM/issues/5102#issuecomment-7880565917), D45),

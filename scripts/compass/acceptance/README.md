@@ -484,16 +484,16 @@ GPUS=0 OUT=<directory> DURATION_S=130 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl>
 **The 10% bar is met on hjbog-srdc-21** by each of six valid serves: three at `f953884b63` without the
 unequal streams, three at `2ae4651819` with them, each three against one simulated run. Both laws
 were fitted once, on the recordings of seeds 6203 and 6204; those, the products and the serves
-are of card `0001:82:00.0`, PTL disabled. The largest errors of each three, simulated again under laws #6888 fitted on
-the same recordings, since #6971 refuses the first ones (they lack a decode graph vector):
+are of card `0001:82:00.0`, PTL disabled. The largest errors of each three, simulated again under laws #7038 fitted on
+the same recordings, with `longest_cached` beside `longest_excess`, since a run refuses a law without both:
 
 | Load | TTFT p90 | TPOT p90 | Requests/s and output tokens/s |
 |---|---|---|---|
-| the conversation, 8 turns | +1.0%, +1.1% | -1.2%, -1.2% | +0.8%, +0.8% |
-| 1 stream | +0.6%, +0.5% | -0.7%, -0.8% | +0.5%, +0.7% |
-| 8 streams | +1.5%, +1.5% | -1.1%, -3.3% | +1.1%, +1.9% |
-| 32 streams | +2.9%, +2.8% | -0.4%, -0.6% | +0.3%, +0.5% |
-| 16 unequal streams, 256 requests | not run, +1.2% | not run, +1.1% | not run, +0.1% |
+| the conversation, 8 turns | -1.4%, -1.4% | -1.2%, -1.2% | +1.1%, +1.0% |
+| 1 stream | -0.3%, -0.4% | -0.7%, -0.8% | +0.6%, +0.7% |
+| 8 streams | +0.8%, +0.8% | -1.4%, -3.6% | +1.4%, +2.2% |
+| 32 streams | +1.8%, +1.7% | -0.8%, -1.0% | +0.7%, +0.9% |
+| 16 unequal streams, 256 requests | not run, +2.8% | not run, +1.2% | not run, +0.1% |
 
 - **The unequal streams'** steps, as uneven as vLLM's, are not split by kind: offsetting errors would not show.
 - **Cache pages:** the pool holds 914,493, one a token. A serve has taken about 0.92 million by the end of
@@ -504,33 +504,37 @@ the same recordings, since #6971 refuses the first ones (they lack a decode grap
   queues, one for a process on the card not traced to our containers. Their errors are within 2.6%.
   No condition covers other work on the core's sibling thread, which was busy for 37% of one valid
   serve; its errors are like the other two's. The later three starts are all valid.
-- **What is left** of the conversation's TTFT p90, on the stamped serve, before `longest_excess`: the step law is 206 ms high, the
-  host law 4 ms high, and the rest 80 ms low. Of that rest, 76 ms is the prompts' preparation, most
+- **What is left** of the conversation's TTFT p90, on the stamped serve, 127 ms low: the step law is 53 ms low, the
+  host law 4 ms high, and the rest 78 ms low. Of that rest, 76 ms is the prompts' preparation, most
   of it one encode: the first prompt of 32,768 characters or more costs a server about 210 ms once,
   while SGLang parses its tokenizer's configuration. No term holds it.
-- **Not read apart by these serves:** prompt steps of 512 new tokens or fewer, held out 19% off at p90 on
-  seeds 6903 and 6904, and those whose requests all have one new token, 22%.
+- **Not read apart by these serves:** prompt steps of 512 new tokens or fewer, held out 18% off at p90 on
+  seeds 6903 and 6904, and those whose requests all have one new token, 21%.
 
 **On cards `0001:a6:00.0` and `0001:ca:00.0` only TP2 meets the bar**, each layout on laws of its own recordings,
 seeds 6180 and 7180, the pair's 6180 and 8180. Each serve is valid by the rule above, decided before its errors were
-read. TP2's law prices one prompt of 321 to 384 new tokens behind 25,000 or more cached 31% to 38% short: AITER makes more
+read. TP2's law prices one prompt of 321 to 384 new tokens behind 25,000 or more cached 29% to 36% short: AITER makes more
 work groups than the card has units, which no law prices ([#7059](https://github.com/jgong5/ATOM/issues/7059)).
 Each cell holds the conversation, 1, 8 and 32 streams, and the unequal streams:
 
 | Serve | TTFT p90, % | TPOT p90, % | Requests/s, % |
 |---|---|---|---|
-| TP2 | +8.8, +3.7, +3.3, +4.4, +4.9 | -2.4, +0.7, -2.2, -1.2, +2.2 | +0.3, -1.1, +2.3, +0.7, -0.3 |
-| DP2, 1 | +4.3, +0.3, **+13.6**, +3.8, -0.1 | -1.6, -1.2, -2.4, -0.4, **-14.7** | -0.4, +0.7, -0.0, -0.1, +7.3 |
-| DP2, 2 | +4.4, +0.1, **+14.0**, +3.7, **+100.0** | -1.5, -1.0, -2.4, +2.7, -9.4 | -0.5, +0.6, -0.1, -0.4, +2.4 |
-| DP2, 3 | +4.3, +0.2, **+13.8**, +3.7, -0.5 | -1.6, -1.0, -2.4, +2.7, -4.0 | -0.6, +0.5, -0.2, -0.4, +2.8 |
+| TP2 | -0.7, +3.1, +2.5, +3.5, +5.0 | -2.4, +0.7, -2.5, -1.7, +2.1 | +1.6, -1.0, +2.6, +1.2, -0.3 |
+| DP2, 1 | -0.1, -0.1, **+13.1**, +2.8, +6.5 | -1.6, -1.2, -2.6, -0.7, **+12.0** | +1.1, +0.8, +0.1, +0.2, -6.4 |
+| DP2, 2 | +0.0, -0.3, **+13.6**, +2.7, **+113.2** | -1.5, -1.0, -2.6, +2.4, **+18.9** | +1.0, +0.7, +0.0, -0.1, **-10.7** |
+| DP2, 3 | -0.1, -0.2, **+13.3**, +2.7, +6.1 | -1.6, -1.0, -2.6, +2.4, **+26.0** | +1.0, +0.6, -0.0, -0.1, **-10.3** |
 | prefill-decode | -0.5, +1.5, +2.4, -7.1, -9.5 | -0.8, +0.3, -2.5, **-15.0**, +0.5 | +0.8, -0.5, -0.0, **+18.6**, +1.0 |
 
-- **Most of DP2's miss is different batches** ([#7061](https://github.com/jgong5/ATOM/issues/7061)). Against a stamped serve the unequal streams' TTFT p90 is 1.56 s
-  high: 1.19 s from different batches and 0.38 s, 13% of the real p90, from the step law. At 8 streams it is all batches.
+- **Most of DP2's miss is different batches** ([#7061](https://github.com/jgong5/ATOM/issues/7061)). Against a stamped serve the unequal streams' TTFT p90 is 1.86 s
+  high: 1.75 s from different batches and 0.11 s, 4% of the real p90, from the step law. At 8 streams it is all batches.
   The first burst is batched as in every real serve (#7034), but those serves' own TTFT p90 reads 4.56, 2.28 and 4.58 s,
-  and in nine other orders of it, simulated, 0.97 to 7.7 s, with TPOT p90 at 63 to 124 ms. No DP2 result counts as met.
-- **Long prompts behind a long cached prefix** are priced up to 17% high at TP2 and 10% at DP2 ([#7038](https://github.com/jgong5/ATOM/issues/7038)).
-  The step law is 0.49 s high on TP2's conversation, more than its whole TTFT gap.
+  and in nine other orders of it, simulated before #7038, 0.97 to 7.7 s, with TPOT p90 at 63 to 124 ms. No DP2 result counts as met.
+- **DP2's unequal streams read worse since #7038**, whose laws batch the requests after the first burst otherwise. Before, TPOT
+  p90 read -14.7%, -9.4% and -4.0% and requests/s +7.3%, +2.4% and +2.8%, so only the -14.7% was past the bar. The run now
+  lasts 238 s, 205 s before, and the real serves 211 to 221 s.
+- **Long prompts behind a long cached prefix** are held out 2% off at p90 at TP2 and DP2, where they were 15% and 10% off
+  before `longest_cached` (#7038). TP2's TTFT p90 on the conversation was +8.8%. The column has a cost at TP2: one prompt of
+  256 to 3,072 new tokens behind 25,000 or more cached is held out 20% off at p90, 16% before.
 - **The pair's TPOT p90 miss at 32 streams:** a prompt's KV write ends only with the prompt step launched after it, which
   no law prices ([#7025](https://github.com/jgong5/ATOM/issues/7025)).
 - **Its requests/s there** read +8.1% with a burst taken in smallest first. The cause of today's +18.6% is not known. The
