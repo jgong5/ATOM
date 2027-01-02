@@ -287,7 +287,9 @@ def population_steps(
             try:
                 rows = ran_rows(rows, width, line.get("decode_tokens"), run_drafts)
                 drafts = min(q for q, _ in rows) - 1
-                phase, tokens, seqs = step_shape(rows, line["rung"], drafts)
+                # unlike rows are refused under the run's drafter, as the price does
+                under = drafts if len(set(rows)) == 1 else run_drafts
+                phase, tokens, seqs = step_shape(rows, line["rung"], under)
                 if tbo_decode and phase == "decode":
                     split = line.get("tbo_tokens")
                 if split:

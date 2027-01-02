@@ -325,9 +325,19 @@ def test_a_step_reads_its_drafter_s_graph_as_draft_terms(batch, shape):
             g(1, 8, 8),
             "a step that decodes a row of other than 2",
         ),
-        # One of 8 rows holds 3 rows of 2 and two pad rows no graph here runs.
+        # One of 16 rows holds 3 rows of 3 and 7 pad rows no graph here runs.
         (
-            replace(view(*[(2, 9, True)] * 3), decode_tokens=8),
+            replace(view(*[(3, 9, True)] * 3), decode_tokens=16),
+            3,
+            g(1, 8, 8),
+            "packs verifies short of its drafter's 3 drafts in a token graph of 16",
+        ),
+        (
+            replace(
+                view(*[(2, 9, True)] * 3),
+                decode_tokens=8,
+                micro_batch_tokens=((4,), (2,)),
+            ),
             3,
             g(1, 8, 8),
             "packs verifies short of its drafter's 3 drafts in a token graph of 8",
@@ -339,6 +349,7 @@ def test_a_step_reads_its_drafter_s_graph_as_draft_terms(batch, shape):
         "unlike-short-rows",
         "token-graph",
         "short-token-graph",
+        "split-short-token-graph",
         "uncaptured-drafter",
     ],
 )

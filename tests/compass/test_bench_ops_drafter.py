@@ -386,7 +386,7 @@ def test_a_drafter_s_own_shape_holds_its_rows_on_a_step_padded_to_its_width(
     stub = ops.Stub(runner, 10_000)
     found = ops.leaves(_graph(_anchor(1), layers=1)["region"])
     short = [decode(2)._replace(verifies=v) for v in (2, 0)]
-    for shape in (decode(2, None, 1), decode(2), *short):
+    for shape in (*short, decode(2, None, 1), decode(2)):
         runner.ladders, batches[:] = set(), []
         stub.point(rule, shape, 20, found)
         got[str(shape)] = *batches[0], runner.ladders

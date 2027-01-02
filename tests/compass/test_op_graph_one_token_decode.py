@@ -112,12 +112,27 @@ def test_a_verify_step_reads_its_graphs_at_its_drafter_s_drafts():
     assert asked == [{}, {"draft": True}]
 
 
-def test_a_decode_mixing_one_token_rows_and_verify_rows_is_refused_by_name():
-    batch = view((1, 90, True), (2, 9, True), rung=2)
-    with pytest.raises(CostRefused, match="decodes a row of other than 2 tokens"):
-        OpGraphBackend(SPEC, lambda *a, **k: g(4, 8, 8), kv="bf16", drafts=1).price(
-            batch
-        )
+@pytest.mark.parametrize(
+    "rows,drafts,named",
+    [
+        ((1, 2), 1, "other than 2 tokens"),
+        ((4, 2), 3, "other than 4 tokens"),
+        ((3, 2), 3, "other than 3 tokens"),
+        ((3, 2), 0, "more than one token in a row"),
+    ],
+)
+def test_a_decode_of_unlike_rows_is_refused_by_name_where_priced_and_where_listed(
+    rows, drafts, named, tmp_path
+):
+    steps = [[q, 90, True] for q in rows]
+    backend = OpGraphBackend(SPEC, lambda *a, **k: g(4, 8, 8), kv="bf16", drafts=drafts)
+    with pytest.raises(CostRefused) as priced:
+        backend.price(view(*steps))
+    with pytest.raises(ValueError, match=named) as listed:
+        population_shapes([_record(tmp_path, [{"rows": steps}])], run_drafts=drafts)
+
+    why = str(listed.value).partition(" step 0 ")[2]
+    assert why and why in str(priced.value)
 
 
 def test_a_graph_missing_at_a_shape_verifying_none_is_named_so():
