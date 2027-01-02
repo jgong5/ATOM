@@ -1932,7 +1932,8 @@ S3's check has V1's bounds. A batch that cannot be held is refused, not priced o
 S5 does V5's work at TP1. [#6180](https://github.com/jgong5/ATOM/issues/6180) does it at TP2, at
 DP2 x TP1 and for each side of a TP1 prefill-decode pair, each on its own recordings. Only TP2
 meets the bar: the pair misses it at 32 streams and, with Mooncake's wait (#7131) taken away, there and
-on unequal ones (#7132), DP2 at 8 and on unequal ones (#7061).
+on unequal ones (#7132), and DP2 misses TTFT p90 at 8 streams and throughput on unequal ones (#7156). DP2's three
+serves differ by more than the bar on the unequal ones' TTFT and TPOT p90, so these are neither met nor missed.
 `scripts/compass/acceptance/README.md` states each one's errors.
 TP2's conversation reads −0.7% on TTFT p90 since #7038 (above), +8.8% before. On the stamped serve it is 40 ms low:
 the step law 30 ms high, where it was 492, and other parts 70 ms low.

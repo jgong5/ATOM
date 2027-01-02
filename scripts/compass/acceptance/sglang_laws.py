@@ -180,9 +180,8 @@ def loops(address: str, model: str, seed: str, out: str, engine: str, pd="") -> 
         except Exception as error:  # noqa: BLE001 - raised in the main thread
             events.put(error)
 
-    def send(stream: int, prompt: list[int], tokens: int) -> dict:
-        body, headers = _body(model, text(prompt), tokens), {}
-        told = {"inputs": len(prompt), "outputs": tokens, "from": now()}
+    def send(stream: int, inputs: int, outputs: int, body: bytes) -> dict:
+        headers, told = {}, {"inputs": inputs, "outputs": outputs, "from": now()}
         if run:
             # Each comes on a connection of its own: a simulated server takes a burst in as
             # sent, as a real one does, but for a body of three reads or more.
@@ -227,7 +226,12 @@ def loops(address: str, model: str, seed: str, out: str, engine: str, pd="") -> 
 
     early: list[tuple] = []
     with open(out, "w") as sink, open(f"{out}.apart", "w") as apart:
-        for width, graded, todo in _asked(engine, seed):
+        for width, graded, drawn in _asked(engine, seed):
+            # Built before any is sent: a long one takes ms, which would space a real
+            # burst's sends and which a simulated run does not see.
+            todo = [
+                [(len(p), n, _body(model, text(p), n)) for p, n in s] for s in drawn
+            ]
             wait(2)
             live, firsts, uneven = {}, [], []
             for stream, asks in enumerate(todo):

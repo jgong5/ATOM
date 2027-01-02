@@ -122,7 +122,9 @@ def refuse_unfitted(run, vllm_config, widths, model) -> None:
     its host laws are what `plugin._charge` reads. The host CPU and, but for a run
     that asks for none, a NUMA binding vLLM took unasked are the laws' own: they
     predict the host they timed, from any."""
-    platform = machine_platform(MachineSpec.from_mapping(run["machine"]))
+    machine = MachineSpec.from_mapping(run["machine"])
+    card = machine.values.get("interconnect.network_card")
+    platform = machine_platform(machine) | {"network_card": card}
     step, host = run[STEP_LAW], run["host"]
     for name, kind, theirs in (
         (f"{STEP_LAW}.vllm_key", Kind.STEP_LINEAR_LAW, step.get("vllm_key") or {}),

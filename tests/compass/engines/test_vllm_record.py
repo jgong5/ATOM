@@ -7,6 +7,7 @@ stepped by hand; and the recurrence, on steps worked by hand."""
 
 import collections
 import importlib.util
+import itertools
 import json
 import multiprocessing
 import os
@@ -19,7 +20,8 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
-from test_vllm_memory import MODEL, SPEC, config
+from test_vllm_memory import MACHINE, MODEL, SPEC, config
+from test_vllm_runner import runner  # noqa: F401
 from test_vllm_walk import _new, _so
 
 from compass.cost import measure, node
@@ -207,13 +209,19 @@ def test_a_key_states_what_moves_an_all_reduce_where_a_rank_has_a_peer(
                 refuse_key("law", theirs, ours)
 
 
+@pytest.mark.parametrize("from_file", [False, True])
 @pytest.mark.parametrize("name", ["NCCL_NET_DISABLE_INTRA", "RCCL_P2P_NET_DISABLE"])
 def test_a_start_over_the_network_cards_is_refused_where_a_rank_has_a_peer(
-    monkeypatch, start, name
+    monkeypatch, tmp_path, start, name, from_file
 ):
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv(name, "1")  # its default
     assert name not in key(STEP, start(), widths="tp2")
-    monkeypatch.setenv(name, "0")
+    if from_file:
+        monkeypatch.delenv(name)
+        (tmp_path / ".rccl.conf").write_text(f"{name}=0\n")
+    else:
+        monkeypatch.setenv(name, "0")
     assert name not in key(STEP, start())
     with pytest.raises(ValueError, match=f"^{name}: sends .* a key cannot state;"):
         key(STEP, start(), widths="tp2")
@@ -347,10 +355,105 @@ def recording(monkeypatch, tmp_path):
     monkeypatch.setattr(record, "json", NS(dumps=dumps, loads=json.loads))
     tool = lambda: (int(device.blocked * 1e9), 0)
     monkeypatch.setattr(node, "loaded", lambda: tool)
+    monkeypatch.setattr(measure, "INFINIBAND", tmp_path / "infiniband")
     told = {"out": str(tmp_path), "cards": 1, "image": "sha256:a"}
     told["platform"] = machine_platform(SPEC)
     monkeypatch.setenv(record.RECORD, json.dumps(told))
     return NS(module=record, device=device, out=tmp_path)
+
+
+AINIC, MLX, BNXT = ("0x1dd8", "0x1002"), ("0x15b3", "0x1021"), ("0x14e4", "0x1760")
+
+
+def cards(monkeypatch, at, held):
+    """A node with the network cards `held`, each one's vendor and device by name."""
+    monkeypatch.setattr(measure, "INFINIBAND", at)
+    for name, ids in held.items():
+        (device := at / name / "device").mkdir(parents=True)
+        for file, text in zip(("vendor", "device"), ids):
+            (device / file).write_text(f"{text}\n")
+
+
+@pytest.mark.parametrize(
+    "tp, counts", [(2, False), (4, False), (8, True), (12, False), (16, True)]
+)
+def test_a_law_on_a_multiple_of_8_ranks_is_of_one_kind_of_network_card(
+    monkeypatch, tmp_path, recording, start, request, tp, counts
+):
+    made = start(**{"parallel_config.tensor_parallel_size": tp})
+    group = NS(device_group=None)
+    monkeypatch.setattr(recording.module, "get_tp_group", lambda: group)
+    nodes = {"none": {}, "mlx": {"mlx5_0": MLX}, "other": {"rdma1": AINIC}}
+    nodes["ainic"] = {"ionic_0": AINIC}
+    widths, law, held = memory.Topology(tp=tp, dp=1), {}, {}
+    for name, its in nodes.items():
+        cards(monkeypatch, tmp_path / name, its)
+        worker = recording.module.Worker(made, recording.device)
+        worker.init_device()
+        worker.compile_or_warm_up_model()
+        head = (tmp_path / "worker-dp0-0.jsonl").read_text().splitlines()[0]
+        law[name] = json.loads(head)["keys"]
+        platform = machine_platform(SPEC) | {"network_card": name}
+        pair = config(tmp_path / "readings", tp=tp), platform
+        held[name] = memory.key(*pair, widths, MODEL)
+    assert law["none"] == law["mlx"] and law["ainic"] == law["other"]
+    for kind in (STEP.value, HOST.value):
+        apart = ["network_card"] if counts else []
+        assert differ(law["none"][kind], law["ainic"][kind]) == apart
+    assert held["none"] == held["ainic"]
+
+    # Only now: the fixture stands in for the modules `start` imports.
+    simulated = request.getfixturevalue("runner")
+    at = {"node": {"host": "n", "cards": [{"bus": "0"}]}}
+    for its, fits in (("none", None), ("ainic", "ainic")):
+        keys = law[its]
+        run = {"vllm_image": "sha256:a", "host": at | {"key": keys[HOST.value]}}
+        run["host"]["laws"] = {}
+        run["step_linear"] = at | {"vllm_key": keys[STEP.value]}
+        for card, here in itertools.product((None, "ainic", "mlx"), nodes):
+            monkeypatch.setattr(measure, "INFINIBAND", tmp_path / here)
+            interconnect = MACHINE["interconnect"]
+            if card:
+                interconnect = interconnect | {"network_card": card}
+            run["machine"] = MACHINE | {"interconnect": interconnect}
+            said = f"network_card {fits!r}, this run's {card!r}$"
+            refused = counts and card != fits
+            with pytest.raises(ValueError, match=said) if refused else nullcontext():
+                simulated.refuse_unfitted(run, made, widths, MODEL)
+
+
+@pytest.mark.parametrize(
+    "held, env, ainic",
+    [
+        ({"a": AINIC, "b": AINIC, "c": MLX}, {}, True),
+        ({"a": AINIC, "b": MLX}, {}, False),
+        ({"a": AINIC, "b": BNXT}, {}, True),
+        ({"a": AINIC, "b": ("0x8086", "0x1")}, {}, False),
+        ({"a": AINIC, "b": ()}, {}, True),  # RCCL passes over one without the files
+        ({"a": ("0x1dd8", "0x2002")}, {}, False),
+        ({"a": AINIC}, {"RCCL_AINIC_ROCE": "0"}, False),
+        ({"a": AINIC}, {"RCCL_AINIC_ROCE": "no"}, False),  # read as 0
+        ({"a": AINIC}, {"RCCL_AINIC_ROCE": ""}, True),  # as unset
+        ({"a": AINIC, "b": BNXT}, {"RCCL_AINIC_ROCE": "0x1"}, False),
+        ({"a": AINIC, "bx": MLX}, {"NCCL_IB_HCA": "^c,b:1"}, True),
+        ({"a": AINIC, "bx": MLX}, {"NCCL_IB_HCA": "=b"}, False),
+        ({"ax": AINIC, "b": MLX}, {"NCCL_IB_HCA": "a:1"}, True),
+        ({"a": AINIC}, {"NCCL_IB_HCA": "^"}, False),
+        ({"a": MLX}, {"NCCL_NET": "ROCM-ib"}, True),
+    ],
+)
+def test_the_main_card_is_the_one_rccl_takes(monkeypatch, tmp_path, held, env, ainic):
+    cards(monkeypatch, tmp_path / "ib", held)
+    lines = [f"{name}={value}\n" for name, value in env.items()]
+    (tmp_path / ".rccl.conf").write_text("".join(lines))
+    assert measure.ainic(str(tmp_path)) == ainic
+
+
+def test_a_card_that_cannot_be_read_is_an_error(monkeypatch, tmp_path):
+    cards(monkeypatch, tmp_path, {"a": ()})
+    (file := tmp_path / "a/device/vendor").mkdir()
+    with pytest.raises(OSError, match=str(file)):
+        measure.ainic(None)
 
 
 def recorded(recording, vllm_config, outputs, ahead=0):

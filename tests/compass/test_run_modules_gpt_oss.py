@@ -1,19 +1,22 @@
 # SPDX-License-Identifier: MIT
 """GPT-OSS-120B's meta build: the step roofline prices its windowed layers'
 attention over their sliding window and its full attention layers' over the
-whole context, and refuses no step.
+whole context, and refuses no step. And which module all-reduces the routed
+experts' output, in GPT-OSS and the other models whose block does not say.
 
 Its config is `gpt_oss_120b_config.json`, openai/gpt-oss-120b's config.json
 byte for byte at revision b5c939de8f754692c1647ca79fbf85e8c1e70f8a. The build
 owns its process because the driverless declarations are process-global.
 """
 
+import collections
 import json
 import pathlib
 
 import pytest
 import test_backend_step_roofline_mla as mla
 from test_backend_step_roofline_v4 import _module, view
+from test_run_modules import GLM4, M2, MIMO
 
 from compass.cost.spec import MachineSpec
 from compass.cost.work import Work, attention
@@ -21,6 +24,9 @@ from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
 CONFIG = json.loads(
     pathlib.Path(__file__).with_name("gpt_oss_120b_config.json").read_text()
+)
+QWEN3_MOE = json.loads(
+    pathlib.Path(__file__).with_name("qwen3_30b_a3b_config.json").read_text()
 )
 
 
@@ -56,3 +62,32 @@ def test_a_windowed_layer_prices_its_attention_over_its_window_by_hand():
     assert terms["roofline.attention"] == pytest.approx(
         _module(windowed, machine) + _module(full, machine), rel=1e-12
     )
+
+
+#: The all-reduces of two layers that leave their outputs to the next norms, each of
+#: which fuses one, or without that reduce them: two attentions, two MoEs.
+LEAVES = {"norm": 4}, {"gemm": 2, "moe": 2}
+#: MiMo-V2's reduce them either way; its first layer's MLP is dense.
+OWN = ({"gemm": 3, "moe": 1},) * 2
+
+
+@pytest.mark.parametrize("fuses", [True, False])
+@pytest.mark.parametrize(
+    "config, fused, apart",
+    [
+        (QWEN3_MOE, *LEAVES),
+        ({**CONFIG, "layer_types": CONFIG["layer_types"][:2]}, *LEAVES),
+        (GLM4, *LEAVES),
+        (M2, *LEAVES),
+        (MIMO, *OWN),
+    ],
+    ids=["qwen3-moe", "gpt-oss", "glm4-moe", "minimax-m2", "mimo-v2"],
+)
+def test_each_sub_layers_output_is_all_reduced_once(
+    config, fused, apart, fuses, monkeypatch
+):
+    monkeypatch.setenv("ATOM_ENABLE_ALLREDUCE_RMSNORM_FUSION", str(int(fuses)))
+    walked = mla._build("tp4", {**config, "num_hidden_layers": 2})
+    ends = "embedding", "lm_head"
+    found = [m.kind for m in walked if m.ranks > 1 and m.kind not in ends]
+    assert collections.Counter(found) == (fused if fuses else apart)

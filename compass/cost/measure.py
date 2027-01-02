@@ -14,6 +14,7 @@ holds. `sizing_env` gives the environment variables an engine's key states.
 """
 
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -113,6 +114,14 @@ CHOOSING = tuple(
     )
     for name in names.split()
 )
+INFINIBAND = Path("/sys/class/infiniband")
+#: The vendor and the first digits of the device of each kind of network card RCCL
+#: 2.30 tells from the others; of two kinds with as many cards it takes the first here.
+CARDS = {
+    "mlx": ("0x15b3", ""),
+    "ainic": ("0x1dd8", "0x10"),
+    "bnxt": ("0x14e4", "0x1760"),
+}
 
 
 def rccl_env(home: str | None) -> dict[str, str]:
@@ -125,6 +134,40 @@ def rccl_env(home: str | None) -> dict[str, str]:
         lines = [os.fsdecode(x) for x in Path(file).read_bytes().splitlines()]
         env = dict(x.split("=", 1) for x in reversed(lines) if "=" in x) | env
     return env
+
+
+def ainic(home: str | None) -> bool:
+    """Whether RCCL 2.30 takes this node's network cards for AMD's AINIC, as
+    `rcclDetectIBNics` of its transport/net.cc does: by the kind most of them are,
+    of those `NCCL_IB_HCA` leaves. It passes over a card without a vendor or a device
+    file, and so does this; one that is there and cannot be read raises."""
+    env = rccl_env(home)
+    if env.get("NCCL_NET", "").lower() == "rocm-ib":
+        return True
+    # At 0 an AINIC counts as no known kind, at 1 each other card. RCCL reads the
+    # number in C, where `yes` is 0 and `0x1` is 1.
+    switch = os.fsencode(env.get("RCCL_AINIC_ROCE") or "-1")
+    switch = ctypes.CDLL(None).strtoll(switch, None, 0)
+    listed = env.get("NCCL_IB_HCA", "")
+    names = listed.removeprefix("^").removeprefix("=").split(",")
+    names = tuple(filter(None, (name.split(":")[0] for name in names)))
+    found = []
+    for card in INFINIBAND.iterdir() if INFINIBAND.exists() else ():
+        taken = not names or card.name.startswith(names)
+        if taken == listed.startswith("^"):
+            continue
+        try:
+            vendor = (card / "device/vendor").read_text().strip()
+            device = (card / "device/device").read_text()
+        except FileNotFoundError:
+            continue
+        kinds = (
+            k for k, (v, d) in CARDS.items() if v == vendor and device.startswith(d)
+        )
+        kind = next(kinds, "other")
+        forced = switch == (0 if kind == "ainic" else 1)
+        found.append("other" if forced else kind)
+    return max(("other", *CARDS), key=found.count) == "ainic"
 
 
 def sizing_env(

@@ -17,7 +17,8 @@ Where `VLLM_PLUGINS` is set, it names `compass`, or vLLM loads neither entry.
 Every process of the run, the authority and `vllm serve`, reads:
 
 - `ATOM_COMPASS_RUN`: the run file. Its `engine` is `vllm`; its `machine` is
-  the machine spec, whose `device.vendor` is `amd`.
+  the machine spec, whose `device.vendor` is `amd`. For a machine with AMD's AINIC
+  network cards it must state `interconnect.network_card: ainic` (Step law and host law, below).
 - `ATOM_COMPASS_CLOCK_ENDPOINT`: the authority's endpoint, `tcp://host:port`.
 
 The authority starts first, over this adapter's topology:
@@ -46,9 +47,10 @@ once every engine core has subscribed to it. The API server's renderer jobs
 (chat template, tokenization, detokenization) run on its loop's executor,
 on the frontend LP's clock, at `renderer_num_workers` servers. Under the run
 file's `host` entry `tokenizer` term, each encode a job runs is charged the
-term's `encode` price over its ids and each decode its `decode` price, after
-the term's backend and `tokenizer.json` fingerprint are checked against the
-renderer's tokenizer as the server starts serving. The tokens an engine core
+term's `encode` price over its ids and, by `chars_per_s`, its text's characters
+([Encode](#encode)), and each decode its `decode` price, after the term's
+backend and `tokenizer.json` fingerprint are checked against the renderer's
+tokenizer as the server starts serving. The tokens an engine core
 returns are detokenized on the event loop itself, each charged the term's
 `decode_stream` ([Output detokenization](#output-detokenization)). An engine core
 with prefix caching on hashes each prompt's blocks on its input thread, one prompt
@@ -204,7 +206,8 @@ a local DP size below the DP size, several API servers, a MoE model's DP (its ra
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
 offload is priced), the send floor, and a `host` entry it would not charge: a
 list of them, a key other than `key`, `tokenizer`, `http_intake` and, with `laws`, `node`, an `encode_batch` or `segment`
-term, a `decode_stream` that states anything but `fixed_s`, or a kind whose price is not
+term, a `decode_stream` that states anything but `fixed_s`, a `chars_per_s` on a kind other than
+`encode`, or a kind whose price is not
 finite and at least 0.
 
 A request for its prompt's logprobs, by `prompt_logprobs`, `prompt_logprob_token_ids`
@@ -377,10 +380,19 @@ law's key also states `--disable-log-stats`, without which each step counts its
 statistics. Both keys state each variable of `SIZING` (Memory readings, below) off its default:
 RCCL's move a TP rank's all-reduces. At a TP width over 1 they also state each variable of
 `CHOOSING` that is set, even to an empty value, and refuse `NCCL_NET_DISABLE_INTRA` or
-`RCCL_P2P_NET_DISABLE` off its default of `1`. A law an older Compass recorded may need
-recording again. One whose key misses a variable that was set still prices a start without
-it. One whose key states a buffer's variable at its default, such as `RCCL_CE_ALLREDUCE` at
-`0`, refuses every start.
+`RCCL_P2P_NET_DISABLE` off its default of `1`.
+
+At 8, 16 and each further multiple of 8 TP ranks both keys also state `network_card: ainic`
+where RCCL takes the node's network cards for AMD's AINIC: RCCL 2.30 then gathers another
+way. At any other TP width the card counts for nothing. A recording reads its own node, by
+RCCL's rule. A simulated start reads only `interconnect.network_card` of the run file's
+`machine`, never the node it runs on. The run file of an AINIC machine must state `ainic`:
+left out, it means no AINIC, and the run loads a law recorded on other cards, or on none,
+without a refusal. Any other value is refused by name at those widths.
+
+A law an older Compass recorded may need recording again. One whose key misses a variable
+that was set still prices a start without it. One whose key states a buffer's variable at
+its default, such as `RCCL_CE_ALLREDUCE` at `0`, refuses every start.
 The start is eager. Refused too: one law without the
 other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two nodes or
 of none, and a host law of another kind, segment or number of coefficients. A step of a
@@ -422,6 +434,20 @@ A step law has no term for the GPU work of output logprobs. A run with one refus
 request that asks for them with HTTP 400, and the server keeps serving. `fit` refuses a
 record with such a step.
 
+## Encode
+
+    tokenizer: {..., encode: {fixed_s: 6.0e-4, tokens_per_s: 2.5e+6, chars_per_s: 2.5e+6}}  # a placeholder, not a measurement
+
+An encode takes `fixed_s`, its ids over `tokens_per_s` and its text's characters over
+`chars_per_s`. Most of its time goes by the characters: a token of plain words has about 7.6 and
+one of code about 3.5, and takes twice as long. The price is timed on these two and is off outside
+them: a text of 1 character a token, such as digits or Chinese, takes about twice its price, and
+words of 10 or more take 8% to 20% less than theirs. A term without `chars_per_s`, as one timed on
+a single text states, charges every text at that text's characters a token.
+
+A text that repeats few words is priced too long, for the tokenizer keeps the tokens of a word it
+has seen.
+
 ## Output detokenization
 
     tokenizer: {..., decode_stream: {fixed_s: 2.0e-6}}  # a placeholder, not a measurement
@@ -455,9 +481,11 @@ nothing for it, and a run warns of that. A body outside `bytes` is charged by th
 warning.
 
 `vllm_laws.sh tokenizer` times it on vLLM's own API server, with a stand-in for its engine core, and
-states it. It is the CPU time of the server's event loop for completions of token IDs, sent alone
-and in bursts. It leaves out the renderer's pool jobs, whose encodes the `tokenizer` term prices. A
-text or a chat body of as many bytes takes about as long.
+states it. It is the CPU time of the server's event loop for completions sent alone and in bursts: of
+text for a prefill-decode pair, whose router takes no token IDs, and of token IDs for any other
+server. It leaves out the renderer's pool jobs, whose encodes the `tokenizer` term prices. A byte of
+text takes about a third of the time of one of token IDs, so a server sent both is charged too much for
+a long text, about 3 ms for 72,000 tokens of code ([#7163](https://github.com/jgong5/ATOM/issues/7163)).
 
 ## Memory readings
 
