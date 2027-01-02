@@ -787,7 +787,7 @@ Only the DPA cells pass `--enable-dp-attention`, and only their prefill node add
   `fc.in_hipgraph`, which only decode graph capture sets. A prefill step is one of:
   - **a TBO step** (DPA cells only), taken when some DP rank reaches
     `ATOM_TBO_PREFILL_MIN_TOKENS` (8192 by default) and every rank can split
-    (`local_tbo_precompute`, `atom/utils/tbo/ubatching.py`): two microbatches alternate
+    (`prefill_tbo_vote`, `atom/utils/tbo/ubatching.py`): two microbatches alternate
     between a compute and a comm stream joined by events, and `tbo_active()` keeps the
     shared-expert fork off;
   - **any other step with at most 1024 tokens on this rank**: `maybe_dual_stream_forward`
