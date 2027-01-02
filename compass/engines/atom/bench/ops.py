@@ -4855,8 +4855,9 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         publish(store, key, config, run, command, results, into)
         done.update((_point(r), r) for r in results)
         # which ranks ask it is this plan's to say, so the store holds no such mark
-        for point in rested:
-            done[point]["idle"] = point not in asked
+        for point, r in done.items():
+            if point in rested:
+                r["idle"] = point not in asked
         with (out / "plan.jsonl").open("w") as lines:
             for r in done.values():
                 if "refused" not in r:  # a refused point is not in the store
