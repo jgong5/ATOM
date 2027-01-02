@@ -756,6 +756,53 @@ def test_a_recordings_long_prompts_have_cached_text_before_the_longest_alone(
     assert module.LONG / 3 < behind < module.LONG * 2 / 3
 
 
+@pytest.mark.parametrize("seed", ["6588", "7588"])
+def test_a_pairs_recording_ends_on_prompts_without_cached_text(
+    monkeypatch, tmp_path, seed
+):
+    monkeypatch.syspath_prepend(SCRIPTS)
+    import sglang_laws
+    import vllm_laws as module
+
+    sent, long, log = [], module.LONG, tmp_path / "log"
+
+    def urlopen(asked):
+        tokens, rows = map(json.loads(asked.data).get, ("max_tokens", "prompt"))
+        rows = rows if isinstance(rows[0], list) else [rows]
+        sent.extend((tokens, row) for row in rows)
+        choices = [{"token_ids": [0] * tokens}] * len(rows)
+        return io.StringIO(json.dumps({"choices": choices}))
+
+    def drive(layout, calls):
+        sent.clear()
+        monkeypatch.setattr(module, "LONG", calls)
+        module.drive("http://server", "model", seed, str(log), layout)
+        return sent.copy()
+
+    pool = MagicMock()
+    pool.return_value.__enter__.return_value.submit = lambda send, *told: NS(
+        result=lambda: send(*told)
+    )
+    monkeypatch.setattr(module, "ThreadPoolExecutor", pool)
+    monkeypatch.setattr(module.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(sglang_laws, "worded", lambda model: list)
+    for name, few in (("CONCURRENCY", ()), ("COUNTS", (2, 3)), ("BESIDE", ())):
+        monkeypatch.setattr(module, name, few)
+
+    before = drive("pd", 0)
+    assert before == drive("tp2", 0)
+    rows = drive("pd", long)
+    told = re.findall(r"new prompts (.*)", log.read_text())
+    calls, new = [json.loads(call) for call in told], rows[len(before) :]
+    assert rows[: len(before)] == before
+    assert [(1, n) for call in calls for n in call] == [(t, len(r)) for t, r in new]
+    assert len(calls) == long and {*map(len, calls)} == {*range(1, 13)}
+    assert all(2000 <= sum(c) <= 16000 and min(c) >= 100 for c in calls)
+    assert sum(max(c) > 2 * min(c) for c in calls) > long / 2
+    cached = {tuple(row[:9]) for _, row in before}
+    assert len({tuple(row[:9]) for _, row in new} - cached) == len(new)
+
+
 def test_an_encode_timed_on_two_texts_states_a_characters_rate(monkeypatch, tmp_path):
     """Timed on one text, its characters in step with its tokens, it has none of its own."""
     monkeypatch.syspath_prepend(SCRIPTS)

@@ -63,7 +63,10 @@ PROMPTS_BESIDE = (50, 511)
 #: Last, LONG calls of 2 to 6 prompts of 600 new tokens or more at once, 16,000 in all at most,
 #: each beside 1 to 12 requests that decode; half the calls have cached text before their
 #: longest prompt. None has it before a shorter one: vLLM's kernel then loops over it for
-#: the longest prompt's tiles too, a defect no law is to hold.
+#: the longest prompt's tiles too, a defect no law is to hold. At a pair they are instead of
+#: 1 to 12 prompts at once without cached text, 2,000 to 16,000 tokens in all, cut at random:
+#: the sessions and `mixes` put at most two such prompts in a step, too few to outweigh
+#: the law's error on short prompts behind cached text.
 LONG = 120
 #: The seed of the text `tokenizer` times.
 SEED = 5988
@@ -183,6 +186,12 @@ def drive(url: str, model: str, seed: str, log: str, layout: str, rank="") -> No
             send([streams[s][:tokens] for s, tokens in call], DECODES)
             done(f"contexts {[tokens for _, tokens in call]}")
         if layout == "pd":  # no server of a pair runs a prompt beside a decode
+            for _ in range(LONG):
+                count, total = rng.randint(1, 12), _spread(rng, 2000, 16000)
+                ends = sorted(rng.sample(range(100, total - 99, 100), count - 1))
+                new = [end - start for start, end in pairwise([0, *ends, total])]
+                send([text(rng, tokens) for tokens in new], 1)
+                done(f"new prompts {new}")
             return
 
         def short() -> list[list[int]]:
