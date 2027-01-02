@@ -37,7 +37,7 @@ FORM = {"form": "mixed", "operators": OPERATORS, "order": SCHEDULED}
 PREFILL = (9e-3, 4e-6, 2e-4, 4e-9, 5e-9, 6e-7, 1e-6, 2e-6, 1)
 GRAPH = (1e-3, 5e-6, 5e-8, 3e-8, 6e-8, 1)
 EAGER = (3e-3, 2e-5, 4e-8, 3e-8, 6e-8, 1)
-PREFILL = dict(zip(engine_columns("prefill", SCHEDULED), PREFILL))
+PREFILL = dict(zip(engine_columns("prefill"), PREFILL))
 GRAPH, EAGER = (dict(zip(ENGINE_COLUMNS["eager"], c)) for c in (GRAPH, EAGER))
 KNOWN = {"prefill": PREFILL, "graph": GRAPH, "eager": EAGER}
 #: The query tokens that fill the card.
@@ -142,7 +142,7 @@ def test_a_prompt_step_costs_its_longest_context_beside_the_longer_of_it_and_its
     }.items():
         view = _prompt(*chunks)
         counts = engine_counts(view, Operators(OPERATORS), 1, SCHEDULED, FILL)
-        columns = engine_columns("prefill", SCHEDULED)
+        columns = engine_columns("prefill")
         told = dict(zip(columns, counts))
         counted = told["longest_cached"], told["longest_excess"]
         assert counted == pytest.approx(longest)
