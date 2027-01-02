@@ -140,14 +140,12 @@ def test_a_copied_bundle_replays_its_deployment_s_configuration_and_variables(
 ):
     """Each side names a table of one file name, the prefill's variables a
     topology file by a relative path too and its instances' ``--env`` a third
-    table; the replay, its bundle at a path with a space, finds each side's own
-    once all of them are gone, the decode's one link to a name with a space."""
+    table, which wins over the side's; the replay, its bundle at a path with a
+    space, finds each instance's once all of them are gone, the decode's one a
+    link to a name with a space. A word naming no file is carried as it is."""
     monkeypatch.setattr(test_deploy_sh, "UNTIL_S", WAIT_S)
-    bf16, fp8, topo = (
-        "AITER_CONFIG_GEMM_BF16",
-        "AITER_CONFIG_GEMM_FP8",
-        "NCCL_TOPO_FILE",
-    )
+    bf16, fp8 = "AITER_CONFIG_GEMM_BF16", "AITER_CONFIG_GEMM_FP8"
+    topo = "NCCL_TOPO_FILE"
     named = tmp_path / "named"
     for side in ("prefill", "decode", "own"):
         (named / side).mkdir(parents=True)
@@ -156,16 +154,15 @@ def test_a_copied_bundle_replays_its_deployment_s_configuration_and_variables(
     linked.symlink_to("t u.csv")
     (named / "topo.xml").write_text("topo")
     table = {d.name: f"{d}/table.csv" for d in named.iterdir() if d.is_dir()}
-    own = ["--env", f"{fp8}={table['own']}"]
+    own = ["--env", f"{bf16}={table['own']}"]
     nics = [["--env", f"NCCL_IB_HCA=rdma{k}", *own] for k in (0, 1)]
     words, env = deployment(tmp_path, planted, nics)
     env["PREFILL_ENV"] += f" {bf16}={table['prefill']} {topo}=named/topo.xml"
-    env["DECODE_ENV"] += f" {bf16}={table['decode']}"
+    env["DECODE_ENV"] += f" {bf16}={table['decode']} {fp8}=/gone"
     sha = {k: hashlib.sha256(k.encode()).hexdigest() for k in (*table, "topo")}
     tables = {k: f"sha256:{digest[:16]}" for k, digest in sha.items()}
-    prefill = {bf16: tables["prefill"], fp8: tables["own"], topo: sha["topo"]}
-    keyed(tmp_path, "prefill", prefill)
-    keyed(tmp_path, "decode", {bf16: tables["decode"]})
+    keyed(tmp_path, "prefill", {bf16: tables["own"], topo: sha["topo"]})
+    keyed(tmp_path, "decode", {bf16: tables["decode"], fp8: "/gone"})
     source, ran, routed = served(tmp_path / "source", words, env)
     b = tmp_path / "b"
 
@@ -177,9 +174,11 @@ def test_a_copied_bundle_replays_its_deployment_s_configuration_and_variables(
     assert [own[4:6] for own in manifest["sides"]["prefill"]["instances"]] == [
         own[:2] for own in nics
     ]
-    decode = ["--env", f"{bf16}=inputs/t u.csv"]
+    decode = ["--env", f"{bf16}=inputs/t u.csv", "--env", f"{fp8}=/gone"]
     assert manifest["sides"]["decode"]["instances"] == [decode]
-    assert manifest["env"]["SEED"] == env["SEED"]
+    assert {k: manifest["env"][k] for k in ("PREFILL_ENV", "DECODE_ENV", "SEED")} == {
+        k: env[k] for k in ("PREFILL_ENV", "DECODE_ENV", "SEED")
+    }
     assert str(named) not in json.dumps(manifest["sides"])
     assert manifest["env"]["COMPASS_SIM_ROUTER_LOG"] == "inputs/router.log"
     assert manifest["router"][-2:] == ["--model-path", bundle.MODEL]
@@ -220,11 +219,9 @@ def test_a_copied_bundle_replays_its_deployment_s_configuration_and_variables(
         assert {k: seen[name].get(k) for k in keys} == {
             k: variables.get(k) for k in keys
         }, name
-        files = {k: Path(seen[name][k]) for k in (bf16, fp8, topo) if k in variables}
+        files = {k: Path(seen[name][k]) for k in (bf16, topo) if k in variables}
         assert {k: path.read_text() for k, path in files.items()} == (
-            {bf16: "decode"}
-            if name == "decode"
-            else {bf16: "prefill", fp8: "own", topo: "topo"}
+            {bf16: "decode"} if name == "decode" else {bf16: "own", topo: "topo"}
         ), name
     for start in (routed, router):
         argv = start["argv"]
@@ -307,23 +304,14 @@ REFUSED = {
         ["refuses the run switch COMPASS_HOST_QUEUE"],
     ),
     "bundle": ([], ["--bundle", "x"], {}, ["export refuses --bundle: its replay"]),
-    "a side's RCCL file": (
-        [],
-        [],
-        {"DECODE_ENV": "NCCL_DEBUG=WARN NCCL_CONF_FILE=/etc/rccl.conf"},
-        ["export refuses NCCL_CONF_FILE=/etc/rccl.conf: ", "DECODE_ENV"],
-    ),
-    "a side's RCCL file that is none": (
-        [],
-        [],
-        {"PREFILL_ENV": "NCCL_CONF_FILE=/"},
-        ["export refuses NCCL_CONF_FILE=/: ", "drop the word where it names no file"],
-    ),
-    "an instance's RCCL file": (
+    "an RCCL file of a side's or an instance's": (
         ["--env", "NCCL_CONF_FILE=rccl.conf"],
         [],
-        {},
-        ["export refuses NCCL_CONF_FILE=rccl.conf: ", "--env"],
+        {"PREFILL_ENV": "NCCL_CONF_FILE=/", "DECODE_ENV": "A=1 NCCL_CONF_FILE=/r.conf"},
+        [
+            "refuses NCCL_CONF_FILE=/ NCCL_CONF_FILE=/r.conf NCCL_CONF_FILE=rccl.conf:",
+            "drop the word where it names no file",
+        ],
     ),
 }
 
