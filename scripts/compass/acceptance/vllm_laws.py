@@ -462,10 +462,10 @@ def api_server(model: str, out: Path, sock: socket.socket) -> None:
     uvloop.run(entry.run_server_worker("", sock, args, engine))
 
 
-def intake_term(model: str, alone: list[int], bursts: list[int]) -> tuple:
+def intake_term(model: str, alone: list[int], bursts: list[int], text=list) -> tuple:
     """The ``http_intake`` term of vLLM's API server on this host, or None, and what to
-    print of it: by completions of `alone` tokens each, one after another and in a drawn
-    order, and then `bursts` of that many at once."""
+    print of it: by completions of `alone` tokens each, as `text` makes their prompts, one
+    after another and in a drawn order, and then `bursts` of that many at once."""
     from sglang_laws import PROMPT, _body, complete
 
     from compass.cost.records import INTAKE_RECORD
@@ -478,7 +478,7 @@ def intake_term(model: str, alone: list[int], bursts: list[int]) -> tuple:
         draws = [
             [rng.randrange(1000, 100000) for _ in range(tokens)] for _ in range(count)
         ]
-        complete(address, [_body(model, draw, count) for draw in draws])
+        complete(address, [_body(model, text(draw), count) for draw in draws])
 
     with tempfile.TemporaryDirectory() as out:
         # A request waits on the socket for the server to start, and ends with it.
@@ -552,7 +552,8 @@ def tokenizer(model: str, laws: str, at: str) -> None:
         for token in ids[:ANSWER]:
             output.update([token], False)
         streamed.append((time.perf_counter() - began) / len(ids[:ANSWER]))
-    intake, told = intake_term(model, TAKEN, BURSTS)
+    sent = words if entry["key"].get("kv_role") else list  # as `loops` sends them
+    intake, told = intake_term(model, TAKEN, BURSTS, sent)
     print(f"http_intake{'' if intake else ' not stated'}: {told}")
     entry.pop("http_intake", None)  # an earlier timing's
     entry |= {"http_intake": intake} if intake else {}

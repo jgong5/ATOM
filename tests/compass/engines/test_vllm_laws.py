@@ -285,18 +285,24 @@ def test_of_two_requests_sent_at_once_the_short_one_reaches_the_engine_first(tmp
     assert short[1] < long[1]
 
 
-def test_vllms_own_api_server_gives_the_term_a_run_may_state(monkeypatch):
+# A body has five bytes or more a token ID, and two a token of this text.
+@pytest.mark.parametrize(
+    "text, least, most", [(list, 5, 9), (lambda ids: " a" * len(ids), 2, 3)]
+)
+def test_vllms_own_api_server_gives_the_term_a_run_may_state(
+    monkeypatch, text, least, most
+):
     pytest.importorskip("vllm")
     monkeypatch.syspath_prepend(SCRIPTS)
     from vllm_laws import intake_term
 
     lengths = [100, 20000, 60000] * 4
-    term, told = intake_term(os.environ["COMPASS_TEST_QWEN3_8B"], lengths, [8, 8])
+    term, told = intake_term(os.environ["COMPASS_TEST_QWEN3_8B"], lengths, [8, 8], text)
     assert term, told
     # Of another form than a run file takes, it is refused.
     serve_laws.tokenizer_alone({"host": json.loads(json.dumps({"http_intake": term}))})
     low, high = term["bytes"]
-    assert low < 1000 and 60000 * 5 < high
+    assert low < 1000 and 60000 * least < high < 60000 * most
     assert term["fixed_s"] > 0 and term["per_byte_s"] > 0
 
 
