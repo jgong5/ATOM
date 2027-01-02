@@ -297,8 +297,8 @@ steps are extrapolated. Record two such serves, for `fit` to pick `k` by.
 **Each request count of decodes has its own constant and slopes**
 ([#7095](https://github.com/jgong5/ATOM/issues/7095)), as each rung of ATOM's law has: one vector on them all is
 wrong at many requests, as [topic 20](../../../atom/compass/design/20_engine_neutral_refactor.md#the-step-laws-columns-on-sglang-and-vllm)
-shows. `fit`'s held-out report also prices by `eager` a count with too few steps for a vector once a span is held
-out: in the prefill-decode pair's, ten steps of 31 requests, 14.0% high at the median.
+shows. `fit`'s held-out report also prices by `eager` a count with too few steps for a vector once a span is
+held out.
 
 Record each request count the simulated serve reaches, in more than six steps, and over its contexts: a count's
 vector knows those of its own steps alone, and prices a step outside them too, at times worse than `eager` would
