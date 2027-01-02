@@ -3074,6 +3074,50 @@ def test_a_stop_s_inf_grant_to_the_loop_s_own_charge_ends_its_run(monkeypatch):
     loop.close()
 
 
+#: A timer set for `ROUNDS_UP` at `SET_AT`: the instant recomputed from its
+#: timeout, `SET_AT + (ROUNDS_UP - SET_AT)`, is one unit in the last place later.
+SET_AT, ROUNDS_UP = 1.0043051054687502, 6.00224410546875
+
+
+def _fired_rounding_up() -> list[float]:
+    """When the timer fires, after one a second earlier is set and cancelled."""
+    loop, fired = CompassEventLoop(), []
+
+    def arm():
+        assert SET_AT + (ROUNDS_UP - SET_AT) == math.nextafter(ROUNDS_UP, INF)
+        loop.call_at(ROUNDS_UP - 1, fired.append, None).cancel()
+        loop.call_at(ROUNDS_UP, lambda: fired.append(loop.time()))
+
+    loop.call_at(SET_AT, arm)
+    loop.run_forever()
+    loop.close()
+    return fired
+
+
+@pytest.mark.parametrize("lp", ["0", "1", "2"])
+def test_a_timer_whose_recomputed_instant_rounds_up_fires_at_its_own(
+    run, monkeypatch, lp
+):
+    monkeypatch.setenv(LP_PLACE_ENV, lp)
+    _idle_traffic(run)
+    assert _fired_rounding_up() == [ROUNDS_UP]
+    assert [msg[1] for msg in run.conn.sent] == [SET_AT, ROUNDS_UP, INF]
+
+
+def test_a_grant_just_under_a_timer_does_not_fire_it(monkeypatch):
+    """A grant half of asyncio's clock resolution early, another LP's event."""
+    early, stop = ROUNDS_UP - 5e-10, Released()
+    stop.stopped = True
+    grants = [(g, Released()) for g in (SET_AT, early, ROUNDS_UP)] + [(INF, stop)]
+    sent, conn = [], SimpleNamespace(recv=lambda: grants.pop(0))
+    conn.send = sent.append
+    rt = LPRuntime(FRONTEND, TABLE, conn)
+    rt.start_run()
+    monkeypatch.setattr(clock, "_installed", rt)
+    assert _fired_rounding_up() == [ROUNDS_UP]
+    assert [msg[1] for msg in sent] == [SET_AT, ROUNDS_UP, ROUNDS_UP, INF]
+
+
 def test_a_stop_signal_after_the_run_s_end_cancels_what_uvicorn_still_serves(
     run, caplog, monkeypatch
 ):

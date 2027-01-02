@@ -1793,6 +1793,10 @@ class CompassSelector(selectors.DefaultSelector):
         station = loop.executor.station
         # `timeout` is in time() units: it expires on the LP clock.
         deadline = math.inf if timeout is None else loop.time() + max(timeout, 0)
+        if loop._scheduled:
+            # That sum can round above the earliest timer's own instant, past
+            # which the clock is not asked to go.
+            deadline = min(deadline, loop._scheduled[0].when())
         if loop.lp == 2 and timeout == 0:
             # COMPASS_LP_PLACE=2: a callback is ready; the frames ended since
             # the last iteration are handed over now: a due one's callbacks run
