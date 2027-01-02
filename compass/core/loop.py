@@ -598,8 +598,14 @@ class Station:
         with self.cv:
             if self.shared is not None:
                 return self.shared.busy_at(t)
+            return self.free_at(t) > t
+
+    def free_at(self, t: float) -> float:
+        """The first instant from `t` that no locked section covers: `t`
+        itself under the shared lock, where work of no length waits for none."""
+        with self.cv:
             i = bisect.bisect_right(self.gil_busy, (t, math.inf))
-            return i > 0 and self.gil_busy[i - 1][1] > t
+            return max(t, self.gil_busy[i - 1][1]) if i else t
 
     def _reproject(self) -> dict:
         """Under the shared lock: set each placed job's completion to the one
@@ -1360,6 +1366,13 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
             if not h._cancelled and getattr(h._callback, "__func__", None) is not post:
                 t = min(t, h._when)
         return max(now, t)
+
+    def take_lock(self, *_read) -> None:
+        """What a cancel takes of this loop: no time of its own, but the
+        interpreter lock, which it waits for as a request's intake does."""
+        station, now = self.executor.station, self.rt.now
+        if self.rt.in_run and station is not None and station.free_at(now) > now:
+            self.rt.advance_to(station.free_at(now))
 
     def settle(self, key) -> None:
         self.unsettled.discard(key)
@@ -2913,6 +2926,8 @@ class HttpChannel:
                                     partial(self._uv_charge, loop, at, nbytes)
                                     if charged
                                     else _no_read_charge
+                                    if cancelled is None
+                                    else loop.take_lock
                                 ),
                                 read_in,
                                 # a hang-up takes none: it closes its request's own
@@ -2928,6 +2943,8 @@ class HttpChannel:
                     relayed = cancelled is not None and relay_in is not None
                     if relayed and (least := self._cancel_s(rt, relay_in)):
                         charge(least)
+                    elif cancelled is not None and not uv:
+                        loop.take_lock()
                     if self.intake is not None and cancelled is None and not uv:
                         fixed, _, idle = self.intake
                         if arrival >= self.intake_end:
@@ -3307,8 +3324,7 @@ def _new_conn(scope) -> bool:
 
 
 def _no_read_charge(read: UvRead, n: int) -> None:
-    """`UvRead.charge` of a request whose reads cost nothing: a cancel, or
-    any request with no ``http_intake`` term."""
+    """`UvRead.charge` of a request with no ``http_intake`` term."""
 
 
 def _one_message(body: list[dict]) -> list[dict]:
