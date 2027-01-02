@@ -386,10 +386,9 @@ RCCL's rule. A simulated start reads only `interconnect.network_card` of the run
 left out, it means no AINIC, and the run loads a law recorded on other cards, or on none,
 without a refusal. Any other value is refused by name at those widths.
 
-A law an older Compass recorded may need
-recording again. One whose key misses a variable that was set still prices a start without
-it. One whose key states a buffer's variable at its default, such as `RCCL_CE_ALLREDUCE` at
-`0`, refuses every start.
+A law an older Compass recorded may need recording again. One whose key misses a variable
+that was set still prices a start without it. One whose key states a buffer's variable at
+its default, such as `RCCL_CE_ALLREDUCE` at `0`, refuses every start.
 The start is eager. Refused too: one law without the
 other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two nodes or
 of none, and a host law of another kind, segment or number of coefficients. A step of a
