@@ -12,7 +12,7 @@ import logging
 import os
 import re
 import sys
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, patch
@@ -757,21 +757,17 @@ def test_a_recordings_long_prompts_have_cached_text_before_the_longest_alone(
 
 
 @pytest.mark.parametrize("seed", ["6588", "7588"])
-def test_a_pairs_recording_ends_on_prompts_without_cached_text(
-    monkeypatch, tmp_path, seed
-):
+def test_a_pairs_recording_ends_on_uncached_prompts(monkeypatch, tmp_path, seed):
     monkeypatch.syspath_prepend(SCRIPTS)
-    import sglang_laws
     import vllm_laws as module
 
     sent, long, log = [], module.LONG, tmp_path / "log"
 
     def urlopen(asked):
-        tokens, rows = map(json.loads(asked.data).get, ("max_tokens", "prompt"))
-        rows = rows if isinstance(rows[0], list) else [rows]
-        sent.extend((tokens, row) for row in rows)
-        choices = [{"token_ids": [0] * tokens}] * len(rows)
-        return io.StringIO(json.dumps({"choices": choices}))
+        body = json.loads(asked.data)
+        sent.extend((body["max_tokens"], row) for row in body["prompt"])
+        choice = {"token_ids": [0] * body["max_tokens"]}
+        return io.StringIO(json.dumps({"choices": [choice] * len(body["prompt"])}))
 
     def drive(layout, calls):
         sent.clear()
@@ -779,22 +775,19 @@ def test_a_pairs_recording_ends_on_prompts_without_cached_text(
         module.drive("http://server", "model", seed, str(log), layout)
         return sent.copy()
 
-    pool = MagicMock()
-    pool.return_value.__enter__.return_value.submit = lambda send, *told: NS(
-        result=lambda: send(*told)
-    )
-    monkeypatch.setattr(module, "ThreadPoolExecutor", pool)
+    # One thread, so that the prompts of a call come in its order.
+    monkeypatch.setattr(module, "ThreadPoolExecutor", lambda _: ThreadPoolExecutor(1))
     monkeypatch.setattr(module.urllib.request, "urlopen", urlopen)
-    monkeypatch.setattr(sglang_laws, "worded", lambda model: list)
+    monkeypatch.setattr("sglang_laws.worded", lambda model: lambda prompt: [prompt])
     for name, few in (("CONCURRENCY", ()), ("COUNTS", (2, 3)), ("BESIDE", ())):
         monkeypatch.setattr(module, name, few)
 
     before = drive("pd", 0)
     assert before == drive("tp2", 0)
     rows = drive("pd", long)
-    told = re.findall(r"new prompts (.*)", log.read_text())
-    calls, new = [json.loads(call) for call in told], rows[len(before) :]
     assert rows[: len(before)] == before
+    new = rows[len(before) :]
+    calls = [json.loads(c) for c in re.findall(r"new prompts (.*)", log.read_text())]
     assert [(1, n) for call in calls for n in call] == [(t, len(r)) for t, r in new]
     assert len(calls) == long and {*map(len, calls)} == {*range(1, 13)}
     assert all(2000 <= sum(c) <= 16000 and min(c) >= 100 for c in calls)
