@@ -250,6 +250,36 @@ def test_the_split_reads_both_sides_steps_in_the_order_run(monkeypatch, tmp_path
     assert [round(1e3 * s) for *_, s in ran] == [1, 2, 3, 4, 5, 6, 7]
 
 
+@pytest.mark.parametrize(
+    "seconds, code, verdict",
+    [
+        # The simulated figure, 1.0, is the first serve's.
+        ((1.0, 1.11, 1.0), 4, "ungradeable"),
+        # It is within 10% of two serves, and 12% from the third.
+        ((1.05, 1.06, 1.136), 3, "outside"),
+        ((1.0, 1.08, 1.0), 0, "inside the real spread"),
+        ((1.05, 1.06, 1.05), 0, "within target"),
+        ((1.0,), "grade: takes three", None),
+    ],
+)
+def test_real_serves_of_one_load_are_graded_together(
+    monkeypatch, tmp_path, capsys, seconds, code, verdict
+):
+    monkeypatch.syspath_prepend(SCRIPTS)
+    from sglang_laws import grade
+
+    for i, ttft in enumerate((1.0, *seconds)):
+        (tmp_path / f"{i}").mkdir()
+        told = {"stream": 0, "left": 0, "inputs": 9, "outputs": 2, "streams": 1}
+        told |= {"from": 0, "ttft": ttft, "decode": 10}
+        (tmp_path / f"{i}/streams.jsonl").write_text(json.dumps(told))
+    with pytest.raises(SystemExit) as ended:
+        grade(*(str(tmp_path / f"{i}") for i in range(len(seconds) + 1)))
+    assert str(ended.value.code).startswith(str(code))
+    shown = capsys.readouterr().out
+    assert verdict is None or f", {verdict}" in shown.splitlines()[2]
+
+
 def test_a_step_kind_the_host_laws_do_not_price_ends_the_run():
     with pytest.raises(ValueError, match="host laws price no decode step"):
         plugin._host_seconds({"prefill": SEGMENTS["prefill"]}, DECODE)
