@@ -311,6 +311,13 @@ def test_a_step_reads_its_drafter_s_graph_as_draft_terms(batch, shape):
             g(1, 8, 8),
             "a step that decodes a row of other than 2",
         ),
+        # A drafter of 3 verifies fewer where every row does: 3, were they alike.
+        (
+            view((3, 9, True), (2, 9, True)),
+            3,
+            g(1, 8, 8),
+            "a row of other than 3 tokens, the most a row of it verifies under a",
+        ),
         # On a token graph of 4 rows at rung 4: packed, not padded to 2 a row.
         (
             replace(view(*[(q, 9, True) for q in (2, 1, 1)], rung=4), decode_tokens=4),
@@ -327,7 +334,13 @@ def test_a_step_reads_its_drafter_s_graph_as_draft_terms(batch, shape):
         ),
         (VERIFY, 1, None, "over 2 sequences for its drafter"),
     ],
-    ids=["unverified-row", "token-graph", "short-token-graph", "uncaptured-drafter"],
+    ids=[
+        "unverified-row",
+        "unlike-short-rows",
+        "token-graph",
+        "short-token-graph",
+        "uncaptured-drafter",
+    ],
 )
 def test_a_step_under_a_drafter_with_no_draft_to_price_is_refused_by_name(
     batch, drafts, drafted, named

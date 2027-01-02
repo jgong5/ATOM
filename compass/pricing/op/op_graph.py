@@ -489,10 +489,10 @@ def step_shape(
     (`verified`), is refused."""
     if not all(decode for _, decode in rows):
         return "prefill", sum(q for q, _ in rows), len(rows)
-    if any(q != verified(rows, drafts) + 1 for q, _ in rows):
+    if any(q != (most := verified(rows, drafts) + 1) for q, _ in rows):
         raise ValueError(
-            f"decodes a row of other than {drafts + 1} tokens, which a drafter "
-            f"of {drafts} verifies"
+            f"decodes a row of other than {most} tokens, the most a row of it "
+            f"verifies under a drafter of {drafts}"
             if drafts
             else "decodes more than one token in a row: a speculative decode step "
             "is not captured"
