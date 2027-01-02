@@ -1598,17 +1598,18 @@ serves all of them, and a per-rank walk compiles nothing more.
   parked decode, one count to each rank a round. A tuned config is selected by the token
   count, and only a walk over every count reaches every config with certainty. Count t is
   covered by any rank's prefill step of t tokens that TBO did not split, since a split
-  step runs its halves, not t. A round TBO would split leaves one rank without a row
-  ([Ruling on #2689](https://github.com/jgong5/ATOM/issues/2689#issuecomment-6595541171)),
-  because the plan still counts on an idle rank to keep the round whole. ATOM splits it
-  all the same: an idle rank counts as able to split
-  (`atom/utils/tbo/ubatching.py::sync_dp_metadata`), and only a decoding rank prevents it.
-  The round's token counts then run as halves, and stay uncovered until
-  [#7145](https://github.com/jgong5/ATOM/issues/7145). On #975's cell a
-  round past `ATOM_TBO_PREFILL_MIN_TOKENS` carries seven counts, not eight.
+  step runs its halves, not t. A round TBO would split gives one rank a row of one token
+  instead of a count: one token cannot be cut, so the rank prevents the split without a
+  parked decode. An idle rank does not prevent it
+  (`atom/utils/tbo/ubatching.py::sync_dp_metadata`), so the slot is not left empty, as the
+  [Ruling on #2689](https://github.com/jgong5/ATOM/issues/2689#issuecomment-6595541171)
+  had it while an idle rank did. On #975's cell a round past
+  `ATOM_TBO_PREFILL_MIN_TOKENS` carries seven counts, not eight, and one such row.
   With no decode running the delayer fires for whichever
   ranks have arrived and the rest follow a few steps later (`FIRE (nodecode)`): 1 to 3
-  prefill groups a round on #2687's probe.
+  prefill groups a round on #2687's probe. A group that runs without the one-token row
+  can still split, and its counts are resent
+  ([#7157](https://github.com/jgong5/ATOM/issues/7157)).
 - **B: designed compositions**, because a token count does not select the alignment and
   divisibility keys. Lockstep steps, one designed point per rank, over the full product
   of:
@@ -1624,9 +1625,8 @@ serves all of them, and a per-rank walk compiles nothing more.
     inside a row as readily as between two, so one row of two tokens or more splits too;
     a decoding rank prevents the split and an idle one does not
     (`atom/utils/tbo/ubatching.py::sync_dp_metadata`). The plan predicts every step's
-    split, a chunked row's included (`compass.engines.atom.features.tbo_split`), but
-    still counts an idle rank as preventing it (#7145). With the short row first
-    the cut falls inside the second row, so the second micro-batch starts on
+    split, a chunked row's included (`compass.engines.atom.features.tbo_split`).
+    With the short row first the cut falls inside the second row, so the second micro-batch starts on
     the second sequence. TBO
     on therefore takes two orders: the short row first, and swapped, every rank's
     first row past the minimum, so the cut falls inside it at every offset mod 16 and the

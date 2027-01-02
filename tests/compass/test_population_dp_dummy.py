@@ -64,6 +64,19 @@ def test_a_prefill_dummy_s_shape_is_listed_as_the_op_backend_reads_it(tmp_path, 
     assert list(map(str, asked)) == want
 
 
+@pytest.mark.parametrize("stated", [{"moe_tokens": 9002}, {}], ids=["now", "older"])
+def test_a_dummy_beside_a_split_prefill_lists_its_micro_batches(tmp_path, stated):
+    # 9000 tokens pass the default minimum, and ATOM runs the idle rank at 1 + 1;
+    # a record that states no `moe_tokens` ran it at one token, unsplit.
+    peer = {"rows": [[9000, 9000, False]], "moe_rows": 9002} | stated
+    dummy = {"rows": [[1, 1, False]], "is_dummy_run": True, "moe_rows": 9002} | stated
+    listed = set(map(str, population_shapes([_record(tmp_path, peer, dummy)], True)))
+    want = {"prefill T=4500 B=1 G=4501", "prefill T=1 B=1 G=4501"}
+    if not stated:
+        want = {"prefill T=9000 B=1 G=9002", "prefill T=1 B=1 G=9002"}
+    assert listed == want
+
+
 @pytest.mark.parametrize(
     "dummy", [{"rows": [[1, 1, True]]}, {}], ids=["decode-row", "no-row"]
 )

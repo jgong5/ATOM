@@ -398,7 +398,7 @@ def test_client_sh_sweeps_a_cell_and_after_the_stop_keeps_its_coverage(tmp_path)
 
 def test_client_sh_plans_two_batch_overlap_by_the_servers_variables(tmp_path):
     # The server splits a step at 4 tokens, this process at its default, past
-    # the budget: from the round of 3 and 4 on, rank 1 has no row.
+    # the budget: from the round of 3 and 4 on, rank 1 has a row of one token.
     done, _, out = _client(
         tmp_path,
         "r",
@@ -411,8 +411,9 @@ def test_client_sh_plans_two_batch_overlap_by_the_servers_variables(tmp_path):
     )
     assert done.returncode == 0, done.stdout + done.stderr
     points = json.loads((out / sweep.STATE).read_text())["points"]
-    assert [(p[0], p[5]) for p in points] == [(0, 0), (1, 0)] + [
-        (0, k) for k in range(1, 7)
+    counts = [(p[5], p[0], sum(q for q, _ in p[1])) for p in points]
+    assert counts == [(0, 0, 1), (0, 1, 2)] + [
+        (k, *row) for k in range(1, 7) for row in ((0, k + 2), (1, 1))
     ]
 
 
