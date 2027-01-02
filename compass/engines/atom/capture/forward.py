@@ -576,7 +576,8 @@ class _Recorder(TorchDispatchMode):
     What is not ATOM's work at the traced shape goes to `left_out`, with why.
     `creating` is the role a storage allocated now takes; `roles` holds every
     role given so far. `stated` is what an op of each kind recorded now
-    states beside its arguments (`ir.Op.stated`), by its name.
+    states beside its arguments (`ir.Op.stated`), by its name, and `latent`
+    what an MLA attention's or its indexer's does, by its layer's key (`_latent`).
 
     A raw Triton or FlyDSL launch lifts to the function that issues it: past
     the kernel languages' own frames, closures and generic launchers (the
@@ -602,6 +603,7 @@ class _Recorder(TorchDispatchMode):
         self.contexts, self.modules, self.roles = contexts, {}, {}
         self.creating, self.on, self.fake_mode = None, False, fake_mode
         self.stated, self.runner, self.replayed = {}, None, set()
+        self.latent = {}
         self.launchers, self.languages = set(), ()
         self.replaying = None  # the kernels a replay launched, while one runs
         self.counted = None  # what a size the step's data sets counts, if stated
@@ -884,7 +886,8 @@ class _Recorder(TorchDispatchMode):
             args = tuple((slot, self._arg(value)) for slot, value in slots.items())
             ref = next((v for _, v in args if type(v) is ir.ContextRef), None)
             stream = driverless.current[0].stream_id
-            stated = self.stated.get(name, ())
+            layer = slots.get("layer_name") or slots.get("k_cache_prefix")
+            stated = self.stated.get(name) or self.latent.get(layer, ())
             return ir.Op(name, kind, args, out_shapes, stream, ref, stated)
         except (TypeError, ValueError, RecursionError) as exc:
             raise ValueError(
@@ -1962,6 +1965,43 @@ def _drafter(runner, recorder):
     return drafter.mtp_k, [drafter.model]
 
 
+def _latent(models) -> dict:
+    """What an MLA attention leaf and its indexer's each state, by the key their
+    call names their layer with: as `modules`, the step roofline's `Module`s of
+    what the leaf runs (`run.modules.walk`), each by its fields off their default.
+    The leaf is passed no head count, no-rope width, or format of the projections
+    it runs. Each attention is walked apart, so that no field names its layer. One
+    the walk does not classify is stated too, for the pricing to refuse."""
+    from compass.cost.work import UNCLASSIFIED, Module
+    from compass.engines.atom.run.modules import walk
+
+    def given(m):
+        held = ((f, getattr(m, f.name)) for f in dataclasses.fields(Module))
+        return tuple((f.name, value) for f, value in held if value != f.default)
+
+    stated = {}
+    holders = (m for model in models for m in model.modules())
+    for holder, attn in ((h, a) for h in holders for a in h.children()):
+        if not getattr(attn, "use_mla", False):
+            continue
+        impl, indexer = attn.impl, attn.indexer
+        runs = attn, impl.rotary_emb, impl.q_proj, impl.kv_b_proj, impl.o_proj
+        leaves = {attn.layer_name: runs}
+        if indexer is not None:
+            leaves[indexer.k_cache.prefix] = (indexer,)
+        tree = torch.nn.ModuleDict({"attention": holder})
+        found, names = walk(tree), {id(m): n for n, m in tree.named_modules()}
+        for key, modules in leaves.items():
+            own = {names.get(id(m)) for m in modules}
+            own = [
+                given(m)
+                for m in found
+                if m.kind == UNCLASSIFIED or m.name.removesuffix(".topk") in own
+            ]
+            stated[key] = (("modules", tuple(own)),)
+    return stated
+
+
 def _parts(items):
     """A traced step's `items` by part, each its own graph: the target's, a
     block drafter's draft-KV pass between its two marks on a step that
@@ -2279,6 +2319,7 @@ class Tracer:
         recorder.modules = {id(m): n for n, m in runner.model.named_modules() if n}
         self.drafts, drafted = _drafter(runner, recorder)
         models = [runner.model, *drafted]
+        recorder.latent = _latent(models)
         weights = map(_storage, (w for m in models for w in _weights(m)))
         recorder.roles = dict.fromkeys(weights, ir.Role.WEIGHT)
         self.stateful = holds_per_request_state(config)

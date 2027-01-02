@@ -1117,6 +1117,15 @@ Owner's [ruling on #1489](https://github.com/jgong5/ATOM/issues/1489#issuecommen
   that holds as many rows, in a point holding every ratio's compressor; elsewhere, or
   where none or both do, it refuses the key by name until its shape is traced again
   ([#3235](https://github.com/jgong5/ATOM/issues/3235), #3321).
+  An MLA layer's attention leaf (`use_mla`) and a sparse MLA's
+  `aiter.sparse_attn_indexer.default` state `modules`: the step roofline's modules of
+  what the leaf runs, as its walk of that one layer reads them (`capture.forward._latent`).
+  The attention's are its rotary embedding, query and output projections, up-projection
+  and attention; the indexer's its scoring and top-k. The leaf is passed the latent Q and
+  KV, so neither its head count nor the projections' formats can be read off its
+  arguments, and the op level counts what it states
+  ([#7161](https://github.com/jgong5/ATOM/issues/7161),
+  [#7162](https://github.com/jgong5/ATOM/issues/7162)).
 
 Under capture an opaque leaf runs only its fake implementation (the two MoE wrappers,
 DeepSeek-V4's attention and V4.1's guarded ops aside, below), so its ambient reads stay
