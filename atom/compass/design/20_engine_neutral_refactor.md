@@ -1815,7 +1815,8 @@ launches.
 S3's check has V1's bounds. A batch that cannot be held is refused, not priced on trust.
 S5 does V5's work at TP1. [#6180](https://github.com/jgong5/ATOM/issues/6180) does it at TP2, at
 DP2 x TP1 and for each side of a TP1 prefill-decode pair, each on its own recordings. Only TP2
-meets the bar: the pair misses it at 32 streams (#7025), DP2 at 8 and on unequal ones (#7061).
+meets the bar: the pair misses it at 32 streams and, with Mooncake's wait (#7131) taken away, there and
+on unequal ones (#7132), DP2 at 8 and on unequal ones (#7061).
 `scripts/compass/acceptance/README.md` states each one's errors.
 
 **S5's bar.** TTFT p90, TPOT p90 and throughput of the simulated run, each within 10% of a

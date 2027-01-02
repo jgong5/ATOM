@@ -288,6 +288,10 @@ drivers refuse its queue pairs: leave such a driver out of `MVP_RUN_ARGS` for
 SGLang, and the log says `Found 0 HCAs`. Should the HIP copies fail,
 `MVP_RUN_ARGS="-e MC_FORCE_TCP=1"` sends everything by TCP.
 
+By default those copies wait for the prompt steps the prefill server has queued, a fault of Mooncake's that the
+simulated pair does not have ([#7131](https://github.com/jgong5/ATOM/issues/7131)). Compare a pair under load with
+`MVP_RUN_ARGS="-e MC_HIP_NUM_STREAMS=1"`, which took the wait away in both serves run so.
+
 At `dp2` the real SGLang prefill server needs a fix that v1.0.0 lacks and v1.0.1
 has: without it, the requests its second DP rank takes fail with HTTP 500.
 `mvp_env.sh` installs it from the `compass` branch of `jgong5/sglang`, so a container
@@ -524,6 +528,7 @@ Each cell holds the conversation, 1, 8 and 32 streams, and the unequal streams:
 | DP2, 2 | +4.4, +0.1, **+14.0**, +3.7, **+100.0** | -1.5, -1.0, -2.4, +2.7, -9.4 | -0.5, +0.6, -0.1, -0.4, +2.4 |
 | DP2, 3 | +4.3, +0.2, **+13.8**, +3.7, -0.5 | -1.6, -1.0, -2.4, +2.7, -4.0 | -0.6, +0.5, -0.2, -0.4, +2.8 |
 | prefill-decode | -0.5, +1.5, +2.4, -7.1, -9.5 | -0.8, +0.3, -2.5, **-15.0**, +0.5 | +0.8, -0.5, -0.0, **+18.6**, +1.0 |
+| prefill-decode, `MC_HIP_NUM_STREAMS=1` | +1.5, +1.7, +3.6, **+15.9**, **-16.0** | -0.8, +0.3, -2.1, -7.4, +3.5 | -0.1, -0.5, +1.8, -2.7, -1.2 |
 
 - **Most of DP2's miss is different batches** ([#7061](https://github.com/jgong5/ATOM/issues/7061)). Against a stamped serve the unequal streams' TTFT p90 is 1.56 s
   high: 1.19 s from different batches and 0.38 s, 13% of the real p90, from the step law. At 8 streams it is all batches.
@@ -531,10 +536,17 @@ Each cell holds the conversation, 1, 8 and 32 streams, and the unequal streams:
   and in nine other orders of it, simulated, 0.97 to 7.7 s, with TPOT p90 at 63 to 124 ms. No DP2 result counts as met.
 - **Long prompts behind a long cached prefix** are priced up to 17% high at TP2 and 10% at DP2 ([#7038](https://github.com/jgong5/ATOM/issues/7038)).
   The step law is 0.49 s high on TP2's conversation, more than its whole TTFT gap.
-- **The pair's TPOT p90 miss at 32 streams:** a prompt's KV write ends only with the prompt step launched after it, which
-  no law prices ([#7025](https://github.com/jgong5/ATOM/issues/7025)).
-- **Its requests/s there** read +8.1% with a burst taken in smallest first. The cause of today's +18.6% is not known. The
-  first burst's answers start in the real order, 0 to 31.
+- **The pair's misses at 32 streams in the first row are Mooncake's fault**, which Compass does not price
+  ([#7131](https://github.com/jgong5/ATOM/issues/7131)). Mooncake spreads a prompt's KV copies over 64 HIP streams, and HIP
+  maps those to four hardware queues, one of which runs the prompt steps. So a write ends only with the steps queued before it.
+  With one stream for the copies the wait is gone: no prompt batch of the 32 streams has an older write still open, against 18
+  of 37. Behind a step of 4,096 to 8,192 new tokens a prompt's first decode pass comes 27 ms after its own step at the
+  median, against 0.87 s. Both are of void stamped serves: KFD stopped the queues of the one with the variable, and
+  `numad` moved the processes of the three without.
+- **The second row's misses are mostly different batches** ([#7132](https://github.com/jgong5/ATOM/issues/7132)): +381 ms of +518 ms
+  at 32 streams and -353 ms of -266 ms on the unequal ones, against the stamped serve. Simulated, the first burst of 32 runs
+  as 1, 11, 17 and 4 prompts, and as 1, 6, 17 and 9 in both serves run so, whose prompts take longer to encode than the
+  law says ([#7127](https://github.com/jgong5/ATOM/issues/7127)).
 - **The pair's unequal streams** depend on the order ([#7060](https://github.com/jgong5/ATOM/issues/7060)). Both simulated servers take a burst in as
   sent but for the largest body, in after the one sent next. The real ones, in three void stamped serves, took the
   two largest in after one to three sent later. TTFT p90 meets the bar by the order: smallest first it read +9.3%,
