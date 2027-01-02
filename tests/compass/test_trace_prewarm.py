@@ -159,7 +159,8 @@ def test_a_prewarm_splits_a_decode_only_where_its_run_does(splits, tmp_path, sto
     prewarm.main([str(run)])
 
     asked = [(str(job[3]), job[3].micro_batch) for job in traced]
-    assert asked == [("decode B=2", True) if splits else ("decode B=4", False)]
+    whole = "decode B=4", False  # a split one's LM head runs there
+    assert asked == ([whole, ("decode B=2", True)] if splits else [whole])
 
 
 def test_a_prewarm_refuses_runs_that_name_two_stores(tmp_path, stood_in):
